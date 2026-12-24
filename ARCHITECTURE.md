@@ -77,20 +77,20 @@ Bir agent başka bir agent'ın private state'ini doğrudan değiştiremez. Agent
 
 ### 3.3 Orchestration Runtime / Supervisor
 
-Supervisor tüm sistemi koordine eder:
+Supervisor tüm sistemi koordine eder; ancak Task Runtime'ın kalıcı state'inin sahibi değildir:
 
-- Task graph ve dependency state'ini yönetir.
-- Capability ve policy koşullarına göre uygun agent'a task atar.
-- Birden fazla agent ve task'ı eşzamanlı izler.
-- Progress, deadline, heartbeat, lease ve ownership durumlarını takip eder.
-- Retry, timeout, cancellation ve failure recovery koordine eder.
-- Çakışan ownership veya aynı kaynağa rakip eylemleri tespit eder.
-- Sonuçları kanıt ve provenance ile birleştirir.
-- State transition'ları event olarak yayınlar.
+- Durable Task Runtime tarafından tutulan task graph/dependency state'ini kullanarak planlama ve koordinasyon yapar; authoritative task state'i doğrudan sahiplenmez.
+- Capability ve policy koşullarına göre uygun agent'a task/alt görev önerir ve atama işlemini Task Runtime üzerinden yürütür.
+- Birden fazla agent ve task'ı event-driven biçimde koordine eder.
+- Progress, deadline, heartbeat, lease ve ownership sinyallerini izler; lease ve state geçişlerini Task Runtime'a uygulatır.
+- Retry, timeout, cancellation ve recovery kararlarını koordine eder; attempt/state kayıtlarını Task Runtime yönetir.
+- Çakışan ownership veya aynı kaynağa rakip eylemleri tespit eder; execution arbitration ve kaynak admission ilgili runtime'ların sözleşmelerine tabidir.
+- Sonuçları kanıt ve provenance ile birleştirir; kabul kriterlerini bağımsız doğrulama kanıtına göre değerlendirir.
+- Kendi koordinasyon kararlarını typed event/message olarak yayınlar; task state event'lerini Task Runtime üretir.
 
 Monitoring esas olarak event-driven olmalıdır. Her agent'a sürekli LLM çağrısı yapıp çalışıp çalışmadığını sormak mimari yaklaşım değildir.
 
-Task scheduler bounded concurrency ve resource budget uygular. Paralel execution yalnızca task dependency, kaynak kısıtları ve action ownership güvenliyse yapılır.
+Task Runtime task lifecycle, dependency ve attempt state'inin tekil sahibidir. Supervisor planlama/koordinasyon katmanıdır. Resource Governor fiziksel/harici kaynak admission ve tahsisini yapar; Context & Token Economy yalnızca inference/provider dispatch ve token/quota scheduling'ini yönetir. Bu katmanlar aynı queue, retry veya task state'inin ikinci sahibi olamaz. Paralel execution yalnızca dependency, execution-resource lease ve policy koşulları güvenliyse kabul edilir.
 
 ### 3.4 Context Engine / Context Graph
 
@@ -178,7 +178,7 @@ Policy Runtime şu alanlarda enforcement boundary'dir:
 - Önerilen action ve argument validation.
 - Cancellation ve execution safety.
 
-Policy enforcement yalnızca prompt veya agent talimatlarında değil, execution boundary'de uygulanmalıdır. Migration sırasında mevcut güvenlik kontrolleri değişmez mimari gereksinimdir.
+Policy enforcement yalnızca prompt veya agent talimatlarında değil, execution boundary'de uygulanmalıdır. Her karar; policy_version, principal/agent, capability, normalized action arguments, resource scope ve observation/version reference ile bağlanır. Executor, action'ı gerçekleştirmeden hemen önce observation freshness, tab/origin scope, resource lease/fencing token ve policy decision geçerliliğini yeniden kontrol eder. Kontrol ile eylem arasında scope/freshness değişmişse action reddedilir ve yeni observation/policy değerlendirmesi istenir; eski izin kararı başka action veya argümanlara taşınamaz. Migration sırasında mevcut güvenlik kontrolleri değişmez mimari gereksinimdir.
 
 ### 3.8 Persistence Layer
 
@@ -200,7 +200,7 @@ Sorumluluklar:
 - Hierarchical memory ve summarization.
 - Token counting/tokenizer adapter'ları.
 - Provider quota ve rate-limit accounting.
-- Inference scheduling ve bounded concurrency.
+- Inference request dispatch ve provider/model bazlı bounded concurrency; task/workflow scheduling bu bileşenin sorumluluğu değildir.
 - Retrieval ve context truncation policy'leri.
 - Deduplication ve güvenli caching.
 - Backoff, jitter, retry ve idempotency yönetimi.
@@ -230,7 +230,9 @@ Sorumluluklar:
 - **Recovering → Ready / Running / Failed**
 - Terminal durumlar: **Succeeded, Failed, Cancelled, TimedOut**
 
-State transition'lar typed event ve kalıcı transaction ile kaydedilmelidir. WaitingExternal, örneğin uzak notebook kernel'i, Codespace, uzun süren build/training veya harici işlem beklenmesini temsil edebilir. Bekleyen task için boşta LLM polling yapılmaz; event, callback, bounded polling veya tanımlı reconciliation mekanizması kullanılır.
+State transition'lar yalnızca Task Runtime tarafından doğrulanıp commit edilir; typed event ve kalıcı transaction aynı tutarlılık sınırında kaydedilmelidir. WaitingExternal, örneğin uzak notebook kernel'i, Codespace, uzun süren build/training veya harici işlem beklenmesini temsil edebilir. Bekleyen task için boşta LLM polling yapılmaz; event, callback, bounded polling veya tanımlı reconciliation mekanizması kullanılır.
+
+Her task execution için monoton artan attempt_no ve benzersiz attempt_id tutulur. Worker assignment bir lease ve monoton artan fencing_token taşır. Lease süresi dolduğunda eski worker'ın geç gelen sonucu, daha yeni fencing_token ile sahiplenilmiş task state'ini veya artifact pointer'larını değiştiremez. Heartbeat lease'i yenileyebilir ancak task state'ini tek başına ilerletemez. Terminal state'ler monotonic'tir; terminal task yeniden çalıştırılacaksa yeni attempt/reopen kararı açıkça kaydedilir. Geç gelen event'ler idempotent biçimde işlenir ve terminal state'i geriye çeviremez.
 
 Checkpoint en azından workflow state, tamamlanan adımlar, dependency sonuçları, execution session referansları, artifact/evidence referansları, son güvenli gözlem, idempotency/reconciliation metadata ve devam için gerekli sınırlı değişkenleri içerir. Büyük dosya ve payload'lar checkpoint içine kopyalanmaz; artifact store referansları kullanılır.
 
@@ -255,11 +257,11 @@ Temel davranış:
 
 Sohbet başlatılması görev başlatılması değildir. Basit sohbet/yanıt akışı kalıcı task yaratmadan işlenebilir veya kısa ömürlü conversation handler kullanabilir; Agent görev yürütme moduna ancak açık task intent'i oluştuğunda geçer. Intent classifier öneri sağlayabilir fakat belirsiz veya yüksek etkili durumlarda açık kullanıcı niyeti/clarification aranır. Model tahmini tek başına izin veya eylem yetkisi vermez.
 
-Aynı tab'da birden fazla task olabilir. Browser etkileşimleri tab-scoped lease/lock ve freshness kontrolüyle seri hale getirilebilir; birbirinden bağımsız uzak task'lar paralel çalışabilir. Task ownership, conversation ownership ve tab ownership aynı kimlik olarak modellenemez.
+Aynı tab'da birden fazla Agent ve task bulunabilir. Tab bir UI/observation scope'udur; Agent sayısını veya task sayısını belirlemez. Bir conversation için varsayılan bir primary Agent bulunabilir; Supervisor aynı tab/conversation altında farklı role/capability'lere sahip subordinate Agent'lar oluşturabilir veya mevcut Agent'ları görevlendirebilir. Her Agent'ın ayrı agent_id, private working memory ve capability scope'u; her task'ın ayrı task_id ve owner/attempt kaydı vardır. Ortak proje/workspace bilgisi yalnızca açık scope ve provenance kurallarıyla paylaşılır. Browser etkileşimleri tab-scoped lease/lock ve freshness kontrolüyle seri hale getirilir; aynı anda aynı tab üzerinde çakışan UI action'ları yürütülmez. Birbirinden bağımsız execution session'lar ve kaynakları ayrılmış işler paralel çalışabilir. Task ownership, conversation ownership, agent ownership ve tab ownership aynı kimlik olarak modellenemez.
 
 ### 3.12 Execution Environment Runtime / Application Adapters
 
-Task Runtime, görevi belirli bir browser tab'ına veya UI oturumuna kilitlemeden farklı execution environment'lara yönlendirebilmelidir.
+Task Runtime, görevi belirli bir browser tab'ına veya UI oturumuna kilitlemeden farklı execution environment'lara yönlendirebilmelidir. Task lifecycle, state transition, attempt ve lease kayıtlarının tekil authoritative sahibidir; Supervisor bu state'i yalnızca tanımlı Task Runtime komutlarıyla değiştirebilir.
 
 Hedef adapter aileleri:
 
@@ -270,7 +272,7 @@ Hedef adapter aileleri:
 - **Research/Maps Adapter:** Harita, adres/yer arama ve araştırma uygulamaları; mümkün olduğunda resmi/izinli API veya yapılandırılmış veri kaynakları.
 - **Media Adapter:** Video/audio metadata, erişilebilir transcript/caption, OCR/ASR ve medya artifact işleme.
 
-Adapter'lar capability contract, permission, session identity, supported operation, cancellation, timeout, observation freshness, recovery semantics ve resource requirements bildirmelidir. UI automation tek entegrasyon yolu değildir: uygun, izinli ve daha kararlı bir API varsa önceliklendirilebilir; API yoksa veya kullanıcı UI etkileşimi istiyorsa UI adapter kullanılabilir.
+Adapter'lar capability contract, permission, session identity, supported operation, cancellation, timeout, observation freshness, recovery semantics ve resource requirements bildirmelidir. Ortak execution contract en azından discover_capabilities, open_or_attach_session, execute, inspect, cancel, close_or_release ve destekleniyorsa recover/reconcile semantiğini tanımlamalıdır. Her operation; operation_id/idempotency_key, task_id, agent_id, execution_session_id, deadline, cancellation token ve policy decision reference taşımalıdır. Adapter desteklemediği capability'yi açıkça unsupported bildirir; sahte no-op başarı döndüremez. Hatalar retryable, permanent, policy_denied, timeout, session_lost, conflict ve outcome_unknown gibi makinece ayrıştırılabilir sınıflara ayrılır. outcome_unknown durumunda side-effecting operation otomatik tekrar edilmez; önce remote state reconcile edilir. UI automation tek entegrasyon yolu değildir: uygun, izinli ve daha kararlı bir API varsa önceliklendirilebilir; API yoksa veya kullanıcı UI etkileşimi istiyorsa UI adapter kullanılabilir.
 
 VS Code Web/GitHub.dev gibi yalnızca editör deneyimi sunan ortamlar ile Codespaces gibi terminal/compute sağlayan ortamlar aynı capability'lere sahipmiş gibi ele alınamaz. Adapter gerçek yetenekleri keşfetmeli ve doğrulamalıdır. Local PC runtime zorunlu değildir; remote environment görevi karşılıyorsa remote execution tercih edilebilir. Yerel erişim gerektiğinde ayrı ve least-privilege Local Runtime/Bridge gerekir.
 
@@ -465,6 +467,79 @@ Coordination şu özellikleri desteklemelidir:
 
 Event schema'ları versioned olmalıdır. Event teslimatı ve dış sistem yan etkileri için exactly-once varsayılmaz; deduplication, idempotency ve reconciliation uygulanır. Değişiklikler compatibility'yi korumalı veya açık migration/adapter içermelidir.
 
+### 7.1 Harness: uçtan uca görev yürütme sözleşmesi
+
+Harness, yeni bir bağımsız subsystem değildir. Agent Runtime, Supervisor, Durable Task Runtime, Execution Environment Runtime, Policy Runtime, Resource Governor, Context Engine ve Event Store'un uçtan uca çalışma sözleşmesidir. Amacı bir hedefi planlanabilir, sınırlandırılmış, yürütülebilir, kurtarılabilir ve kanıtla doğrulanabilir iş akışına dönüştürmektir.
+
+Normatif akış:
+
+1. **Task contract:** Kullanıcı hedefi, kapsam/non-goals, acceptance criteria, izinler/onay gereksinimleri, deadline ve resource budget kaydedilir. Belirsiz veya yüksek etkili eylem kullanıcı netleştirmesi/onayı olmadan yürütülmez.
+2. **Plan:** Supervisor bağımlılıkları ve paralelleştirilebilir işleri önerir. Plan, Task Runtime tarafından doğrulanıp durable workflow/task graph olarak kaydedilmeden yürütmeye alınmaz.
+3. **Admission:** Policy Runtime yetkiyi; Resource Governor kaynak kapasitesini; Task Runtime dependency/lease koşullarını ayrı ayrı değerlendirir. Birinin olumlu sonucu diğerinin yerine geçmez.
+4. **Assignment:** Task Runtime task/attempt/worker ownership kaydeder. Agent Runtime uygun mantıksal Agent ve on-demand worker'ı sağlar. Aynı tab'da birden fazla Agent bulunabilir; ortak kaynaklar ayrıca arbitration gerektirir.
+5. **Execution:** Agent yalnızca kendisine atanmış task, capability, workspace ve resource scope içinde çalışır. Bütün dış etkiler Execution Adapter ve Policy Runtime sınırından geçer.
+6. **Evidence:** Tool/test/build sonuçları, exit status, artifact hash/ref, source/provenance, operation_id ve ilgili task/attempt kimlikleriyle kaydedilir.
+7. **Independent verification:** İşin yazarı olan Agent kendi çıktısını tek başına onaylayamaz. Kabul kriterleri, mümkün olduğunda ayrı verifier/test runner ve gerçek execution evidence ile kontrol edilir. Test çalıştırılamadıysa sonuç not_verified; test başarısızsa failed; kanıt yetersizse inconclusive olarak kalır.
+8. **Commit/recovery:** Task Runtime yalnızca doğrulanmış geçişleri commit eder. Başarısızlıkta önce operation ve remote state reconcile edilir; güvenli ise checkpoint'ten devam edilir, değilse kullanıcıya/escalation'a gidilir.
+
+Harness'ın tamamlandı demesi için tüm zorunlu acceptance criteria karşılanmalı, gerekli doğrulama kanıtı mevcut olmalı, bekleyen side-effect veya bilinmeyen execution sonucu kalmamalı ve task terminal state'i Task Runtime tarafından commit edilmiş olmalıdır. Agent'ın doğal dildeki 'bitti' beyanı kanıt değildir.
+
+### 7.2 Tekil state sahipliği ve geçiş kuralları
+
+| Veri / karar | Tekil sahibi | Diğer bileşenlerin rolü |
+|---|---|---|
+| Task/workflow state, DAG, attempt, lease, checkpoint | Durable Task Runtime | Supervisor komut/koordinasyon yapar; Agent state'i doğrudan değiştiremez |
+| Agent identity/lifecycle/private memory | Agent Runtime | Supervisor assignment ve lifecycle komutlarını koordine eder |
+| Kaynak admission, reservation ve release | Resource Governor | Task Runtime admission sonucunu uygular; Governor policy izni vermez |
+| Inference dispatch, provider quota ve token budget | Context & Token Economy / Inference Scheduler | Resource Governor donanım/harici kaynak kapasitesi sağlar |
+| Authorization ve risk kararı | Policy Runtime | Hiçbir Agent/Supervisor bu kararı override edemez |
+| Execution session ve adapter operation sonucu | İlgili Execution Adapter, Task Runtime tarafından journal edilir | Supervisor sonuçları koordine eder; Event Store kayıt/dağıtım sağlar |
+| Event ordering ve durable event history | Event Runtime / Event Store | Domain owner state transition event'ini üretir |
+
+Bir domain state için iki authoritative writer bulunamaz. Supervisor, Agent veya adapter Task Runtime repository'sine doğrudan yazamaz; komut/contract üzerinden talepte bulunur. Resource reservation, task lease ve browser tab lease farklı kaynakların farklı kilitleridir; birbirinin yerine kullanılamaz.
+
+### 7.3 Event ve persistence tutarlılığı
+
+Task state değişikliği ile bu değişikliği bildiren domain event aynı transaction boundary içinde commit edilmelidir. Aynı transactional store kullanılıyorsa state + event tek transaction'dır. Ayrı event transport gerekiyorsa transactional outbox kullanılır: outbox kaydı state transaction'ına dahil edilir, dispatcher en az bir kez yayınlar ve consumer event_id/idempotency key ile deduplicate eder. Outbox kaydı delivery/retention koşulu sağlanmadan silinmez.
+
+Event consumer'ları duplicate ve out-of-order teslimatı tolere etmelidir; ordering yalnızca tanımlı aggregate/task sequence ve causation metadata üzerinden değerlendirilir. Event Store bir task state'ini ikinci kez sahiplenmez; event projection'ları yeniden üretilebilir read model'dir. Transaction başarısızsa ne state ne event görünür. Yayın başarısızsa outbox'tan tekrar denenir; side-effecting execution tekrar edilmez.
+
+### 7.4 Multi-agent koordinasyonu ve ortak kaynak arbitration
+
+Agent-to-agent mesajları versioned typed envelope taşır: message_id, sender_agent_id, recipient/route, task_id, correlation_id, causation_id, schema_version, expiry/deadline ve payload_ref/payload. Mesaj teslimatı en az bir kez olabilir; receiver deduplication yapar. Agent'lar birbirlerinin private memory veya mutable state'ini doğrudan değiştiremez.
+
+Paralel görevler açık dependency DAG ile ilişkilendirilir. Aynı dosya/worktree, terminal, browser tab, notebook kernel veya execution session üzerinde çakışan write/action riskinde exclusive lease; güvenli read-only erişimde paylaşımlı lease kullanılabilir. Lease; resource_id, owner, fencing_token, expiry ve scope taşır. Dosya değişiklikleri mümkünse ayrı worktree/branch veya staging alanında izole edilir; ortak alana entegrasyon kontrollü merge/review adımıdır. Browser tab UI action'ları aynı tab lease'i altında serialize edilir; salt gözlem bile freshness/version kontrolüne tabidir.
+
+Kilit alınamıyorsa Agent bekler, başka bağımsız task seçilir veya plan yeniden düzenlenir; kilit atlanmaz. Lease kaybı sonrası eski worker'ın gecikmiş write/action'ı fencing token ile reddedilir. Deadlock önlemek için çoklu resource acquisition sıralaması deterministik olmalı; deadline/lease expiry ve bounded wait uygulanmalıdır.
+
+### 7.5 Execution Adapter operation ve failure sözleşmesi
+
+Her adapter operation sonucu en az şu ayrımı sunmalıdır: succeeded, failed, rejected, timed_out, cancelled, session_lost, conflict, outcome_unknown, unsupported. Sonuç; operation_id, idempotency_key (uygunsa), session/resource version, start/end time, exit status, artifact/evidence refs ve structured error ile ilişkilendirilir.
+
+cancel isteği, dış sistemin gerçekten durduğunu kanıtlamaz. Adapter stop confirmation veya reconcile sonucu sağlamadıkça task cancellation_pending/beklemede kalır. Session kaybında adapter önce attach/reconcile kabiliyetini kullanır; execution sonucu bilinmiyorsa side-effecting operation tekrar başlatılmaz. Capability keşfi çalışma zamanında doğrulanır; VS Code Web ile Codespaces gibi farklı ortamlara aynı terminal/build/test kabiliyeti varsayılmaz.
+
+### 7.6 Verification ve evidence seviyeleri
+
+Evidence sınıfları birbirinden ayrılır:
+
+- **Agent assertion:** Agent'ın yaptığı açıklama; tek başına doğrulama değildir.
+- **Inspection evidence:** Diff, dosya hash'i, yapılandırma veya statik inceleme çıktısı.
+- **Execution evidence:** Gerçek komut/tool/test çalıştırma sonucu, exit status ve runtime kimliği.
+- **Independent verification:** Ayrı test/verifier sürecinin acceptance criteria'ya göre sonucu.
+- **Human approval:** Yalnızca kullanıcı onayı gereken karar/eylemler için açık onay kaydı.
+
+Her acceptance criterion için beklenen evidence türü önceden belirtilmelidir. Mock/simülasyon gerçek browser/provider/remote runtime davranışının kanıtı değildir. Testin atlanması, timeout veya ortamın erişilememesi başarıya çevrilemez. Nihai task sonucu succeeded, failed, inconclusive veya blocked gibi açık sonuç ve evidence references taşımalıdır.
+
+### 7.7 Policy freshness ve execution fencing
+
+Policy kararı immutable decision reference olarak kaydedilir; decision, principal, action schema/version, normalize edilmiş argument hash'i, resource scope, observation version/hash'i ve policy version'a bağlıdır. Execution boundary'de bu değerler güncel resource lease/fencing token ve son observation ile karşılaştırılır. Tab navigation, origin değişimi, DOM/accessible-tree version değişimi, workspace revision değişimi veya lease devri action'ı stale yapabilir. Stale action reddedilir; yeniden observe → validate → authorize döngüsü gerekir. Kullanıcı onayı belirli action/argument/scope için geçerlidir; başka action'a genellenemez.
+
+### 7.8 Retry, deadline ve recovery kararları
+
+Retry policy hata sınıfı ve operation semantics'e göre belirlenir. Validation/policy denial, unsupported capability ve kalıcı input hataları otomatik retry edilmez. Transient provider/transport hataları bounded exponential backoff + jitter kullanabilir. Her task için max_attempts, absolute deadline ve toplam retry budget birlikte uygulanır; tek tek timeout'lar toplam deadline'ı aşamaz. Provider inference retry, task retry ve external side-effect retry ayrı politikadır.
+
+Worker/Agent yeniden atandığında eski attempt fencing token'ı geçersizleşir. Recovery sırası: durable checkpoint'i oku → operation journal'daki belirsiz işlemleri bul → remote state reconcile et → güvenli devam noktası belirle → yeni attempt/lease oluştur → devam et. Reconciliation mümkün değilse veya side-effect sonucu güvenle belirlenemiyorsa otomatik tekrar yerine outcome_unknown/blocked ve insan kararı kullanılır. Tab kapanması bağımsız task'ı iptal etmez; task'ın tab'a bağımlı adımı için geçerli execution session/authorization yoksa güvenli beklemeye alınır.
+
 ## 8. Güvenlik, reliability ve correctness invariants
 
 Aşağıdaki mimari invariants kolaylık veya performans için zayıflatılamaz:
@@ -481,6 +556,12 @@ Aşağıdaki mimari invariants kolaylık veya performans için zayıflatılamaz:
 10. Başarısız veya tamamlanmamış işlem başarılı raporlanamaz.
 11. Açıkça onaylanmadıkça migration sırasında çalışan mevcut davranış ve backward compatibility korunur.
 12. Security audit mekanizmaları genel event history'den ayrı tutulur.
+13. Task/workflow state için tek authoritative writer Durable Task Runtime'dır; Supervisor koordinasyon yapar, state sahipliğini çoğaltmaz.
+14. State + domain event aynı transaction/outbox garantisiyle tutarlı yayımlanır; consumer duplicate teslimata dayanıklıdır.
+15. Worker lease/fencing token olmadan stale worker sonucu task veya ortak resource state'ini değiştiremez.
+16. Execution boundary'de policy, observation freshness ve resource ownership yeniden doğrulanır.
+17. Harness başarısı Agent assertion'ına değil, acceptance criteria'ya bağlı gerçek evidence ve bağımsız doğrulamaya dayanır.
+18. Aynı tab içindeki Agent'lar ortak UI kaynaklarını kontrolsüz eşzamanlı kullanamaz; kaynak arbitration zorunludur.
 
 ## 9. Önerilen mantıksal paket yapısı
 
@@ -697,6 +778,15 @@ Bu dosyalar arasında kural kopyalanmamalıdır. Ortak disiplin değişiklikleri
 | Model/provider bağımsız Core | Onaylandı |
 | Agent Runtime ve Supervisor | Onaylandı |
 | Event-driven multi-agent coordination | Onaylandı |
+| Tek tab/conversation altında birden fazla mantıksal Agent ve bağımsız Task | Onaylandı (hedef mimari) |
+| Harness: task contract → plan → admission → execute → evidence → independent verification → recovery | Onaylandı (mevcut bileşenlerin uçtan uca sözleşmesi) |
+| Task/workflow state için Durable Task Runtime tek authoritative owner | Onaylandı |
+| Task state + event transaction/outbox tutarlılığı ve consumer deduplication | Onaylandı (gereksinim) |
+| Attempt ID, lease expiry ve fencing token ile stale worker koruması | Onaylandı (gereksinim) |
+| Execution Adapter ortak operation/failure/recovery sözleşmesi | Onaylandı (gereksinim) |
+| Policy decision'ın observation/resource version'a bağlanması ve execution öncesi revalidation | Onaylandı (gereksinim) |
+| Ortak dosya/tab/session kaynakları için lease ve arbitration | Onaylandı (gereksinim) |
+| Agent assertion'dan bağımsız evidence ve verification | Onaylandı (gereksinim) |
 | Yönetilen her tab için bağımsız Tab Agent | Onaylandı |
 | Context Engine / Context Graph | Onaylandı |
 | Event Runtime / Event Store | Onaylandı |
