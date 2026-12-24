@@ -48,6 +48,16 @@ class AttemptId(OpaqueId):
 
 
 @dataclass(frozen=True, slots=True)
+class CheckpointId(OpaqueId):
+    pass
+
+
+@dataclass(frozen=True, slots=True)
+class OperationId(OpaqueId):
+    pass
+
+
+@dataclass(frozen=True, slots=True)
 class AgentId(OpaqueId):
     pass
 

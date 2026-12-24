@@ -8,10 +8,17 @@ import sqlite3
 from typing import Iterator
 
 from age_new.domain.events import DomainEvent
-from age_new.domain.ids import EventId, TaskId
+from age_new.domain.ids import CheckpointId, EventId, OperationId, TaskId
 from age_new.domain.tasks import Task
 
+from .checkpoint_store import Checkpoint, CheckpointStore
 from .migrations import MIGRATIONS, Migration
+from .operation_journal import (
+    OperationIntent,
+    OperationJournal,
+    OperationRecord,
+    OperationStatus,
+)
 from .task_repository import TaskRecord
 
 
@@ -155,6 +162,8 @@ class SQLiteUnitOfWork:
         self.connection = connection
         self.events = EventStore()
         self.outbox = OutboxRepository()
+        self.checkpoints = CheckpointStore()
+        self.operations = OperationJournal()
         self._tasks = TaskRepository()
 
     def append_event(self, event: DomainEvent) -> EventId:
@@ -213,3 +222,102 @@ class SQLiteUnitOfWork:
 
     def get_task(self, task_id: TaskId) -> TaskRecord | None:
         return self._tasks.get(self.connection, task_id)
+
+
+    def save_checkpoint(
+        self,
+        checkpoint: Checkpoint,
+        task: Task,
+        event: DomainEvent,
+        *,
+        expected_version: int,
+        outbox_destinations: tuple[str, ...] = (),
+    ) -> TaskRecord:
+        self._validate_task_event(task, event)
+        if not isinstance(checkpoint, Checkpoint):
+            raise TypeError("checkpoint must be Checkpoint")
+        if checkpoint.task_id != task.contract.task_id:
+            raise ValueError("checkpoint task_id must match task")
+        if checkpoint.attempt_id != task.attempt_id:
+            raise ValueError("checkpoint attempt_id must match the task's active attempt")
+        if task.checkpoint_ref != str(checkpoint.checkpoint_id):
+            raise ValueError("task checkpoint_ref must point to the checkpoint being saved")
+
+        self.checkpoints.save(self.connection, checkpoint)
+        record = self._tasks.update(
+            self.connection, task, expected_version=expected_version
+        )
+        self.events.append(self.connection, event)
+        self._enqueue_destinations(event.event_id, outbox_destinations)
+        return record
+
+    def get_checkpoint(self, checkpoint_id: CheckpointId) -> Checkpoint | None:
+        return self.checkpoints.get(self.connection, checkpoint_id)
+
+    def latest_checkpoint(self, task_id: TaskId) -> Checkpoint | None:
+        return self.checkpoints.latest_for_task(self.connection, task_id)
+
+    def prepare_operation(
+        self,
+        intent: OperationIntent,
+        event: DomainEvent,
+        *,
+        outbox_destinations: tuple[str, ...] = (),
+    ) -> tuple[OperationRecord, bool]:
+        if not isinstance(intent, OperationIntent):
+            raise TypeError("intent must be OperationIntent")
+        if not isinstance(event, DomainEvent):
+            raise TypeError("event must be DomainEvent")
+        task_record = self._tasks.get(self.connection, intent.task_id)
+        if task_record is None:
+            raise KeyError("operation task does not exist")
+        self._validate_task_event(task_record.task, event)
+
+        record, created = self.operations.prepare(self.connection, intent)
+        if not created:
+            return record, False
+        if task_record.task.attempt_id != intent.attempt_id:
+            raise ValueError("new operation attempt_id must match the task's active attempt")
+        self.events.append(self.connection, event)
+        self._enqueue_destinations(event.event_id, outbox_destinations)
+        return record, True
+
+    def complete_operation(
+        self,
+        operation_id: OperationId,
+        status: OperationStatus,
+        event: DomainEvent,
+        *,
+        result_ref: str | None = None,
+        error_code: str | None = None,
+        outbox_destinations: tuple[str, ...] = (),
+    ) -> tuple[OperationRecord, bool]:
+        current = self.operations.get(self.connection, operation_id)
+        if current is None:
+            raise KeyError("operation does not exist")
+        task_record = self._tasks.get(self.connection, current.task_id)
+        if task_record is None:
+            raise KeyError("operation task does not exist")
+        self._validate_task_event(task_record.task, event)
+
+        record, changed = self.operations.complete(
+            self.connection,
+            operation_id,
+            status,
+            result_ref=result_ref,
+            error_code=error_code,
+        )
+        if changed:
+            self.events.append(self.connection, event)
+            self._enqueue_destinations(event.event_id, outbox_destinations)
+        return record, changed
+
+    def get_operation(self, operation_id: OperationId) -> OperationRecord | None:
+        return self.operations.get(self.connection, operation_id)
+
+    def list_unresolved_operations(
+        self, *, task_id: TaskId | None = None, limit: int = 100
+    ) -> tuple[OperationRecord, ...]:
+        return self.operations.list_unresolved(
+            self.connection, task_id=task_id, limit=limit
+        )

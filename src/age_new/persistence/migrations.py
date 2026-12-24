@@ -120,4 +120,59 @@ MIGRATIONS = (
             "CREATE INDEX tasks_workflow_idx ON tasks(workflow_id)",
         ),
     ),
+    Migration(
+        version=3,
+        migration_id="003_checkpoints_and_operation_journal",
+        statements=(
+            """
+            CREATE TABLE checkpoints (
+                checkpoint_id TEXT PRIMARY KEY,
+                task_id TEXT NOT NULL,
+                attempt_id TEXT NOT NULL,
+                sequence INTEGER NOT NULL CHECK (sequence >= 1),
+                created_at TEXT NOT NULL,
+                state_json TEXT NOT NULL,
+                artifact_refs_json TEXT NOT NULL,
+                checksum TEXT NOT NULL CHECK (length(checksum) = 64),
+                UNIQUE (task_id, sequence),
+                FOREIGN KEY (task_id) REFERENCES tasks(task_id) ON DELETE RESTRICT
+            )
+            """,
+            "CREATE INDEX checkpoints_task_sequence_idx ON checkpoints(task_id, sequence DESC)",
+            """
+            CREATE TRIGGER checkpoints_append_only_update
+            BEFORE UPDATE ON checkpoints
+            BEGIN
+                SELECT RAISE(ABORT, 'checkpoints are append-only');
+            END
+            """,
+            """
+            CREATE TRIGGER checkpoints_append_only_delete
+            BEFORE DELETE ON checkpoints
+            BEGIN
+                SELECT RAISE(ABORT, 'checkpoints are append-only');
+            END
+            """,
+            """
+            CREATE TABLE operations (
+                operation_id TEXT PRIMARY KEY,
+                task_id TEXT NOT NULL,
+                attempt_id TEXT NOT NULL,
+                idempotency_key TEXT NOT NULL CHECK (length(trim(idempotency_key)) > 0),
+                operation_type TEXT NOT NULL CHECK (length(trim(operation_type)) > 0),
+                request_hash TEXT NOT NULL CHECK (length(request_hash) = 64),
+                status TEXT NOT NULL CHECK (status IN (
+                    'prepared', 'outcome_unknown', 'succeeded', 'failed', 'cancelled'
+                )),
+                result_ref TEXT,
+                error_code TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                UNIQUE (task_id, idempotency_key),
+                FOREIGN KEY (task_id) REFERENCES tasks(task_id) ON DELETE RESTRICT
+            )
+            """,
+            "CREATE INDEX operations_task_status_idx ON operations(task_id, status, created_at)",
+        ),
+    ),
 )
