@@ -1,5 +1,7 @@
 # Age New — Architecture & Engineering Charter
 
+> **Visual overview:** [Mermaid architecture diagrams](./ARCHITECTURE_DIAGRAM.md) — start here for the concise system view.
+
 > **Belge durumu:** Onaylanmış mimari temel  
 > **Depo:** no1xo/age_new  
 > **Varsayılan dal:** main  
