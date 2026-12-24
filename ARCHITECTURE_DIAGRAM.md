@@ -77,7 +77,7 @@ stateDiagram-v2
     TASK_RUNNING --> TASK_SUCCEEDED: Acceptance criteria met
 ```
 
-**Identity boundaries:** `tab_id`, `conversation_id`, `agent_id`, `task_id`, and `execution_session_id` are distinct. Closing a tab does not implicitly cancel an independent remote task.
+**Identity boundaries:** `tab_id`, `conversation_id`, `agent_id`, `task_id`, and `execution_session_id` are distinct. Closing a tab does not implicitly cancel an independent remote task. Task lifecycle state and verification outcome are separate: verification has criterion-level statuses (`not_started`, `pending`, `passed`, `failed`, `inconclusive`, `not_run`); `Succeeded` requires every mandatory criterion to be `passed` and all side effects reconciled.
 
 ## 3. Long-running task execution
 
@@ -207,11 +207,14 @@ flowchart TB
     DEL --> SEARCH
     DEL --> GRAPH
 
-    TASK[Task Runtime] --> DB[(Transactional persistence)]
-    EVT --> DB
-    MEM --> DB
-    DB --> OUTBOX[Transactional outbox]
-    OUTBOX --> EVT
+    TX[Single transaction boundary<br/>Domain state + Event Store append + Outbox row] --> DB[(Transactional persistence)]
+    DOMAIN --> TX
+    MEM --> TX
+    DB --> HIST[Append-only Event Store history]
+    DB --> OUTBOX[Outbox delivery rows]
+    OUTBOX --> DISP[Outbox dispatcher]
+    DISP --> BUS[External event transport]
+    BUS --> PROJ
 
     ART[Immutable artifacts + hashes] --> DB
     DB --> MIG[Versioned migrations<br/>Expand · backfill · validate · contract]
@@ -225,7 +228,9 @@ flowchart TB
     EXEC[Execution adapters] -.-> OBS
 ```
 
-Canonical domain records remain authoritative; graph/search/summary/embedding are rebuildable projections. Memory corrections append versions, unresolved conflicts remain explicit, and deletion tombstones survive restore. Database and artifact storage are not assumed to share an atomic transaction. Observability is separate from security audit and does not become a source of domain truth.
+Canonical domain records remain authoritative; graph/search/summary/embedding are rebuildable projections. The domain state update, append-only Event Store record and (when external delivery is needed) outbox row commit in one database transaction. The outbox dispatcher delivers committed events at least once; consumers deduplicate. Event Store is the durable event history, while outbox rows track transport delivery and are not a second event store.
+
+Memory corrections append versions, unresolved conflicts remain explicit, and deletion tombstones immediately deny reads while asynchronous projection/artifact cleanup completes. Backup retention is bounded by deployment policy; restore replays tombstones and completes deletion reconciliation before read/write access is enabled. A tombstone alone does not claim physical erasure from an unexpired immutable backup. Database and artifact storage are not assumed to share an atomic transaction. Observability is separate from security audit and does not become a source of domain truth.
 
 ---
 
