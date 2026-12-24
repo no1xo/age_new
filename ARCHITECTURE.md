@@ -10,9 +10,13 @@ Bu belge, Age New için üzerinde uzlaşılan mimariyi, mühendislik kısıtlar�
 
 ## 1. Ürün vizyonu
 
-Age New; **model/provider bağımsız, context-aware, genişletilebilir çoklu ajan tarayıcı otomasyon sistemi** olarak geliştirilecektir.
+Age New; **model/provider bağımsız, context-aware, event-driven ve uzun süreli görev yürütebilen genel amaçlı bir Agent Operating System** olarak geliştirilecektir. Browser automation bunun önemli bir giriş ve etkileşim yüzeyidir; ürün yalnızca browser otomasyonuyla sınırlı değildir.
 
-Sistem, her yönetilen browser tab için bağımsız kimlik ve state sahibi Tab Agent'lar üzerinden birden fazla sekmeyi gözlemleyip kontrol edebilmelidir. Merkezi Supervisor; ajanları, görevleri ve bağımlılıkları event-driven biçimde koordine etmelidir.
+Kullanıcı browser tab'ından bir sohbet/görev başlatabilir; görev VS Code/GitHub Codespaces, Google Colab, harita/araştırma uygulamaları, medya araçları veya başka desteklenen execution environment'larda yürütülebilir. Tab, görevin başlatıldığı/izlendiği arayüzdür; görevin yaşam alanı veya zorunlu yürütme host'u değildir.
+
+Tab'lar Agent oluşturmadan hafifçe izlenebilir. Kullanıcı bir tab'da sohbet başlatınca o tab'a bağlı mantıksal Agent oluşturulur ve görev verilene kadar dormant kalır. Görevler Agent ve tab yaşam döngülerinden bağımsız, kalıcı Task Runtime içinde yaşar. Merkezi Supervisor; Agent'ları, uzun süreli task/workflow'ları, execution environment'ları ve bağımlılıkları event-driven biçimde koordine eder.
+
+Local PC üzerindeki hafif karar/ML/embedding/small-LLM modelleri ile cloud modelleri ortak bir Hybrid Intelligence Runtime üzerinden birlikte kullanılabilir. Deterministik kurallar ve Policy Runtime, model tahminlerinden ayrı ve üstündür.
 
 Core; belirli bir LLM sağlayıcısına, inference server'a, browser implementasyonuna, tool protokolüne veya retrieval backend'ine bağımlı olmamalıdır. Yeni yetenekler Core'u yeniden tasarlamadan açık contract ve adapter'larla eklenebilmelidir.
 
@@ -23,7 +27,11 @@ Core; belirli bir LLM sağlayıcısına, inference server'a, browser implementas
 3. Kanıt, provenance, nedensel sıralama ve denetlenebilir kararların korunması.
 4. Context tüketiminin sınırlandırılması ve önlenebilir provider rate-limit hatalarının azaltılması.
 5. Kanıta dayalı context assembly, policy enforcement ve yetersiz kanıtta abstention ile temelsiz iddiaların ve güvensiz eylemlerin azaltılması.
-6. Çalışan mevcut davranışı bozmadan aşamalı evrim.
+6. Browser, IDE/workspace, notebook, harita, medya ve diğer uygulamalarda ortak execution contract'ları üzerinden görev yürütme.
+7. Agent, task ve browser tab lifecycle'larını birbirinden ayırarak yalnızca ihtiyaç duyulan kaynakları tahsis etme.
+8. Saatler sürebilen görevlerde durable state, checkpoint, recovery ve güvenli devamlılık.
+9. Local ve cloud modelleri donanım, gizlilik, kalite, gecikme ve maliyet koşullarına göre yönlendirme.
+10. Çalışan mevcut davranışı bozmadan aşamalı evrim.
 
 ### İlk temel sürümün kapsamı dışında
 
@@ -197,6 +205,118 @@ Sorumluluklar:
 - Cancellation propagation.
 - Context/inference kullanımına yönelik metrics ve diagnostics.
 
+
+### 3.10 Durable Task Runtime / Workflow Engine
+
+Task, Agent veya browser tab'dan bağımsız birinci sınıf kalıcı domain varlığıdır. Agent yeniden oluşturulabilir veya dormant olabilir; tab kapanabilir; buna rağmen görev, yürütme ortamının desteklediği ölçüde kalıcı state'i ve recovery bilgileriyle yaşamaya devam eder.
+
+Sorumluluklar:
+
+- Task graph/DAG, alt görevler, dependency ve acceptance criteria yönetimi.
+- Uzun süreli workflow state, deadline, priority, budget ve cancellation.
+- Checkpoint oluşturma, restore, recovery ve reconciliation.
+- External execution session, workspace, notebook ve artifact referanslarını izleme.
+- Task owner/worker lease ve güvenli yeniden atama.
+- İlerleme, bekleme nedeni, sonuç ve kanıtların kalıcılaştırılması.
+- Görevlerin Agent, tab ve UI oturumlarından bağımsız gözlemlenebilmesi.
+
+Önerilen task state machine (uygulama ihtiyacına göre alt durumlar eklenebilir):
+
+- **Created → Planned → Ready → Queued → Assigned → Running**
+- **Running → WaitingExternal / WaitingUser / Blocked / Checkpointing**
+- **Checkpointing → Running** veya **Recovering**
+- **Recovering → Ready / Running / Failed**
+- Terminal durumlar: **Succeeded, Failed, Cancelled, TimedOut**
+
+State transition'lar typed event ve kalıcı transaction ile kaydedilmelidir. WaitingExternal, örneğin uzak notebook kernel'i, Codespace, uzun süren build/training veya harici işlem beklenmesini temsil edebilir. Bekleyen task için boşta LLM polling yapılmaz; event, callback, bounded polling veya tanımlı reconciliation mekanizması kullanılır.
+
+Checkpoint en azından workflow state, tamamlanan adımlar, dependency sonuçları, execution session referansları, artifact/evidence referansları, son güvenli gözlem, idempotency/reconciliation metadata ve devam için gerekli sınırlı değişkenleri içerir. Büyük dosya ve payload'lar checkpoint içine kopyalanmaz; artifact store referansları kullanılır.
+
+**Exactly-once external side effect varsayılmaz.** Dağıtık sistemlerde yeniden deneme çoğu zaman at-least-once teslimat anlamına gelir. Side-effecting adımlar idempotency key, operation journal ve retry öncesi remote-state reconciliation kullanmalıdır. Bir eylemin gerçekleşip gerçekleşmediği bilinmiyorsa körlemesine tekrarlanmaz; önce hedef ortamın mevcut durumu doğrulanır.
+
+Checkpoint yalnızca Agent'ın prompt geçmişi değildir. Workflow'un yeniden başlatılabilir state'idir. Kaynak uygulama oturumu kurtarılamıyorsa Task Runtime bunu açıkça belirtir; devam edemeyen adım yeniden planlanır veya kullanıcı girdisi bekler.
+
+### 3.11 On-Demand Tab Agent Lifecycle
+
+Her açık tab için sürekli çalışan Agent, LLM session, thread veya process oluşturulmaz. Tab lifecycle takibi ile Agent lifecycle ayrı tutulur.
+
+Temel davranış:
+
+1. **TAB_IDLE:** Tab gözlemlenebilir; henüz sohbet yoktur ve Agent yoktur.
+2. Kullanıcı tab'da sohbet başlatır: o tab/conversation scope'una bağlı mantıksal Agent identity ve state oluşturulur.
+3. **AGENT_DORMANT:** Sohbet vardır ancak görev verilmemiştir. Agent state/context referansları korunur; sürekli inference, polling veya ağır worker tahsisi yapılmaz.
+4. Kullanıcı açık bir görev verdiğinde task oluşturulur/ilişkilendirilir ve Agent **AGENT_ACTIVE** olur; gerekli worker ve capability'ler talep üzerine tahsis edilir.
+5. Görev tamamlandığında, durduğunda veya beklemeye geçtiğinde Agent **AGENT_DORMANT** durumuna dönebilir; kalıcı task ise kendi lifecycle'ında devam eder.
+6. Tab kapanması, Agent state'ini sonlandırabilir veya dormant/suspended duruma alabilir; ancak bağımsız Task Runtime'daki görevi otomatik olarak silmez ya da iptal etmez.
+
+Önerilen Agent state'leri: **DORMANT, ACTIVE, BLOCKED, SUSPENDED, TERMINATED**. Tab state'i ayrı tutulur: **OPEN/CLOSED** ve page/navigation lifecycle. Agent'ın mantıksal varlığı ile fiziksel worker process/thread'i ayrıdır; dormant Agent için sürekli process zorunlu değildir.
+
+Sohbet başlatılması görev başlatılması değildir. Basit sohbet/yanıt akışı kalıcı task yaratmadan işlenebilir veya kısa ömürlü conversation handler kullanabilir; Agent görev yürütme moduna ancak açık task intent'i oluştuğunda geçer. Intent classifier öneri sağlayabilir fakat belirsiz veya yüksek etkili durumlarda açık kullanıcı niyeti/clarification aranır. Model tahmini tek başına izin veya eylem yetkisi vermez.
+
+Aynı tab'da birden fazla task olabilir. Browser etkileşimleri tab-scoped lease/lock ve freshness kontrolüyle seri hale getirilebilir; birbirinden bağımsız uzak task'lar paralel çalışabilir. Task ownership, conversation ownership ve tab ownership aynı kimlik olarak modellenemez.
+
+### 3.12 Execution Environment Runtime / Application Adapters
+
+Task Runtime, görevi belirli bir browser tab'ına veya UI oturumuna kilitlemeden farklı execution environment'lara yönlendirebilmelidir.
+
+Hedef adapter aileleri:
+
+- **Browser/Application Adapter:** Web uygulaması arayüzü, DOM, erişilebilirlik ağacı, navigation ve kontrollü UI action'ları.
+- **Remote Development Adapter:** GitHub Codespaces ve benzeri uzak workspace'ler; dosya, terminal, build, test ve session lifecycle.
+- **Notebook/Compute Adapter:** Google Colab ve benzeri notebook/kernel/compute ortamları; notebook state, cell execution, runtime disconnect ve artifact yönetimi.
+- **Local Runtime Adapter:** Kullanıcı onayı ve açık izin kapsamıyla yerel filesystem/process/model kaynakları.
+- **Research/Maps Adapter:** Harita, adres/yer arama ve araştırma uygulamaları; mümkün olduğunda resmi/izinli API veya yapılandırılmış veri kaynakları.
+- **Media Adapter:** Video/audio metadata, erişilebilir transcript/caption, OCR/ASR ve medya artifact işleme.
+
+Adapter'lar capability contract, permission, session identity, supported operation, cancellation, timeout, observation freshness, recovery semantics ve resource requirements bildirmelidir. UI automation tek entegrasyon yolu değildir: uygun, izinli ve daha kararlı bir API varsa önceliklendirilebilir; API yoksa veya kullanıcı UI etkileşimi istiyorsa UI adapter kullanılabilir.
+
+VS Code Web/GitHub.dev gibi yalnızca editör deneyimi sunan ortamlar ile Codespaces gibi terminal/compute sağlayan ortamlar aynı capability'lere sahipmiş gibi ele alınamaz. Adapter gerçek yetenekleri keşfetmeli ve doğrulamalıdır. Local PC runtime zorunlu değildir; remote environment görevi karşılıyorsa remote execution tercih edilebilir. Yerel erişim gerektiğinde ayrı ve least-privilege Local Runtime/Bridge gerekir.
+
+Execution session, browser tab, task ve Agent'tan ayrı kimliğe sahip olmalıdır. Tab yalnızca görev başlatma/izleme noktasıysa tab kapansa da remote task devam edebilir. Harici runtime'ın yaşam döngüsü ve maliyeti Resource Governor/Policy Runtime tarafından izlenir.
+
+### 3.13 Hybrid Intelligence Runtime
+
+Local PC ve remote/cloud inference tek bir model bağımsız contract üzerinden sunulur. Agent'lar doğrudan belirli bir model server'ına veya SDK'ya bağlanmaz; **Model Registry, Inference Router ve ModelProvider adapter'ları** üzerinden çağrı yapar.
+
+Desteklenmesi hedeflenen model/işlem sınıfları:
+
+- Deterministic rules/state machines: kesin iş kuralları, izin ve lifecycle geçişleri.
+- Small classifiers/intent models: sohbet-görev ayrımı, intent, event sınıflandırma ve routing sinyalleri.
+- Embedding models: semantic retrieval, memory/document indexing.
+- Rerankers: aday retrieval sonuçlarının yeniden sıralanması.
+- Small local LLMs: sınırlı extraction, normalization, kısa özet ve yapılandırılmış alt görevler.
+- Larger hosted/local LLMs: karmaşık planlama, belirsiz akıl yürütme ve çok adımlı sentez.
+- Vision/OCR, ASR ve multimodal modeller: yalnızca ilgili görev capability'si gerektiğinde.
+
+Bu liste model veya runtime seçimini sabitlemez. Model Registry her model için modality, task capability, context/token limitleri, tokenizer, quantization, artifact/version/hash, license, hardware requirements, memory footprint, latency profile, privacy classification ve provider availability metadata'sını tutabilmelidir.
+
+Inference Router; görev türü ve karmaşıklığı, kalite/güven gereksinimi, gizlilik/policy, model capability, context window, local CPU/RAM/VRAM uygunluğu, cloud quota, latency, maliyet ve mevcut queue yüküne göre seçim yapar. Küçük model güvenilir biçimde çözemediğinde daha güçlü modele escalation; kanıt veya güven yeterli değilse abstention/clarification uygulanır. Model confidence tek başına doğruluk garantisi değildir ve authorization yerine geçmez.
+
+Local model server ve framework seçimi (ör. llama.cpp, ONNX Runtime, Ollama veya Sentence Transformers tabanlı çalışma) adapter/benchmark değerlendirmesidir; bu mimari belge belirli bir ürünü zorunlu kılmaz. Hafif modellerin her zaman local çalışacağı da varsayılmaz: donanım ve kaynak bütçesi uygun değilse remote route veya capability-unavailable sonucu seçilebilir.
+
+Embedding modeli değiştiğinde embedding space uyumsuzluğu dikkate alınmalıdır. Model/version/dimension/normalization metadata'sı saklanmalı; uyumsuz vektörler aynı index'te karıştırılmamalı. Model değişimi gerekiyorsa yeniden embedding/index migration stratejisi tanımlanmalıdır.
+
+### 3.14 Resource Governor, Backpressure ve Failure Isolation
+
+Resource Governor, Context & Token Economy ve Task/Inference Scheduler ile birlikte tüm yerel ve uzak kaynakların tahsisini koordine eder. Yalnızca LLM token'ları değil CPU, RAM, VRAM, disk, network, browser tab, remote compute/session, provider quota ve concurrency de ortak bütçe kapsamındadır.
+
+Zorunlu mekanizmalar:
+
+- Bounded queue ve admission control; kapasite yoksa yeni iş kabulünü erteleme/reject etme.
+- Per-task, per-agent, per-tab, per-provider ve per-workspace quota/budget.
+- Fair scheduling, priority class ve starvation önleme/aging.
+- Bulkhead isolation: bir task/provider/runtime arızasının diğer task'ları tüketmesini engelleme.
+- Backpressure: event producer, browser observer, model inference ve task scheduler arasında yük yayılımını kontrol etme.
+- Circuit breaker ve provider/runtime health state.
+- Deadline propagation, timeout ve cancellation.
+- Resource-aware model loading/eviction; kullanılmayan local model ve worker kaynaklarını serbest bırakma.
+- Snapshot/checkpoint, restart/recovery ve remote session reconciliation.
+- Graceful degradation: düşük kaynakta düşük frekanslı observation, daha küçük model, ertelenmiş task veya kullanıcıya açık bekleme durumu.
+
+Supervisor her event için LLM çağırmamalı ve tüm event'leri tek bir seri karar döngüsünde işlemek zorunda kalmamalıdır. Deterministik state transition ve aggregation mümkün olduğunda LLM'siz yapılır. Kritik kontrol düzlemi ile yüksek hacimli observation/data plane ayrıştırılmalı; coalescing/batching yalnızca semantik kayıp yaratmadığında uygulanmalıdır.
+
+Resource Governor izin/policy kararlarını vermez; kaynak uygunluğunu hesaplar. Policy Runtime hangi eylemin izinli olduğunu belirler. Bu iki sorumluluk birbirine karıştırılmaz.
+
 ## 4. Context ve memory politikası
 
 ### 4.1 Tüm bilgi, tüm prompt demek değildir
@@ -306,51 +426,42 @@ Telemetry secret veya gereksiz sensitive content kaydetmemelidir. Kalıcı diagn
 
 ## 6. Multi-tab ve Tab Agent modeli
 
-Yönetilen her browser tab bağımsız scope'a sahip Tab Agent identity ve state taşımalıdır. Tab Agent yalnızca yetkilendirilmiş tab/session scope'unda gözlem ve eylem yapabilir.
+Tab tracking, conversation lifecycle, Agent lifecycle ve Task lifecycle birbirinden ayrıdır. Her açık tab için sürekli çalışan Agent veya model process'i bulunmaz.
 
-Supervisor tüm Tab Agent'ları ve üst seviye task'ları koordine eder. Bağımsız tab state'leri tek bir paylaşılan mutable agent context'ine indirgenemez.
+- Tab açıldığında yalnızca hafif lifecycle/observation metadata'sı izlenebilir; kullanıcı sohbet başlatmadıysa Agent oluşturulmaz.
+- Kullanıcı tab'da sohbet başlatınca o tab/conversation scope'una bağlı mantıksal Agent oluşturulur.
+- Kullanıcı henüz görev vermediyse Agent DORMANT kalır; ağır worker, sürekli polling veya gereksiz inference çalışmaz.
+- Açık görev talimatı geldiğinde task oluşturulur/bağlanır, gerekli capability ve execution worker'ları talep üzerine tahsis edilir.
+- Task tamamlanınca Agent dormant duruma dönebilir. Task beklemeye alınmış veya uzak ortamda devam ediyorsa Agent'ın aktif tutulması gerekmez.
+- Tab kapanması, task'ın otomatik iptali anlamına gelmez. Task'ın tab'a bağımlılığı ve execution session durumu kontrol edilir; bağımsız remote task devam edebilir.
+- Kullanıcı açıkça iptal ettiğinde cancellation Task Runtime'a propagate edilir; dış ortamın gerçekten durduğu ayrıca doğrulanır.
 
-Zorunlu kontroller:
+Tab Agent yalnızca yetkilendirilmiş tab/session scope'unda gözlem ve eylem yapabilir. Bir tab üzerindeki UI eylemleri tab lease/lock ve observation freshness kontrolü kullanır. Aynı tab üzerinde çakışan eylemler engellenir; farklı execution environment'lardaki bağımsız işler paralel yürütülebilir.
 
-- Açık tab ownership veya lease.
-- Aynı tab üzerinde çakışan eşzamanlı kontrolün engellenmesi.
-- Observation'a dayalı action öncesinde freshness kontrolü.
-- Tab bazlı cancellation ve lifecycle yönetimi.
-- Güvenli ownership transfer/release.
-- Supervisor'a event tabanlı raporlama.
-- Tab identity ile page/navigation lifecycle ayrımı.
-
-Tek bir model runtime birden fazla agent'a hizmet verebilir. Mimari her tab için ayrı LLM process gerektirmemelidir.
-
-Multi-tab çalışma browser permission, origin restriction, user approval ve mevcut extension security boundary'lerine uymalıdır. Tüm tab'lara erişim izni sessizce genişletilemez.
+Tek bir model runtime birden fazla mantıksal Agent'a hizmet verebilir. Dormant Agent için ayrı thread/process/LLM session gerekmez. Multi-tab çalışma browser permission, origin restriction, user approval ve mevcut extension security boundary'lerine uymalıdır. Tüm tab'lara erişim izni sessizce genişletilemez.
 
 ## 7. Event ve task coordination contract'ları
 
-Agent'lar versioned, typed message/event contract'larıyla iletişim kurar. Task lifecycle en azından şu durumları temsil etmelidir:
+Agent'lar ve runtime bileşenleri versioned, typed message/event contract'larıyla iletişim kurar. Task lifecycle kalıcıdır ve Agent/tab lifecycle'ından bağımsızdır.
 
-- Created
-- Queued
-- Assigned
-- Running
-- Waiting
-- Succeeded
-- Failed
-- Cancelled
-- Timed out
+Task kaydı en azından şu alanları desteklemelidir: task_id, parent_task_id, workflow_id, goal, acceptance_criteria, state, priority, deadline, resource_budget, required_capabilities, dependency references, assigned worker/agent, execution_session_id, checkpoint_ref, idempotency metadata, cancellation state, result/artifact/evidence references ve created/updated timestamps.
 
-Task; owner/agent, dependencies, deadline, priority, idempotency özellikleri, gerekli capabilities ve evidence/result referanslarını taşımalıdır.
+Task state machine en azından Created, Planned, Ready, Queued, Assigned, Running, WaitingExternal, WaitingUser, Blocked, Checkpointing, Recovering, Succeeded, Failed, Cancelled ve TimedOut durumlarını temsil edebilmelidir. Geçişler tanımlı olmalı; terminal state'ten yeniden açma açık recovery/new-attempt semantiği gerektirir.
 
 Coordination şu özellikleri desteklemelidir:
 
-- Dependency-aware scheduling.
-- Heartbeat/lease expiry.
-- Cancellation propagation.
-- Bounded retry ve timeout policy.
-- Side-effecting operation'lar için idempotency key.
+- Dependency-aware workflow/DAG scheduling.
+- Heartbeat/lease expiry ve worker reassignment.
+- Durable checkpoint ve restart recovery.
+- Deadline, priority, fair scheduling ve resource admission.
+- Cancellation propagation ve external execution reconciliation.
+- Bounded retry, timeout, circuit breaker ve failure isolation.
+- Side-effecting operation'lar için idempotency key ve operation journal.
+- UI/browser tab ile remote execution session ownership ayrımı.
 - Conflict detection ve resolution.
-- Provenance içeren result aggregation.
+- Provenance içeren result/artifact aggregation.
 
-Event schema'ları versioned olmalıdır. Değişiklikler compatibility'yi korumalı veya açık migration/adapter içermelidir.
+Event schema'ları versioned olmalıdır. Event teslimatı ve dış sistem yan etkileri için exactly-once varsayılmaz; deduplication, idempotency ve reconciliation uygulanır. Değişiklikler compatibility'yi korumalı veya açık migration/adapter içermelidir.
 
 ## 8. Güvenlik, reliability ve correctness invariants
 
@@ -561,6 +672,16 @@ Bu dosyalar arasında kural kopyalanmamalıdır. Ortak disiplin değişiklikleri
 | Hierarchical memory ve request başına context compilation | Onaylandı |
 | Token-aware scheduling, rate-limit control, güvenli retry | Onaylandı |
 | MCP, Web Search, RAG, multimodal entegrasyonlar | Gelecek extension point; ilk kapsam değil |
+| On-demand Tab Agent lifecycle: sohbet başlatılınca mantıksal Agent, görev gelene kadar dormant | Onaylandı |
+| Agent, Task, Tab ve Execution Session lifecycle'larının ayrılması | Onaylandı |
+| Durable Task Runtime: uzun süreli task, checkpoint, recovery ve tab'dan bağımsız devam | Onaylandı |
+| Ortak Execution Environment/Adapter modeli; browser, IDE/workspace, notebook, maps/research ve media | Onaylandı (hedef mimari) |
+| VS Code/GitHub Codespaces ve Google Colab gibi remote execution ortamlarını destekleme | Onaylandı (hedef capability; entegrasyon sırası ayrıca belirlenir) |
+| Local + cloud modeller için Hybrid Intelligence Runtime | Onaylandı (hedef mimari) |
+| Local classifier, embedding, reranker ve small LLM kullanımı; model seçimini registry/router üzerinden yapma | Onaylandı (model/framework seçimi sabit değil) |
+| Deterministic policy/rules ile ML/LLM tahminlerinin ayrılması | Onaylandı |
+| Resource Governor, bounded queues, backpressure, fair scheduling ve bulkhead isolation | Onaylandı (gereksinim) |
+| Belirli bir local inference framework veya model ailesini zorunlu seçmek | Onaylanmadı |
 | Hemen full rewrite veya tüm hedef paketleri oluşturmak | Onaylanmadı |
 
 ## 13. Definition of done
