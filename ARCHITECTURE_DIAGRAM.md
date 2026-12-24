@@ -196,8 +196,8 @@ The tab is a user-interface and observation scope, not an Agent container with a
 
 ```mermaid
 flowchart TB
-    DOMAIN[Canonical domain owners<br/>Task · Agent · Memory · Artifact] --> EVT[Versioned domain events]
-    EVT --> PROJ[Idempotent projection consumers]
+    DOMAIN[Canonical domain owners<br/>Task · Agent · Memory · Artifact] --> TX[Single transaction boundary<br/>Domain state + Event Store append + Outbox row]
+    HIST --> PROJ[Idempotent projection consumers]
     PROJ --> GRAPH[Context Graph<br/>Typed nodes/edges · provenance · temporal validity]
     PROJ --> SEARCH[Retrieval / summaries / embeddings]
     GRAPH --> CTX[Context Compiler]
@@ -207,8 +207,7 @@ flowchart TB
     DEL --> SEARCH
     DEL --> GRAPH
 
-    TX[Single transaction boundary<br/>Domain state + Event Store append + Outbox row] --> DB[(Transactional persistence)]
-    DOMAIN --> TX
+    TX --> DB[(Transactional persistence)]
     MEM --> TX
     DB --> HIST[Append-only Event Store history]
     DB --> OUTBOX[Outbox delivery rows]
