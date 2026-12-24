@@ -480,7 +480,7 @@ Normatif akış:
 5. **Execution:** Agent yalnızca kendisine atanmış task, capability, workspace ve resource scope içinde çalışır. Bütün dış etkiler Execution Adapter ve Policy Runtime sınırından geçer.
 6. **Evidence:** Tool/test/build sonuçları, exit status, artifact hash/ref, source/provenance, operation_id ve ilgili task/attempt kimlikleriyle kaydedilir.
 7. **Independent verification:** İşin yazarı olan Agent kendi çıktısını tek başına onaylayamaz. Kabul kriterleri, mümkün olduğunda ayrı verifier/test runner ve gerçek execution evidence ile kontrol edilir. Test çalıştırılamadıysa sonuç not_verified; test başarısızsa failed; kanıt yetersizse inconclusive olarak kalır.
-8. **Commit/recovery:** Task Runtime yalnızca doğrulanmış geçişleri commit eder. Başarısızlıkta önce operation ve remote state reconcile edilir; güvenli ise checkpoint'ten devam edilir, değilse kullanıcıya/escalation'a gidilir.
+8. **Commit/recovery:** Task Runtime yalnızca sözleşmede izin verilen ve precondition koşulları karşılanan state geçişlerini commit eder. Başarısızlıkta önce operation ve remote state reconcile edilir; güvenli ise checkpoint'ten devam edilir, değilse kullanıcıya/escalation'a gidilir.
 
 Harness'ın tamamlandı demesi için tüm zorunlu acceptance criteria karşılanmalı, gerekli doğrulama kanıtı mevcut olmalı, bekleyen side-effect veya bilinmeyen execution sonucu kalmamalı ve task terminal state'i Task Runtime tarafından commit edilmiş olmalıdır. Agent'ın doğal dildeki 'bitti' beyanı kanıt değildir.
 
