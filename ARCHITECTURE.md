@@ -533,6 +533,16 @@ Açıkça istenmedikçe normal geliştirme sırasında çok büyük veya uzun s�
 - Implementation öncesinde bounded değişiklik ve kabul kriterleri açıklanır; kullanıcı yetkisi olmadan kod değiştirilmez.
 - Documentation gerçek implementation ile senkron tutulur. Planned, implemented ve validated durumları birbirinden ayrılır.
 
+### 11.1 Model ve coding-agent talimatları
+
+Kodlama disiplininin tüm modellerde tutarlı uygulanması için aşağıdaki dosyalar normatiftir:
+
+- [INSTRUCTIONS.md](./INSTRUCTIONS.md): Tüm modeller ve katkıda bulunanlar için tekil, model-bağımsız mühendislik politikası ve coding workflow.
+- [CLAUDE.md](./CLAUDE.md): Claude Code giriş talimatı; ortak kuralları INSTRUCTIONS.md dosyasından devralır.
+- [AGENTS.md](./AGENTS.md): AGENTS.md standardını kullanan coding agent'lar için giriş talimatı; ortak kuralları INSTRUCTIONS.md dosyasından devralır.
+
+Bu dosyalar arasında kural kopyalanmamalıdır. Ortak disiplin değişiklikleri INSTRUCTIONS.md içinde yapılır. Model/IDE özel dosyaları yalnızca keşif ve yönlendirme katmanıdır; mimari veya güvenlik kurallarını gevşetemez.
+
 ## 12. Mevcut mimari kararlar
 
 | Karar | Durum |
