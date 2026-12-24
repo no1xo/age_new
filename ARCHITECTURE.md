@@ -94,7 +94,7 @@ Task Runtime task lifecycle, dependency ve attempt state'inin tekil sahibidir. S
 
 ### 3.4 Context Engine / Context Graph
 
-Context Engine, çalışma varlıkları arasındaki ilişkileri ve agent'lar için gerekli context assembly işlemini yönetir.
+Context Engine, çalışma varlıkları arasındaki ilişkileri ve agent'lar için gerekli context assembly işlemini yönetir. Context Graph canonical domain kayıtlarının sahibi değildir; typed node/edge ve provenance referanslarıyla yeniden oluşturulabilir bir ilişki/read projection'ıdır. Her entity türünün tek canonical owner/repository'si bulunur; graph projection kaybı canonical domain verisini kaybettirmez.
 
 Olası graph entity'leri:
 
@@ -184,9 +184,13 @@ Policy enforcement yalnızca prompt veya agent talimatlarında değil, execution
 
 Persistence Layer kalıcı state için storage contract ve repository implementasyonlarını sağlar.
 
-Transactional integrity, migration, concurrency ve recovery gereksinimlerini karşılaması koşuluyla ilk aşamada SQLite uygundur. Core domain logic SQLite-specific API'lerine bağımlı olmamalıdır.
+Transactional integrity, migration, concurrency ve recovery gereksinimlerini karşılaması koşuluyla ilk aşamada SQLite uygundur. Core domain logic SQLite-specific API'lerine bağımlı olmamalıdır. SQLite transaction'ları kısa tutulmalı; write contention, tek-yazar davranışı ve busy/locked retry sınırları ölçülüp yönetilmelidir. WAL tek başına çoklu eşzamanlı writer sağlamaz; foreign key enforcement, unique/check constraints, busy timeout, durability ayarı ve connection lifecycle açıkça yapılandırılmalıdır.
 
-Büyük artifact'lar ayrı bir artifact store'da saklanabilir; kalıcı referans ve integrity metadata taşımalıdır.
+Schema migration'ları sıralı immutable migration ID/version ve checksum taşır. Migration transaction içinde atomik uygulanamıyorsa adımlar idempotent, checkpoint'li ve tekrar başlatılabilir olmalıdır. Uygulama schema version doğrulanmadan yazma kabul etmez; bilinmeyen ileri schema sürümünde eski binary read-only/fail-closed davranır. Expand → migrate/backfill → validate → contract sırası kullanılır; destructive removal rollback penceresi kapanmadan yapılmaz.
+
+Backup çalışan DB dosyasını körlemesine kopyalamak değildir; SQLite online backup/API veya doğrulanmış snapshot kullanılır. Restore izole ortamda denenir; RPO/RTO ve retention deployment gereksinimine göre belirlenir. DB ile artifact store arasında atomiklik varsayılmaz: artifact immutable/content-addressed yazılır, hash doğrulanır, sonra DB referansı commit edilir. Orphan artifact cleanup gecikmeli ve referans kontrolüyle yapılır.
+
+Büyük artifact'lar ayrı bir artifact store'da saklanabilir; kalıcı referans content hash, size, type, creation time ve retention/deletion metadata taşımalıdır.
 
 ### 3.9 Context & Token Economy Engine
 
@@ -540,6 +544,44 @@ Retry policy hata sınıfı ve operation semantics'e göre belirlenir. Validatio
 
 Worker/Agent yeniden atandığında eski attempt fencing token'ı geçersizleşir. Recovery sırası: durable checkpoint'i oku → operation journal'daki belirsiz işlemleri bul → remote state reconcile et → güvenli devam noktası belirle → yeni attempt/lease oluştur → devam et. Reconciliation mümkün değilse veya side-effect sonucu güvenle belirlenemiyorsa otomatik tekrar yerine outcome_unknown/blocked ve insan kararı kullanılır. Tab kapanması bağımsız task'ı iptal etmez; task'ın tab'a bağımlı adımı için geçerli execution session/authorization yoksa güvenli beklemeye alınır.
 
+### 7.9 Context Graph canonical model ve edge semantics
+
+Graph node türleri typed registry ile yönetilir. Çekirdek türler: User, Workspace, Goal, Task, Agent, BrowserTab, Page, Conversation, Context, Model, Observation, ToolInvocation, ExecutionSession, Evidence, Artifact ve MemoryRecord. Her node node_id, node_type, schema_version, canonical_ref, scope ve lifecycle metadata taşır. canonical_ref ilgili domain repository'deki authoritative kayda gider.
+
+Edge'ler yönlü ve typed'dır; edge_id, edge_type, from_node, to_node, scope, valid_from/valid_to, observed_at, source_ref, evidence_grade, schema_version ve gerektiğinde supersedes_edge_id taşır. belongs_to, derived_from, observed_in, assigned_to, depends_on, caused_by, supports, contradicts, references ve produced farklı semantiklere sahiptir. Her edge türü yön, cardinality, cycle allowance ve deletion davranışı tanımlar. observed_at sistemin ilişkiyi öğrendiği zamanı; valid_from/valid_to ilişkinin geçerli olduğu aralığı ifade eder. Bilinmeyen zaman null kalır; timestamp event causal ordering yerine geçmez.
+
+Graph projection event/domain değişikliklerinden idempotent consumer'larla güncellenir. Projection checkpoint'i son aggregate sequence/event cursor'ını tutar; duplicate event duplicate edge/node üretmez. Sequence gap varsa ilgili projection stale/incomplete işaretlenir; eski event yeni durumu overwrite edemez. Rebuild canonical repository ve retained events/artifacts'tan deterministik yapılabilir. Graph query read model/snapshot version döndürür; kritik policy/execution kararı canonical owner'dan güncel doğrulama alır.
+
+Scope/permission filtresi graph query planının zorunlu parçasıdır. Traversal depth, result count, time budget ve edge fanout sınırlandırılır; cycle için visited-set/depth limit kullanılır. Retrieval node/edge provenance ve canonical reference döndürür. Provenance olmayan graph fact güvenilir evidence sayılmaz.
+
+### 7.10 Memory consistency ve derived-data invalidation
+
+Memory record'ları immutable version'lanır; her kayıt memory_id, scope_type/scope_id, record_version, record_type, normalized claim/content, source/evidence refs, created_at, observed_at, biliniyorsa valid_from/valid_until, evidence grade, status, created_by ve supersedes/retracts ilişkilerini taşır. observed_fact, user_instruction/preference, decision, hypothesis/inference ve summary ayrılır; çıkarım gözlem gibi saklanamaz.
+
+Write path: scope/permission doğrula → source/evidence doğrula → normalize et → idempotency ile deduplicate et → immutable version ekle → memory event'i aynı persistence consistency boundary içinde yaz → graph/search/summary/embedding projection'larını invalidate/queue et. Önceki kayıt sessizce overwrite edilmez; düzeltme supersede/retract ilişkisiyle yazılır. Aynı idempotency key duplicate üretmez.
+
+Aynı scope/subject/predicate için çelişkili aktif claim'ler conflict set'e alınır. Çözüm authority/directness, explicit user correction, evidence quality, scope match ve freshness üzerinden değerlendirilir; yalnızca en yeni timestamp kazanmaz. Güvenli çözülemeyen çelişki conflicted/uncertain kalır ve clarification/abstention gerektirir. Scope hiyerarşisi agent-local → task → workspace/project → global şeklindedir; üst scope'a promotion açık policy/provenance kontrolü gerektirir. Read, write, share ve delete ayrı authorization kararlarıdır.
+
+Retention record type, scope ve policy'ye göre belirlenir; tek evrensel TTL yoktur. Silme canonical record, summary, graph/search/cache projection, artifact ve backup lifecycle'ına tombstone workflow'u üzerinden yayılır. Restore sonrasında tombstone'lar yeniden uygulanmadan veri erişime açılmaz. Summary ve embedding canonical memory değildir; kaynak record version'ına bağlı derived data'dır. Kaynak değiştiğinde/silindiğinde dependent projection invalidated/refresh queue'ya alınır; stale projection güncel gerçek gibi sunulamaz.
+
+### 7.11 Observability ve distributed tracing
+
+Her kullanıcı isteği/workflow trace_id, her işlem span_id taşır. correlation_id business workflow ilişkilendirmesi; causation_id tetikleyen event/command; parent_span_id teknik trace hiyerarşisidir. Task, attempt, agent, execution_session, operation ve event ID'leri ayrı domain kimlikleridir; birbirinin yerine kullanılmaz. Trace context event, queue, agent handoff ve adapter sınırlarında propagate edilir; bir workflow birden fazla trace içerebilir.
+
+Structured log alanları timestamp, severity, component, event_name, trace_id, span_id, correlation_id, causation_id, task_id, attempt_id, agent_id, execution_session_id, operation_id, outcome ve stable error_code'u destekler. Prompt, conversation, DOM, source file, credential, cookie, authorization header ve kişisel içerik varsayılan olarak loglanmaz. Metrics düşük cardinality'li olmalıdır; task_id, agent_id, URL ve dosya yolu metric label olamaz.
+
+Temel sinyaller: queue depth/age, task state transition, lease expiry/reassignment, adapter latency/error/outcome_unknown, cancellation latency, event/outbox lag, persistence busy/transaction latency, migration/backup/restore failure, graph projection lag/query latency, memory conflict/stale rate, context/token budget ve resource saturation. SLO eşikleri baseline ölçümünden sonra belirlenir; keyfi hedef konmaz.
+
+OpenTelemetry uyumlu semantic contract tercih edilebilir; collector/backend zorunlu değildir. Üretim exporter'ı veya dış telemetry hedefi onaysız eklenmez. Diagnostics varsayılan olarak geçici, session-scoped/in-memory olmalıdır; kalıcı retention ancak süre, erişim, redaction ve deletion policy ile ayrıca tanımlanır. Security audit ayrı ve bütünlük korumalı kalır; normal telemetry audit yerine geçmez. Telemetry pipeline arızası task state veya authorization'ı bozmaz.
+
+### 7.12 Persistence schema evolution, backup ve recovery
+
+Her migration monotonik version/ID, checksum, precondition ve postcondition taşır. Migration runner tekrar çalıştırmayı güvenle destekler veya yarım kalmış migration'ı tespit edip fail closed olur. Migration ancak postcondition doğrulandıktan sonra applied işaretlenir.
+
+Expand-contract: önce uyumlu yeni yapı ekle; eski/yeni sürümün birlikte çalışabildiği ara sürüm kullan; backfill'i küçük, checkpoint'li, idempotent batch'lerle yap; row count/hash/invariant doğrula; okumayı yeni yapıya geçir; eski alanı rollback penceresi kapandıktan sonra kaldır. Geri döndürülemez transform öncesi doğrulanmış backup/restore planı gerekir. Schema uyumsuzluğunda read-only/fail-closed davran; sessiz veri kaybı kabul edilmez.
+
+Backup metadata DB snapshot ID, schema version, timestamp, integrity hash, artifact manifest ve retention class taşır. Restore sırası: izole restore → schema/integrity validation → artifact reference verification → tombstone replay → projection rebuild/watermark verification → read/write enablement. Backup alınmış olması restore edilebilirlik kanıtı değildir; restore drill gerekir. RPO/RTO deployment gereksinimi ve ölçümle belirlenir. DB/artifact store atomik değildir: immutable artifact hash doğrulaması sonrası DB referansı commit edilir; orphan cleanup gecikmeli reference scan ile yapılır.
+
 ## 8. Güvenlik, reliability ve correctness invariants
 
 Aşağıdaki mimari invariants kolaylık veya performans için zayıflatılamaz:
@@ -562,6 +604,14 @@ Aşağıdaki mimari invariants kolaylık veya performans için zayıflatılamaz:
 16. Execution boundary'de policy, observation freshness ve resource ownership yeniden doğrulanır.
 17. Harness başarısı Agent assertion'ına değil, acceptance criteria'ya bağlı gerçek evidence ve bağımsız doğrulamaya dayanır.
 18. Aynı tab içindeki Agent'lar ortak UI kaynaklarını kontrolsüz eşzamanlı kullanamaz; kaynak arbitration zorunludur.
+19. Context Graph canonical domain state'in sahibi değildir; graph projection rebuildable ve provenance taşıyan read model'dir.
+20. Memory write immutable/versioned, scope-authorized ve evidence-linked olmalıdır; unresolved conflict gizlenemez.
+21. Summary, embedding ve graph/search index derived data'dır; kaynak version ve deletion lifecycle'ına bağlıdır.
+22. Trace/correlation/domain ID'leri ayrıdır; metrics cardinality ve telemetry data minimization kuralları uygulanır.
+23. Telemetry core authorization/task state'in authoritative kaynağı değildir; telemetry arızası domain state'i bozmaz.
+24. Schema migration versioned, checksum'li, idempotent/restart-safe ve expand-contract uyumlu olmalıdır.
+25. Backup başarı iddiası restore/integrity doğrulaması olmadan yapılamaz; deletion tombstone'ları restore sonrasında da uygulanır.
+26. DB ile artifact store arasında atomiklik varsayılmaz; immutable artifact + verified reference protokolü kullanılır.
 
 ## 9. Önerilen mantıksal paket yapısı
 
@@ -787,6 +837,14 @@ Bu dosyalar arasında kural kopyalanmamalıdır. Ortak disiplin değişiklikleri
 | Policy decision'ın observation/resource version'a bağlanması ve execution öncesi revalidation | Onaylandı (gereksinim) |
 | Ortak dosya/tab/session kaynakları için lease ve arbitration | Onaylandı (gereksinim) |
 | Agent assertion'dan bağımsız evidence ve verification | Onaylandı (gereksinim) |
+| Context Graph typed node/edge projection; canonical domain owner ayrımı | Onaylandı (gereksinim) |
+| Graph temporal/provenance metadata, bounded traversal ve rebuildable projection | Onaylandı (gereksinim) |
+| Memory immutable versioning, scope authorization ve conflict preservation | Onaylandı (gereksinim) |
+| Summary/embedding invalidation ve deletion/tombstone propagation | Onaylandı (gereksinim) |
+| Distributed trace/correlation propagation ve low-cardinality metrics | Onaylandı (gereksinim) |
+| Session-scoped diagnostics by default; separate security audit | Onaylandı (gereksinim) |
+| SQLite schema migration checksum, expand-contract, backup/restore validation | Onaylandı (gereksinim) |
+| DB-artifact consistency via immutable artifact and verified reference protocol | Onaylandı (gereksinim) |
 | Yönetilen her tab için bağımsız Tab Agent | Onaylandı |
 | Context Engine / Context Graph | Onaylandı |
 | Event Runtime / Event Store | Onaylandı |
