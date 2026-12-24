@@ -194,4 +194,4 @@ The tab is a user-interface and observation scope, not an Agent container with a
 
 ---
 
-**Reading order:** Start with the system overview, then lifecycle, long-running execution, model routing, and finally the shared reliability/data plane.
+**Reading order:** Start with the system overview, then lifecycle, long-running execution, model routing, shared reliability/data plane, and the single-tab multi-agent harness.
