@@ -56,7 +56,7 @@ flowchart TB
 
 ## 2. Tab, Agent and Task lifecycle
 
-A tab does not automatically create an Agent. A conversation creates a logical Agent; an explicit task activates execution. Task lifetime is independent of tab and Agent lifetime.
+A tab does not automatically create an Agent. A conversation creates a primary logical Agent; the Supervisor may coordinate multiple subordinate Agents under the same tab/conversation. An explicit task activates execution. Task lifetime is independent of tab and Agent lifetime.
 
 ```mermaid
 stateDiagram-v2
@@ -152,6 +152,45 @@ flowchart LR
 ```
 
 Large DOM, media, notebook and workspace payloads are stored as artifacts; events carry references and provenance rather than embedding large payloads.
+
+## 6. One tab, multiple Agents, shared harness
+
+```mermaid
+flowchart TB
+    TAB[Single Browser Tab / Conversation] --> SUP[Supervisor]
+    SUP --> A1[Research Agent]
+    SUP --> A2[Coding Agent]
+    SUP --> A3[Test Agent]
+    SUP --> A4[Review Agent]
+
+    A1 --> T1[Task A]
+    A2 --> T2[Task B]
+    A3 --> T3[Task C]
+    A4 --> T4[Task D]
+
+    T1 --> TR[Durable Task Runtime<br/>Authoritative task state · attempts · leases]
+    T2 --> TR
+    T3 --> TR
+    T4 --> TR
+
+    TR --> GOV[Resource Governor<br/>Admission · reservations]
+    TR --> XR[Execution Runtime]
+    XR --> LOCK[Resource arbitration<br/>Workspace · files · terminal · tab · session]
+    POL[Policy Runtime<br/>Authorization + freshness recheck] --> XR
+    XR --> EVID[Execution evidence + artifacts]
+    EVID --> VERIFY[Independent verification]
+    VERIFY --> RESULT[Task result + provenance]
+    RESULT --> TR
+
+    classDef agent fill:#e9f5ec,stroke:#4d9462,color:#173b24
+    classDef runtime fill:#fff3df,stroke:#c28a32,color:#4a3210
+    classDef store fill:#f1eafe,stroke:#8966b3,color:#302047
+    class A1,A2,A3,A4 agent
+    class SUP,GOV,XR,LOCK,POL,VERIFY runtime
+    class TR,EVID,RESULT store
+```
+
+The tab is a user-interface and observation scope, not an Agent container with a fixed cardinality. Agents have separate identities, task scopes and private working memory. Parallel work is allowed only across independent tasks and safely partitioned resources. Conflicting writes and UI actions are serialized through leases/fencing. Agent assertions are not completion evidence; the harness requires acceptance-criteria verification.
 
 ---
 
