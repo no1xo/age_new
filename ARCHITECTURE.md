@@ -1,0 +1,571 @@
+# Age New — Architecture & Engineering Charter
+
+> **Belge durumu:** Onaylanmış mimari temel  
+> **Depo:** no1xo/age_new  
+> **Varsayılan dal:** main  
+> **Son güncelleme:** 2026-12-25  
+> **Uygulama durumu:** Mimari tanımlandı; bu belge tek başına kod geliştirme yetkisi vermez.
+
+Bu belge, Age New için üzerinde uzlaşılan mimariyi, mühendislik kısıtlarını ve aşamalı evrim planını kalıcı olarak tanımlar. Planlanan bileşenlerin bugün mevcut veya uygulanmış olduğunu iddia etmez.
+
+## 1. Ürün vizyonu
+
+Age New; **model/provider bağımsız, context-aware, genişletilebilir çoklu ajan tarayıcı otomasyon sistemi** olarak geliştirilecektir.
+
+Sistem, her yönetilen browser tab için bağımsız kimlik ve state sahibi Tab Agent'lar üzerinden birden fazla sekmeyi gözlemleyip kontrol edebilmelidir. Merkezi Supervisor; ajanları, görevleri ve bağımlılıkları event-driven biçimde koordine etmelidir.
+
+Core; belirli bir LLM sağlayıcısına, inference server'a, browser implementasyonuna, tool protokolüne veya retrieval backend'ine bağımlı olmamalıdır. Yeni yetenekler Core'u yeniden tasarlamadan açık contract ve adapter'larla eklenebilmelidir.
+
+### Birincil hedefler
+
+1. Güvenilir, güvenli, gözlemlenebilir uçtan uca browser automation.
+2. Bağımsız agent/task/context lifecycle ve koordineli multi-agent execution.
+3. Kanıt, provenance, nedensel sıralama ve denetlenebilir kararların korunması.
+4. Context tüketiminin sınırlandırılması ve önlenebilir provider rate-limit hatalarının azaltılması.
+5. Kanıta dayalı context assembly, policy enforcement ve yetersiz kanıtta abstention ile temelsiz iddiaların ve güvensiz eylemlerin azaltılması.
+6. Çalışan mevcut davranışı bozmadan aşamalı evrim.
+
+### İlk temel sürümün kapsamı dışında
+
+Mimari; ileride MCP, Web Search, RAG, model-native tool calling ve multimodal yeteneklerin entegrasyonuna izin vermelidir. Bu, hepsinin ilk geliştirme aşamasında uygulanacağı anlamına gelmez.
+
+Açık kullanıcı onayı olmadan ürün hedefi veya kapsam genişletilmemelidir.
+
+## 2. Mimari ilkeler
+
+- **Model bağımsızlığı:** Core contract'ları belirli model sağlayıcısına, model adına, inference server'a veya SDK'ya bağlı olmaz.
+- **Provider bağımsızlığı:** Browser, model, tool, retrieval ve media entegrasyonları kararlı interface'lerin arkasındaki adapter'lardır.
+- **Açık kimlik ayrımı:** Agent, task, tab, page, conversation, context ve model kimlikleri birbirinden ayrıdır.
+- **Event-driven koordinasyon:** State değişimleri ve koordinasyon typed event/message üzerinden akar; tekrarlayan LLM polling kullanılmaz.
+- **Kanıt ve provenance:** Önemli gözlemler, tool sonuçları ve türetilmiş iddialar kaynak ve nedensel referanslarını korur.
+- **Execution öncesi policy:** Model/agent bir eylem önerebilir; eylemin izinli olup olmadığına policy katmanı karar verir ve kontrollü executor çalıştırır.
+- **Sınırlı context:** Kalıcı memory kapsamlı olabilir; tek bir inference çağrısına yalnızca ilgili ve bütçelenmiş context verilir.
+- **Aşamalı migration:** Mevcut daemon/extension davranışı mümkün olduğunca adapter ve compatibility katmanlarıyla korunur.
+- **Gözlemlenebilir sınırlar:** Yalnızca gerçekten gözlemlenebilen uygulama/browser sinyalleri takip edilir. Modelin gizli iç state'ine erişim varmış gibi davranılmaz.
+- **Kanıtlanmış ilerleme:** Doğruluk ve tamamlanma iddiaları, gerçekten çalıştırılmış doğrulama kanıtıyla sınırlıdır.
+
+## 3. Hedef Core mimarisi
+
+Aşağıdaki bileşenler birinci sınıf Core alt sistemleridir. Bunlar mantıksal sınırları tanımlar; fiziksel paket yapısı repo geliştikçe netleştirilebilir.
+
+### 3.1 Core Runtime
+
+Uygulama lifecycle, configuration, dependency wiring, startup/shutdown, health ve ortak runtime servislerini yönetir. Provider'a özgü iş mantığını içermez.
+
+### 3.2 Agent Runtime
+
+Sorumluluklar:
+
+- Agent registration, discovery, lifecycle ve health.
+- Agent identity, capabilities, scoped state ve ownership.
+- Typed agent-to-agent messaging ve event subscriptions.
+- Task assignment ve completion reporting.
+- Cancellation ve failure propagation.
+- Açık scope/retention kurallarına sahip agent-local working memory.
+
+Bir agent başka bir agent'ın private state'ini doğrudan değiştiremez. Agent'lar arası koordinasyon tanımlı message/event veya Supervisor aracılığıyla yürütülür.
+
+### 3.3 Orchestration Runtime / Supervisor
+
+Supervisor tüm sistemi koordine eder:
+
+- Task graph ve dependency state'ini yönetir.
+- Capability ve policy koşullarına göre uygun agent'a task atar.
+- Birden fazla agent ve task'ı eşzamanlı izler.
+- Progress, deadline, heartbeat, lease ve ownership durumlarını takip eder.
+- Retry, timeout, cancellation ve failure recovery koordine eder.
+- Çakışan ownership veya aynı kaynağa rakip eylemleri tespit eder.
+- Sonuçları kanıt ve provenance ile birleştirir.
+- State transition'ları event olarak yayınlar.
+
+Monitoring esas olarak event-driven olmalıdır. Her agent'a sürekli LLM çağrısı yapıp çalışıp çalışmadığını sormak mimari yaklaşım değildir.
+
+Task scheduler bounded concurrency ve resource budget uygular. Paralel execution yalnızca task dependency, kaynak kısıtları ve action ownership güvenliyse yapılır.
+
+### 3.4 Context Engine / Context Graph
+
+Context Engine, çalışma varlıkları arasındaki ilişkileri ve agent'lar için gerekli context assembly işlemini yönetir.
+
+Olası graph entity'leri:
+
+- User, Workspace, Goal, Task
+- Agent, BrowserTab, Page
+- Conversation, Context, Model
+- Observation, ToolInvocation, MediaAsset
+- Evidence, Artifact
+
+Aşağıdaki ayrımlar zorunludur:
+
+- agent_id bir agent instance/logical agent kimliğidir.
+- task_id bir iş biriminin kimliğidir.
+- tab_id browser tab kimliğidir.
+- page_id page/document lifecycle kimliğidir.
+- conversation_id uygulama konuşmasının kimliğidir.
+- context_id gözlemlenebilir context lifecycle/snapshot lineage kimliğidir.
+- model_id seçili model/provider configuration kimliğidir.
+
+Model seçiminin değişmesi tek başına yeni conversation veya context oluşturmaz. Bir page birden fazla conversation içerebilir. Conversation ile model context aynı kavram değildir.
+
+Sistem; seçili model, görünür conversation history, page lifecycle, browser event'leri ve uygulamanın sunduğu identifier'lar gibi gözlemlenebilir sinyalleri kaydedebilir. Uygulama internal context identifier sunmuyorsa sistem kendi observed-context identity'sini açıkça bu şekilde etiketlemelidir. Bu kimlik modelin gizli internal context'iymiş gibi sunulamaz.
+
+### 3.5 Event Runtime / Event Store
+
+Event Runtime typed event contract'larını, dispatch, subscriptions, ordering ve persistence işlemlerini tanımlar.
+
+Event envelope en azından şu alanları desteklemelidir:
+
+- event_id
+- event_type, schema_version
+- timestamp (UTC)
+- sequence (tanımlanmış ordering scope içinde monotonic)
+- workspace_id, task_id, agent_id
+- tab_id, page_id, conversation_id, context_id
+- parent_event_id, causation_id
+- payload veya payload_ref
+
+Ordering yalnızca wall-clock timestamp'e dayanamaz. Event sırasını yorumlamak için sequence/causal metadata gerekir. Büyük DOM snapshot, media ve binary payload'lar event içine tekrar tekrar gömülmek yerine artifact olarak saklanmalı ve payload_ref ile referanslanmalıdır.
+
+Event Store genel event/history altyapısıdır. Security audit log'larından ayrıdır; mevcut audit kontrolleri zayıflatılamaz veya sessizce başka amaçla kullanılamaz.
+
+### 3.6 Capability Runtime / Registry
+
+Capability'ler açık contract'lar üzerinden kaydedilir ve kontrollü execution yolundan çağrılır.
+
+Hedef adapter interface'leri:
+
+- ModelProvider
+- ToolProvider
+- RetrievalProvider
+- BrowserProvider
+- MediaProvider
+
+Registry; capability identity, version, schema, availability, permission, resource requirement ve provider binding bilgisini tutar.
+
+İleride desteklenecek extension'lar:
+
+- Model-native tool calling
+- Web Search
+- MCP server ve tool'ları
+- RAG ve retrieval backend'leri
+- Multimodal model/media processing
+- Local ve hosted model provider'ları
+- Ek browser automation backend'leri
+
+Bunlar extension point'tir; ilk aşamada hepsinin uygulanması zorunlu değildir.
+
+**Tool-call ayrımı zorunludur:** Model çıktısındaki tool-call isteği güvenilmeyen bir öneridir. Kayıtlı schema'ya göre parse ve validate edilmeli, policy/authorization kontrolünden geçmeli ve ancak bundan sonra Tool Executor'a verilmelidir. Model doğrudan arbitrary tool çalıştıramaz veya policy'yi atlayamaz.
+
+### 3.7 Policy Runtime
+
+Policy Runtime şu alanlarda enforcement boundary'dir:
+
+- Action authorization ve kullanıcı onayı gereksinimleri.
+- Risk classification ve action constraints.
+- Tool/provider permissions.
+- Browser origin/scope restrictions.
+- Data minimization ve secret redaction.
+- Observation freshness ve stale-state rejection.
+- Önerilen action ve argument validation.
+- Cancellation ve execution safety.
+
+Policy enforcement yalnızca prompt veya agent talimatlarında değil, execution boundary'de uygulanmalıdır. Migration sırasında mevcut güvenlik kontrolleri değişmez mimari gereksinimdir.
+
+### 3.8 Persistence Layer
+
+Persistence Layer kalıcı state için storage contract ve repository implementasyonlarını sağlar.
+
+Transactional integrity, migration, concurrency ve recovery gereksinimlerini karşılaması koşuluyla ilk aşamada SQLite uygundur. Core domain logic SQLite-specific API'lerine bağımlı olmamalıdır.
+
+Büyük artifact'lar ayrı bir artifact store'da saklanabilir; kalıcı referans ve integrity metadata taşımalıdır.
+
+### 3.9 Context & Token Economy Engine
+
+Bu bileşen **zorunlu ve birinci sınıf Core alt sistemidir**; isteğe bağlı optimizasyon değildir.
+
+Amacı; kanıtı ve doğruluğu kaybetmeden context bloat'ı, gereksiz inference maliyetini ve provider rate-limit hatalarını azaltmaktır.
+
+Sorumluluklar:
+
+- Request bazlı context compilation ve token budgeting.
+- Hierarchical memory ve summarization.
+- Token counting/tokenizer adapter'ları.
+- Provider quota ve rate-limit accounting.
+- Inference scheduling ve bounded concurrency.
+- Retrieval ve context truncation policy'leri.
+- Deduplication ve güvenli caching.
+- Backoff, jitter, retry ve idempotency yönetimi.
+- Cancellation propagation.
+- Context/inference kullanımına yönelik metrics ve diagnostics.
+
+## 4. Context ve memory politikası
+
+### 4.1 Tüm bilgi, tüm prompt demek değildir
+
+Context Graph ve durable store'lar geniş proje/workspace bilgisini tutabilir. Bu, her model çağrısına tüm graph'ın, tüm history'nin veya tüm observation'ların gönderilmesini haklı çıkarmaz.
+
+Her inference request; ilgili agent, task, amaç ve permission'lara göre oluşturulmalıdır.
+
+### 4.2 Hiyerarşik context assembly
+
+Katmanlı context modeli:
+
+- **L0 — Runtime/agent contract:** role, operating rules, permissions, output contract.
+- **L1 — Task context:** task goal, acceptance criteria, dependencies ve ilgili kısıtlar.
+- **L2 — Working context:** yakın tarihli ilgili observation'lar, aktif kararlar ve mevcut execution state.
+- **L3 — Retrieved evidence/memory:** seçilmiş geçmiş bilgiler, artifact'lar, summary'ler ve provenance referansları.
+
+Context Compiler bu katmanlardan içeriği seçer ve request budget'ı içinde sıralar. Conversation history'yi körlemesine eklemez.
+
+### 4.3 Memory scope'ları
+
+Memory scope'ları ayrılmalıdır:
+
+- Global/project memory
+- Workspace memory
+- Task memory
+- Agent-local working memory
+
+Memory read/write işlemleri scope, access policy, provenance ve retention kurallarına uymalıdır. Agent-local memory sessizce global memory'ye dönüşemez.
+
+### 4.4 Summarization ve evidence retention
+
+Summary, kaynak kanıtın yerine geçen veri değil, türetilmiş temsildir. Orijinal event, observation, artifact ve provenance bağlantıları korunmalıdır. Summary; gözlemlenen gerçekleri, çıkarımları, çözümlenmemiş belirsizlikleri ve kararları birbirinden ayırmalıdır.
+
+Truncation gerektiğinde açık relevance/priority policy kullanılmalıdır. Kritik kısıtlar, güvenlik policy'leri veya evidence referansları sessizce atılamaz.
+
+## 5. Token bütçesi, provider limitleri ve scheduling
+
+### 5.1 Dinamik bütçeleme
+
+Token limitleri aktif provider/model configuration ve gerçek request kısıtlarından belirlenmelidir. Evrensel context window değeri hardcode edilmemelidir.
+
+Her request için hesaba katılacaklar:
+
+- System ve agent instructions.
+- Task ve memory context.
+- Tool definitions ve schema'ları.
+- Retrieved evidence ve citations.
+- Conversation/observation içeriği.
+- Provider'ın belgelediği veya bildirdiği image/audio/video ve diğer modality maliyetleri.
+- Ayrılmış output token miktarı.
+- Estimation error ve provider-side formatting için safety margin.
+
+Budgeter context'i doldurmadan önce output kapasitesini ayırmalıdır. Mümkünse provider ile uyumlu tokenizer adapter kullanılmalıdır. Yalnızca yaklaşık tahmin yapılabiliyorsa bu açıkça işaretlenmeli ve ayarlanabilir safety margin uygulanmalıdır.
+
+### 5.2 Rate Limit Manager
+
+Provider'ın sunduğu ölçüde şu limitler izlenmelidir:
+
+- Requests per minute (RPM)
+- Tokens per minute (TPM)
+- Requests/tokens per day (RPD/TPD)
+- Maximum concurrent requests
+- Context-window ve per-request limitleri
+
+Scheduler provider/model ve paylaşılan credential limitlerini hesaba katmalıdır. Limitler yapılandırılabilir olmalı; mevcutsa provider response/header bilgileriyle güncellenmelidir.
+
+### 5.3 Scheduling ve failure handling
+
+Zorunlu mekanizmalar:
+
+- Token-aware admission control.
+- Provider ve model bazlı concurrency limitleri.
+- Kritik operasyonlar için priority class ve ayrılmış kapasite.
+- Retry edilebilir throttling/transient failure için exponential backoff + jitter.
+- Idempotency-aware retry ve request deduplication.
+- Scheduler, provider adapter ve task runtime boyunca cancellation propagation.
+- Deadline-aware scheduling ve bounded queueing.
+- Tekrarlayan arızalarda gerekçeli circuit-breaking veya provider'ı geçici devre dışı bırakma.
+
+Non-idempotent action'lar körlemesine retry edilemez. Retry; browser action, external side effect veya tool invocation'ı çoğaltmamalıdır. Provider inference retry ile action execution retry birbirinden ayrılmalıdır.
+
+### 5.4 Caching ve deduplication
+
+Yalnızca semantik ve freshness koşulları uygunsa cache kullanılmalıdır. Cache key; ilgili provider/model/version, task scope, input ve policy boyutlarını içermelidir.
+
+Stale browser observation güncelmiş gibi tekrar kullanılamaz. Privacy-sensitive sonuçlar açık authorization olmadan kullanıcı/workspace'ler arasında paylaşılamaz. Cache invalidation ve expiry tanımlanmalıdır.
+
+### 5.5 Local model kaynak kontrolü
+
+Local inference da resource management kapsamındadır. RAM/VRAM, gözlemlenebilen CPU/GPU kullanımı, inference concurrency, queue length ve execution time izlenip sınırlandırılmalıdır. API quota olmaması local modelin kaynakları tüketemeyeceği anlamına gelmez.
+
+### 5.6 Gerekli telemetry
+
+Aşağıdaki metrikleri teşhis etmeye yetecek structured telemetry sağlanmalıdır:
+
+- Input/output token tahminleri ve provider-reported usage.
+- Layer ve source bazında context boyutu.
+- Truncation ve summarization event'leri.
+- Cache hit/miss ve deduplication.
+- Queue wait ve inference latency.
+- Provider throttling ve retry sayıları.
+- Active concurrency ve cancellation.
+- Context compilation failure ve budget overrun.
+
+Telemetry secret veya gereksiz sensitive content kaydetmemelidir. Kalıcı diagnostic retention gerekmiyorsa geçici diagnostics tercih edilmelidir.
+
+## 6. Multi-tab ve Tab Agent modeli
+
+Yönetilen her browser tab bağımsız scope'a sahip Tab Agent identity ve state taşımalıdır. Tab Agent yalnızca yetkilendirilmiş tab/session scope'unda gözlem ve eylem yapabilir.
+
+Supervisor tüm Tab Agent'ları ve üst seviye task'ları koordine eder. Bağımsız tab state'leri tek bir paylaşılan mutable agent context'ine indirgenemez.
+
+Zorunlu kontroller:
+
+- Açık tab ownership veya lease.
+- Aynı tab üzerinde çakışan eşzamanlı kontrolün engellenmesi.
+- Observation'a dayalı action öncesinde freshness kontrolü.
+- Tab bazlı cancellation ve lifecycle yönetimi.
+- Güvenli ownership transfer/release.
+- Supervisor'a event tabanlı raporlama.
+- Tab identity ile page/navigation lifecycle ayrımı.
+
+Tek bir model runtime birden fazla agent'a hizmet verebilir. Mimari her tab için ayrı LLM process gerektirmemelidir.
+
+Multi-tab çalışma browser permission, origin restriction, user approval ve mevcut extension security boundary'lerine uymalıdır. Tüm tab'lara erişim izni sessizce genişletilemez.
+
+## 7. Event ve task coordination contract'ları
+
+Agent'lar versioned, typed message/event contract'larıyla iletişim kurar. Task lifecycle en azından şu durumları temsil etmelidir:
+
+- Created
+- Queued
+- Assigned
+- Running
+- Waiting
+- Succeeded
+- Failed
+- Cancelled
+- Timed out
+
+Task; owner/agent, dependencies, deadline, priority, idempotency özellikleri, gerekli capabilities ve evidence/result referanslarını taşımalıdır.
+
+Coordination şu özellikleri desteklemelidir:
+
+- Dependency-aware scheduling.
+- Heartbeat/lease expiry.
+- Cancellation propagation.
+- Bounded retry ve timeout policy.
+- Side-effecting operation'lar için idempotency key.
+- Conflict detection ve resolution.
+- Provenance içeren result aggregation.
+
+Event schema'ları versioned olmalıdır. Değişiklikler compatibility'yi korumalı veya açık migration/adapter içermelidir.
+
+## 8. Güvenlik, reliability ve correctness invariants
+
+Aşağıdaki mimari invariants kolaylık veya performans için zayıflatılamaz:
+
+1. Model tarafından üretilen action authorization değildir.
+2. Tool execution her zaman schema validation ve policy enforcement'tan geçer.
+3. Browser action'ları yetkili tab/origin scope'una ve yeterince güncel observation'a bağlıdır.
+4. Agent'lar arası iletişim typed contract kullanır; sınırsız shared-state mutation yoktur.
+5. Event ve türetilmiş artifact'lar uygun provenance ve causal reference'ları korur.
+6. Secret ve sensitive content log/telemetry'den redakte edilir.
+7. Retry idempotency ve side-effect sınırlarına uyar.
+8. Cancellation execution chain boyunca propagate edilir.
+9. Bilinmeyen veya erişilemeyen internal state gerçekmiş gibi çıkarılamaz; unknown olarak raporlanır.
+10. Başarısız veya tamamlanmamış işlem başarılı raporlanamaz.
+11. Açıkça onaylanmadıkça migration sırasında çalışan mevcut davranış ve backward compatibility korunur.
+12. Security audit mekanizmaları genel event history'den ayrı tutulur.
+
+## 9. Önerilen mantıksal paket yapısı
+
+Bu bir hedef yönelimidir; tüm dosyaları hemen oluşturma veya boş scaffolding ekleme talimatı değildir.
+
+```text
+core/
+  domain/
+    ids.py
+    entities.py
+    events.py
+    tasks.py
+    contexts.py
+    observations.py
+    artifacts.py
+  contracts/
+    agent.py
+    model.py
+    tool.py
+    retrieval.py
+    browser.py
+    media.py
+    event_store.py
+    context_store.py
+  runtime/
+    core_runtime.py
+    agent_runtime.py
+    task_runtime.py
+    event_runtime.py
+    lifecycle.py
+  orchestration/
+    supervisor.py
+    scheduler.py
+    task_graph.py
+    coordination.py
+  context/
+    context_engine.py
+    graph.py
+    compiler.py
+    memory.py
+    provenance.py
+  capabilities/
+    registry.py
+    invocation.py
+    executor.py
+  policy/
+    authorization.py
+    risk.py
+    validation.py
+  persistence/
+    sqlite.py
+    migrations/
+    repositories/
+  economy/
+    token_budgeter.py
+    token_counter.py
+    rate_limiter.py
+    inference_scheduler.py
+    cache_manager.py
+    retry_policy.py
+    concurrency_manager.py
+```
+
+Paket isimleri ve dile özgü yapı repository incelemesinden sonra değişebilir; mimari sınırlar ve gereksinimler korunmalıdır.
+
+## 10. Aşamalı uygulama stratejisi
+
+Uygulama dependency sırasına göre ilerlemelidir. Büyük rewrite yapılmamalı ve gelecekteki her subsystem için hemen boş dosyalar oluşturulmamalıdır.
+
+### Phase 0 — Repository ve compatibility assessment
+
+- Gerçek age_new repository, mevcut kod, testler, runtime sınırları ve güvenlik davranışları incelenir.
+- Mevcut bileşenlerin hangilerinin korunacağı, adapter ile taşınacağı veya değiştirileceği belirlenir.
+- Baseline test ve gözlemlenebilir davranış kaydedilir.
+- Mevcut bileşenlerden hedef contract'lara migration map çıkarılır.
+
+**Çıkış kriteri:** Repository baseline ve migration riskleri belgelenmiştir; hiçbir mevcut davranış kanıtsız varsayılmaz.
+
+### Phase 1 — Domain model ve contracts
+
+- Stable identifier ve entity sınırları tanımlanır.
+- Typed event/task/context model'leri tanımlanır.
+- Agent, model, tool, browser, retrieval ve persistence contract'ları tanımlanır.
+- Schema/versioning ve serialization kuralları tanımlanır.
+
+**Çıkış kriteri:** Domain/contracts odaklı unit testlere ve validation kurallarına sahiptir; gereksiz provider dependency içermez.
+
+### Phase 2 — Event ve persistence foundation
+
+- Event envelope ve ordering semantics uygulanır.
+- Durable event ve domain repository'leri uygulanır.
+- Migration, transaction boundary ve recovery davranışı eklenir.
+- Security audit ayrı tutulur.
+
+**Çıkış kriteri:** Persistence ve event ordering test edilmiştir; restart/recovery ve compatibility davranışı kanıtlanmıştır.
+
+### Phase 3 — Context Engine ve provenance
+
+- Context identity ve graph ilişkileri uygulanır.
+- Scoped memory interface'leri eklenir.
+- Evidence/provenance referansları eklenir.
+- Context retrieval ve assembly contract'ları uygulanır.
+
+**Çıkış kriteri:** Context scope, identity ayrımları, provenance ve retrieval davranışları hedefli testlerden geçer.
+
+### Phase 4 — Context & Token Economy
+
+- Context compiler ve budgeter uygulanır.
+- Tokenizer/provider usage adapter'ları eklenir.
+- Rate-limit-aware scheduling ve concurrency control uygulanır.
+- Güvenli cache/deduplication ve idempotent retry eklenir.
+- Cancellation ve telemetry eklenir.
+
+**Çıkış kriteri:** Request başına budget enforce edilir; throttling, cancellation, retry ve cache davranışları deterministik testlerle kapsanır.
+
+### Phase 5 — Agent Runtime ve Supervisor
+
+- Agent registry/lifecycle uygulanır.
+- Task graph ve scheduler uygulanır.
+- Event-driven Supervisor coordination eklenir.
+- Lease, ownership, deadline ve cancellation propagation eklenir.
+
+**Çıkış kriteri:** Birden fazla agent shared-state corruption, duplicate ownership veya unbounded polling olmadan koordine edilebilir.
+
+### Phase 6 — Browser/daemon integration ve Tab Agent'lar
+
+- Mevcut browser ve daemon bileşenleri adapter üzerinden entegre edilir.
+- Tab başına agent identity/state eklenir.
+- Permission, origin, freshness ve audit sınırları korunur.
+- Compatibility testleriyle aşamalı migration yapılır.
+
+**Çıkış kriteri:** Desteklenen mevcut workflow'lar çalışmaya devam eder; tab isolation ve policy enforcement doğrulanır.
+
+### Phase 7 — Genişletilebilir capability entegrasyonları
+
+Somut ve onaylanmış kullanım ihtiyacı olduğunda eklenir:
+
+- Model-native tool calling
+- Web Search
+- MCP
+- RAG/retrieval provider'ları
+- Multimodal provider'lar
+- Ek browser/model backend'leri
+
+**Çıkış kriteri:** Her entegrasyon Core contract'larına uyar ve Policy Runtime veya Tool Executor'ı atlayamaz.
+
+### Final validation stage
+
+Software phase'leri tamamlandıktan sonra geniş integration, performance, stress, resource ve reliability validation yapılır. İlgili olduğunda fiziksel cihaz veya insan tarafından gerçekleştirilecek testler de bu final aşamaya bırakılır.
+
+Açıkça istenmedikçe normal geliştirme sırasında çok büyük veya uzun süreli benchmark çalıştırılmaz. Final validation'a kadar hedefli unit/regression test ve kısa CI kontrolleri tercih edilir.
+
+## 11. Engineering workflow ve change control
+
+- Bu proje bundan sonra yalnızca **no1xo/age_new** deposunda geliştirilir.
+- Her implementation task öncesinde en güncel repository state ve commit doğrulanır.
+- Local checkout, remote branch veya önceki commit state'inin güncel olduğu varsayılmaz.
+- Tamamlanmış işler ve kanıtlar korunur; gerekçesiz tekrar edilmez.
+- Bounded task'lar dependency sırasına göre uygulanır.
+- Her aşama için açık acceptance criteria tanımlanır ve kesin test kanıtı raporlanır.
+- Gerçekten çalıştırılmamış test başarılı olarak raporlanmaz.
+- Açık kullanıcı onayı olmadan kapsam genişletilmez, onaylı mimari değiştirilmez, güvenlik zayıflatılmaz veya yeni ürün hedefi eklenmez.
+- Implementation öncesinde bounded değişiklik ve kabul kriterleri açıklanır; kullanıcı yetkisi olmadan kod değiştirilmez.
+- Documentation gerçek implementation ile senkron tutulur. Planned, implemented ve validated durumları birbirinden ayrılır.
+
+## 12. Mevcut mimari kararlar
+
+| Karar | Durum |
+|---|---|
+| Yeni canonical repository no1xo/age_new | Onaylandı |
+| Model/provider bağımsız Core | Onaylandı |
+| Agent Runtime ve Supervisor | Onaylandı |
+| Event-driven multi-agent coordination | Onaylandı |
+| Yönetilen her tab için bağımsız Tab Agent | Onaylandı |
+| Context Engine / Context Graph | Onaylandı |
+| Event Runtime / Event Store | Onaylandı |
+| Capability Registry ve provider adapter'ları | Onaylandı |
+| Policy Runtime ve ayrı authorization boundary | Onaylandı |
+| Persistence abstraction; başlangıçta SQLite uygun | Onaylandı |
+| Context & Token Economy birinci sınıf subsystem | Onaylandı |
+| Hierarchical memory ve request başına context compilation | Onaylandı |
+| Token-aware scheduling, rate-limit control, güvenli retry | Onaylandı |
+| MCP, Web Search, RAG, multimodal entegrasyonlar | Gelecek extension point; ilk kapsam değil |
+| Hemen full rewrite veya tüm hedef paketleri oluşturmak | Onaylanmadı |
+
+## 13. Definition of done
+
+Bir bileşen yalnızca kodu yazıldığı için tamamlanmış sayılmaz. Tamamlanma için:
+
+1. Hedef contract ve davranış açıktır.
+2. İlgili unit/regression testleri geçmiştir.
+3. Security, provenance, cancellation ve compatibility etkileri ele alınmıştır.
+4. Failure mode ve resource bound'lar değerlendirilmiştir.
+5. Gözlemlenen validation kanıtı kaydedilmiştir.
+6. Documentation neyin implement edildiğini ve neyin planlandığını doğru anlatır.
+
+Reliable multi-agent coordination, hallucination reduction veya rate-limit resilience gibi sistem düzeyi iddialar sistem düzeyi kanıt gerektirir. Mimari niyet, elde edilmiş davranışın kanıtı değildir.
+
+---
+
+**Bu belge Age New için onaylanmış mimari temel dokümanıdır.** Implementation ayrıntılarının henüz belirlenmediği yerlerde metin bir gereksinim/hedef olarak ele alınmalıdır; mevcut kodun durumu hakkında iddia olarak değil.
