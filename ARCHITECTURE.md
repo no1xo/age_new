@@ -2,7 +2,7 @@
 
 > **Visual overview:** [Mermaid architecture diagrams](./ARCHITECTURE_DIAGRAM.md) — start here for the concise system view.
 
-> **Belge durumu:** Onaylanmış mimari temel  
+> **Belge durumu:** Dondurulmuş mimari (logical contracts frozen)  
 > **Depo:** no1xo/age_new  
 > **Varsayılan dal:** main  
 > **Son güncelleme:** 2026-12-25  
@@ -226,17 +226,11 @@ Sorumluluklar:
 - İlerleme, bekleme nedeni, sonuç ve kanıtların kalıcılaştırılması.
 - Görevlerin Agent, tab ve UI oturumlarından bağımsız gözlemlenebilmesi.
 
-Önerilen task state machine (uygulama ihtiyacına göre alt durumlar eklenebilir):
-
-- **Created → Planned → Ready → Queued → Assigned → Running**
-- **Running → WaitingExternal / WaitingUser / Blocked / Checkpointing**
-- **Checkpointing → Running** veya **Recovering**
-- **Recovering → Ready / Running / Failed**
-- Terminal durumlar: **Succeeded, Failed, Cancelled, TimedOut**
+Task lifecycle için tek normatif durum ve geçiş sözleşmesi §7.1.1'de tanımlanır. Bu bölümdeki eski/özet state listeleri bağımsız geçiş kuralı oluşturmaz.
 
 State transition'lar yalnızca Task Runtime tarafından doğrulanıp commit edilir; typed event ve kalıcı transaction aynı tutarlılık sınırında kaydedilmelidir. WaitingExternal, örneğin uzak notebook kernel'i, Codespace, uzun süren build/training veya harici işlem beklenmesini temsil edebilir. Bekleyen task için boşta LLM polling yapılmaz; event, callback, bounded polling veya tanımlı reconciliation mekanizması kullanılır.
 
-Her task execution için monoton artan attempt_no ve benzersiz attempt_id tutulur. Worker assignment bir lease ve monoton artan fencing_token taşır. Lease süresi dolduğunda eski worker'ın geç gelen sonucu, daha yeni fencing_token ile sahiplenilmiş task state'ini veya artifact pointer'larını değiştiremez. Heartbeat lease'i yenileyebilir ancak task state'ini tek başına ilerletemez. Terminal state'ler monotonic'tir; terminal task yeniden çalıştırılacaksa yeni attempt/reopen kararı açıkça kaydedilir. Geç gelen event'ler idempotent biçimde işlenir ve terminal state'i geriye çeviremez.
+Her task execution için monoton artan attempt_no ve benzersiz attempt_id tutulur. Worker assignment bir lease ve monoton artan fencing_token taşır. Lease süresi dolduğunda eski worker'ın geç gelen sonucu, daha yeni fencing_token ile sahiplenilmiş task state'ini veya artifact pointer'larını değiştiremez. Heartbeat lease'i yenileyebilir ancak task state'ini tek başına ilerletemez. Terminal task state'leri monotonic'tir ve terminal durumdan geri geçiş yoktur; yeniden yürütme yeni bir task oluşturur ve önceki task ile parent/supersedes ilişkisi kurar. Geç gelen event'ler idempotent biçimde işlenir ve terminal state'i geriye çeviremez.
 
 Checkpoint en azından workflow state, tamamlanan adımlar, dependency sonuçları, execution session referansları, artifact/evidence referansları, son güvenli gözlem, idempotency/reconciliation metadata ve devam için gerekli sınırlı değişkenleri içerir. Büyük dosya ve payload'lar checkpoint içine kopyalanmaz; artifact store referansları kullanılır.
 
@@ -488,6 +482,41 @@ Normatif akış:
 
 Harness'ın tamamlandı demesi için tüm zorunlu acceptance criteria karşılanmalı, gerekli doğrulama kanıtı mevcut olmalı, bekleyen side-effect veya bilinmeyen execution sonucu kalmamalı ve task terminal state'i Task Runtime tarafından commit edilmiş olmalıdır. Agent'ın doğal dildeki 'bitti' beyanı kanıt değildir.
 
+### 7.1.1 Task lifecycle ve verification outcome sözleşmesi
+
+Task lifecycle ile kabul kriterlerinin doğrulama sonucu ayrı domain alanlarıdır; birbirinin yerine kullanılamaz. Task Runtime yalnızca task state'inin, Verification sonucu ise her acceptance criterion için kaydedilen doğrulama kaydının sahibidir. Her criterion kaydı en az criterion_id, status, evidence_refs, verifier_id, checked_at ve gerekirse reason/error_code taşır.
+
+**Task state geçişleri (normatif):**
+
+| Mevcut state | İzin verilen sonraki state'ler |
+|---|---|
+| Created | Planned, Cancelled |
+| Planned | Ready, Blocked, Cancelled |
+| Ready | Queued, Blocked, Cancelled, TimedOut |
+| Queued | Assigned, Blocked, Cancelled, TimedOut |
+| Assigned | Running, Queued, Blocked, Cancelled, TimedOut |
+| Running | WaitingExternal, WaitingUser, Blocked, Checkpointing, Recovering, Succeeded, Failed, Cancelled, TimedOut |
+| WaitingExternal / WaitingUser | Ready, Running, Blocked, Cancelled, TimedOut |
+| Blocked | Ready, Failed, Cancelled, TimedOut |
+| Checkpointing | Running, Recovering, Failed, Cancelled, TimedOut |
+| Recovering | Ready, Running, Blocked, Failed, Cancelled, TimedOut |
+| Succeeded / Failed / Cancelled / TimedOut | Geçiş yok; terminal |
+
+Her geçiş Task Runtime tarafından mevcut state, attempt/lease/fencing token, deadline, dependency ve policy precondition'ları doğrulanarak commit edilir. Geçersiz veya stale transition reddedilir ve domain state'i değiştirmez. Transient attempt hatası task'ı terminal Failed yapmak zorunda değildir; güvenli reconciliation sonrası Recovering → Ready/Running akışıyla yeni attempt başlatılabilir. Kalıcı hata veya tüketilmiş retry/deadline bütçesi terminal Failed/TimedOut sonucuna götürür. Terminal task yeniden açılmaz; yeni task önceki task'a açık ilişki taşır.
+
+**Verification outcome (task state'inden bağımsız):**
+
+- `not_started`: Doğrulama henüz başlatılmadı.
+- `pending`: Doğrulama sürüyor.
+- `passed`: İlgili zorunlu criterion için beklenen evidence elde edildi ve kontrol geçti.
+- `failed`: Criterion kontrolü çalıştırıldı ve başarısız oldu.
+- `inconclusive`: Kontrol/evidence belirsiz veya yetersiz; başarı ya da başarısızlık kanıtlanamadı.
+- `not_run`: Kontrol çalıştırılmadı; gerekçe zorunludur.
+
+Status hem criterion seviyesinde hem task aggregate seviyesinde tutulur. Aggregate `passed` ancak bütün zorunlu criterion'lar `passed` ise verilebilir. `inconclusive` veya `not_run`, `passed` olarak yükseltilemez. `blocked` bir task lifecycle state'idir; verification status değildir. Execution başarısızlığı task'ı Failed yapabilir ancak verification sonucu ayrıca kaydedilir.
+
+Task yalnızca bütün zorunlu acceptance criteria bağımsız/uygun evidence ile `passed` olduğunda, side-effect'ler reconcile edildiğinde ve bilinmeyen execution sonucu kalmadığında `Succeeded` olabilir. Testin çalıştırılamaması, atlanması veya ortamın erişilememesi başarı değildir; ilgili criterion `not_run` veya `inconclusive` kalır ve task tamamlanma koşulunu karşılamaz. Agent assertion tek başına verification evidence değildir.
+
 ### 7.2 Tekil state sahipliği ve geçiş kuralları
 
 | Veri / karar | Tekil sahibi | Diğer bileşenlerin rolü |
@@ -504,9 +533,11 @@ Bir domain state için iki authoritative writer bulunamaz. Supervisor, Agent vey
 
 ### 7.3 Event ve persistence tutarlılığı
 
-Task state değişikliği ile bu değişikliği bildiren domain event aynı transaction boundary içinde commit edilmelidir. Aynı transactional store kullanılıyorsa state + event tek transaction'dır. Ayrı event transport gerekiyorsa transactional outbox kullanılır: outbox kaydı state transaction'ına dahil edilir, dispatcher en az bir kez yayınlar ve consumer event_id/idempotency key ile deduplicate eder. Outbox kaydı delivery/retention koşulu sağlanmadan silinmez.
+Her domain state değişikliği, onu açıklayan immutable domain event ve gerekiyorsa outbox delivery kaydı aynı transactional consistency boundary içinde commit edilmelidir. Aynı SQLite/database kullanıldığında tek transaction; bu transaction içinde (1) domain owner's state update, (2) Event Store'un append-only event history kaydı ve (3) ayrı transport gerekiyorsa outbox delivery row bulunur. Böylece state commit olup event kaydının eksik kalması veya event kaydı olup state'in commit olmaması engellenir.
 
-Event consumer'ları duplicate ve out-of-order teslimatı tolere etmelidir; ordering yalnızca tanımlı aggregate/task sequence ve causation metadata üzerinden değerlendirilir. Event Store bir task state'ini ikinci kez sahiplenmez; event projection'ları yeniden üretilebilir read model'dir. Transaction başarısızsa ne state ne event görünür. Yayın başarısızsa outbox'tan tekrar denenir; side-effecting execution tekrar edilmez.
+**Event Store ile Outbox farklı sorumluluklardır:** Event Store kalıcı domain event geçmişidir; Outbox yalnızca bu commit edilmiş event'in harici broker/transport'a güvenilir teslimatını takip eder. Outbox event history'nin ikinci kopyası veya yeni bir authoritative event store değildir. Dispatcher outbox kaydını en az bir kez yayınlar; broker acknowledgment sonrasında delivery durumunu günceller. Consumer'lar event_id ve aggregate sequence/cursor ile deduplicate ve ordering kontrolü yapar. Outbox kaydı delivery ve tanımlı retention koşulları sağlanmadan silinmez. Harici transport yoksa yalnızca Event Store kullanılabilir; gereksiz outbox zorunlu değildir.
+
+Event consumer'ları duplicate ve out-of-order teslimatı tolere etmelidir; ordering yalnızca tanımlı aggregate/task sequence ve causation metadata üzerinden değerlendirilir. Event Store task state'ini ikinci kez sahiplenmez; event projection'ları yeniden üretilebilir read model'dir. Transaction başarısızsa state, event ve outbox kaydı birlikte görünmez. Yayın başarısızsa outbox'tan tekrar denenir; side-effecting execution yeniden çalıştırılmaz. Consumer projection güncellemesi kendi idempotent transaction/cursor sınırında commit edilir.
 
 ### 7.4 Multi-agent koordinasyonu ve ortak kaynak arbitration
 
@@ -532,7 +563,7 @@ Evidence sınıfları birbirinden ayrılır:
 - **Independent verification:** Ayrı test/verifier sürecinin acceptance criteria'ya göre sonucu.
 - **Human approval:** Yalnızca kullanıcı onayı gereken karar/eylemler için açık onay kaydı.
 
-Her acceptance criterion için beklenen evidence türü önceden belirtilmelidir. Mock/simülasyon gerçek browser/provider/remote runtime davranışının kanıtı değildir. Testin atlanması, timeout veya ortamın erişilememesi başarıya çevrilemez. Nihai task sonucu succeeded, failed, inconclusive veya blocked gibi açık sonuç ve evidence references taşımalıdır.
+Her acceptance criterion için beklenen evidence türü önceden belirtilmelidir. Mock/simülasyon gerçek browser/provider/remote runtime davranışının kanıtı değildir. Testin atlanması, timeout veya ortamın erişilememesi başarıya çevrilemez. Criterion ve aggregate verification status'ları §7.1.1'deki enum ve kurallara uyar; task lifecycle state'ine dönüştürülmez. Nihai task state'i Task Runtime'a, verification outcome'u ise criterion/evidence kayıtlarına aittir.
 
 ### 7.7 Policy freshness ve execution fencing
 
@@ -562,7 +593,11 @@ Write path: scope/permission doğrula → source/evidence doğrula → normalize
 
 Aynı scope/subject/predicate için çelişkili aktif claim'ler conflict set'e alınır. Çözüm authority/directness, explicit user correction, evidence quality, scope match ve freshness üzerinden değerlendirilir; yalnızca en yeni timestamp kazanmaz. Güvenli çözülemeyen çelişki conflicted/uncertain kalır ve clarification/abstention gerektirir. Scope hiyerarşisi agent-local → task → workspace/project → global şeklindedir; üst scope'a promotion açık policy/provenance kontrolü gerektirir. Read, write, share ve delete ayrı authorization kararlarıdır.
 
-Retention record type, scope ve policy'ye göre belirlenir; tek evrensel TTL yoktur. Silme canonical record, summary, graph/search/cache projection, artifact ve backup lifecycle'ına tombstone workflow'u üzerinden yayılır. Restore sonrasında tombstone'lar yeniden uygulanmadan veri erişime açılmaz. Summary ve embedding canonical memory değildir; kaynak record version'ına bağlı derived data'dır. Kaynak değiştiğinde/silindiğinde dependent projection invalidated/refresh queue'ya alınır; stale projection güncel gerçek gibi sunulamaz.
+Retention record type, scope ve policy'ye göre belirlenir; tek evrensel TTL yoktur. Silme isteği ayrı authorization kontrolünden geçer. Kabul edildiğinde önce memory_id/version/scope ve deletion policy referansını içeren, içerik veya secret taşımayan tombstone commit edilir; tombstone read path'te derhal deny/filtered sonucu doğurur. Ardından canonical aktif içerik, summary, graph/search/cache projection ve referanssız artifact'lar deletion workflow ile temizlenir. Projection temizliği tamamlanana kadar tombstone filtresi zorunludur; asenkron temizlik eski içeriği sorgulanabilir hale getiremez. Normal düzeltmeler immutable version ekler; silme ise açıkça yetkilendirilmiş lifecycle exception'ıdır: içerik/payload silinebilir veya tanımlı crypto-erasure mekanizmasıyla erişilemez kılınabilir, ancak içerik taşımayan minimal tombstone ve gerekli denetim kaydı korunur.
+
+Backup'lar immutable olabilir ve içeriği anında fiziksel olarak değiştirmek mümkün olmayabilir. Bu nedenle deployment, backup retention için sonlu azami süre ve silme talebinden backup setlerinin sona ermesine kadar izin verilen azami gecikmeyi açıkça belirlemelidir. Restore edilen backup, tombstone replay ve deletion reconciliation tamamlanmadan hiçbir read/write trafiğine açılmaz. Sıkı/derhal fiziksel silme gereksinimi varsa, bunu sağlayacak backup imhası veya doğrulanabilir crypto-erasure tasarımı deployment öncesinde seçilip kanıtlanmalıdır; yalnızca tombstone bulunması backup içindeki byte'ların fiziksel silindiği anlamına gelmez. Tombstone'lar, içeriği barındırabilecek bütün backup setleri sona erene kadar korunur.
+
+Summary ve embedding canonical memory değildir; kaynak record version'ına bağlı derived data'dır. Kaynak değiştiğinde/silindiğinde dependent projection invalidated/refresh queue'ya alınır; stale projection güncel gerçek gibi sunulamaz.
 
 ### 7.11 Observability ve distributed tracing
 
@@ -580,7 +615,7 @@ Her migration monotonik version/ID, checksum, precondition ve postcondition taş
 
 Expand-contract: önce uyumlu yeni yapı ekle; eski/yeni sürümün birlikte çalışabildiği ara sürüm kullan; backfill'i küçük, checkpoint'li, idempotent batch'lerle yap; row count/hash/invariant doğrula; okumayı yeni yapıya geçir; eski alanı rollback penceresi kapandıktan sonra kaldır. Geri döndürülemez transform öncesi doğrulanmış backup/restore planı gerekir. Schema uyumsuzluğunda read-only/fail-closed davran; sessiz veri kaybı kabul edilmez.
 
-Backup metadata DB snapshot ID, schema version, timestamp, integrity hash, artifact manifest ve retention class taşır. Restore sırası: izole restore → schema/integrity validation → artifact reference verification → tombstone replay → projection rebuild/watermark verification → read/write enablement. Backup alınmış olması restore edilebilirlik kanıtı değildir; restore drill gerekir. RPO/RTO deployment gereksinimi ve ölçümle belirlenir. DB/artifact store atomik değildir: immutable artifact hash doğrulaması sonrası DB referansı commit edilir; orphan cleanup gecikmeli reference scan ile yapılır.
+Backup metadata DB snapshot ID, schema version, timestamp, integrity hash, artifact manifest ve retention class taşır. Her deployment sonlu backup retention süresi, deletion propagation için azami gecikme ve uygulanacak fiziksel/cryptographic erasure yöntemini tanımlamalıdır; bu değerler mimari geneli için keyfi sabitlenmez. Restore sırası: izole restore → schema/integrity validation → artifact reference verification → tombstone replay ve backup'tan geri gelen silinmiş içeriklerin yeniden silinmesi → projection rebuild/watermark verification → deletion completion check → read/write enablement. Backup alınmış olması restore edilebilirlik kanıtı değildir; restore drill gerekir. RPO/RTO deployment gereksinimi ve ölçümle belirlenir. DB/artifact store atomik değildir: immutable artifact hash doğrulaması sonrası DB referansı commit edilir; orphan cleanup gecikmeli reference scan ile yapılır.
 
 ## 8. Güvenlik, reliability ve correctness invariants
 
@@ -612,6 +647,9 @@ Aşağıdaki mimari invariants kolaylık veya performans için zayıflatılamaz:
 24. Schema migration versioned, checksum'li, idempotent/restart-safe ve expand-contract uyumlu olmalıdır.
 25. Backup başarı iddiası restore/integrity doğrulaması olmadan yapılamaz; deletion tombstone'ları restore sonrasında da uygulanır.
 26. DB ile artifact store arasında atomiklik varsayılmaz; immutable artifact + verified reference protokolü kullanılır.
+27. Task lifecycle state ile verification outcome ayrı tutulur; Succeeded yalnızca zorunlu criterion'ların tümü passed ve side-effect reconciliation tamam ise commit edilir.
+28. Domain state, Event Store kaydı ve gerekiyorsa outbox kaydı tek transaction boundary içinde commit edilir; Outbox Event Store'un ikinci kopyası değildir.
+29. Memory deletion tombstone'u read path'te derhal erişimi engeller; backup retention ve restore sonrası deletion replay tamamlanmadan veri yeniden açılmaz.
 
 ## 9. Önerilen mantıksal paket yapısı
 
@@ -845,6 +883,10 @@ Bu dosyalar arasında kural kopyalanmamalıdır. Ortak disiplin değişiklikleri
 | Session-scoped diagnostics by default; separate security audit | Onaylandı (gereksinim) |
 | SQLite schema migration checksum, expand-contract, backup/restore validation | Onaylandı (gereksinim) |
 | DB-artifact consistency via immutable artifact and verified reference protocol | Onaylandı (gereksinim) |
+| Task lifecycle state ile criterion-level verification outcome ayrımı; normatif transition tablosu | Onaylandı |
+| Event Store append-only history ile transactional outbox delivery sorumluluğunun ayrılması | Onaylandı |
+| Memory deletion tombstone, active-data purge, bounded backup retention ve restore sonrası replay | Onaylandı |
+| Mimari freeze: onaylı logical contracts ve scope donduruldu; implementation/deployment parametreleri faz bazında belirlenir | Donduruldu |
 | Yönetilen her tab için bağımsız Tab Agent | Onaylandı |
 | Context Engine / Context Graph | Onaylandı |
 | Event Runtime / Event Store | Onaylandı |
@@ -882,4 +924,4 @@ Reliable multi-agent coordination, hallucination reduction veya rate-limit resil
 
 ---
 
-**Bu belge Age New için onaylanmış mimari temel dokümanıdır.** Implementation ayrıntılarının henüz belirlenmediği yerlerde metin bir gereksinim/hedef olarak ele alınmalıdır; mevcut kodun durumu hakkında iddia olarak değil.
+**Bu belge Age New için dondurulmuş mimari sözleşmedir.** Dondurma; onaylı hedef mimariyi, sorumluluk sınırlarını, state/event/memory/persistence contract'larını kapsar. Yeni subsystem, ürün hedefi veya mimari kapsam değişikliği ancak somut uygulama kanıtı ve açık kullanıcı onayıyla yapılabilir. Implementation ayrıntıları ile deployment'a özgü retention, RPO/RTO, limit ve provider seçimleri ilgili fazda belirlenebilir; bunlar mevcut kodun var olduğu veya doğrulandığı anlamına gelmez.
