@@ -87,4 +87,37 @@ MIGRATIONS = (
             "CREATE INDEX outbox_pending_idx ON outbox(status, created_at, event_id)",
         ),
     ),
+    Migration(
+        version=2,
+        migration_id="002_durable_tasks",
+        statements=(
+            """
+            CREATE TABLE tasks (
+                task_id TEXT PRIMARY KEY,
+                workspace_id TEXT NOT NULL,
+                state TEXT NOT NULL CHECK (state IN (
+                    'Created', 'Planned', 'Ready', 'Queued', 'Assigned', 'Running',
+                    'WaitingExternal', 'WaitingUser', 'Blocked', 'Checkpointing',
+                    'Recovering', 'Succeeded', 'Failed', 'Cancelled', 'TimedOut'
+                )),
+                workflow_id TEXT,
+                parent_task_id TEXT,
+                assigned_agent_id TEXT,
+                attempt_id TEXT,
+                execution_session_id TEXT,
+                checkpoint_ref TEXT,
+                contract_json TEXT NOT NULL,
+                dependencies_json TEXT NOT NULL,
+                verifications_json TEXT NOT NULL,
+                side_effects_reconciled INTEGER NOT NULL
+                    CHECK (side_effects_reconciled IN (0, 1)),
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                version INTEGER NOT NULL CHECK (version >= 1)
+            )
+            """,
+            "CREATE INDEX tasks_workspace_state_idx ON tasks(workspace_id, state)",
+            "CREATE INDEX tasks_workflow_idx ON tasks(workflow_id)",
+        ),
+    ),
 )

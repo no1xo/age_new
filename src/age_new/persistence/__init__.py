@@ -7,8 +7,10 @@ from .database import (
     SQLiteUnitOfWork,
 )
 from .event_store import EventStore, OutboxRecord, OutboxRepository
+from .task_repository import ConcurrencyConflict, TaskRecord
 
 __all__ = [
+    "ConcurrencyConflict",
     "EventStore",
     "MigrationError",
     "MigrationIntegrityError",
@@ -16,5 +18,6 @@ __all__ = [
     "OutboxRepository",
     "SQLiteDatabase",
     "SQLiteUnitOfWork",
+    "TaskRecord",
     "SchemaVersionError",
 ]

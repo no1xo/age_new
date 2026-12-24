@@ -5,13 +5,14 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 import sqlite3
-from typing import TYPE_CHECKING, Iterator
+from typing import Iterator
 
-if TYPE_CHECKING:
-    from age_new.domain.events import DomainEvent
-    from age_new.domain.ids import EventId
+from age_new.domain.events import DomainEvent
+from age_new.domain.ids import EventId, TaskId
+from age_new.domain.tasks import Task
 
 from .migrations import MIGRATIONS, Migration
+from .task_repository import TaskRecord
 
 
 class MigrationError(RuntimeError):
@@ -149,13 +150,66 @@ class SQLiteUnitOfWork:
 
     def __init__(self, connection: sqlite3.Connection) -> None:
         from .event_store import EventStore, OutboxRepository
+        from .task_repository import TaskRepository
 
         self.connection = connection
         self.events = EventStore()
         self.outbox = OutboxRepository()
+        self._tasks = TaskRepository()
 
     def append_event(self, event: DomainEvent) -> EventId:
         return self.events.append(self.connection, event)
 
     def enqueue_outbox(self, event_id: EventId, destination: str) -> bool:
         return self.outbox.enqueue(self.connection, event_id, destination)
+
+    @staticmethod
+    def _validate_task_event(task: Task, event: DomainEvent) -> None:
+        if not isinstance(task, Task):
+            raise TypeError("task must be Task")
+        if not isinstance(event, DomainEvent):
+            raise TypeError("event must be DomainEvent")
+        if event.task_id != task.contract.task_id:
+            raise ValueError("task event task_id must match the persisted task")
+        if event.workspace_id != task.contract.workspace_id:
+            raise ValueError("task event workspace_id must match the task contract")
+
+    def _enqueue_destinations(
+        self, event_id: EventId, destinations: tuple[str, ...]
+    ) -> None:
+        if isinstance(destinations, str):
+            raise TypeError("outbox_destinations must be a sequence of destination strings")
+        for destination in destinations:
+            self.outbox.enqueue(self.connection, event_id, destination)
+
+    def create_task(
+        self,
+        task: Task,
+        event: DomainEvent,
+        *,
+        outbox_destinations: tuple[str, ...] = (),
+    ) -> TaskRecord:
+        self._validate_task_event(task, event)
+        record = self._tasks.create(self.connection, task)
+        self.events.append(self.connection, event)
+        self._enqueue_destinations(event.event_id, outbox_destinations)
+        return record
+
+    def update_task(
+        self,
+        task: Task,
+        event: DomainEvent,
+        *,
+        expected_version: int,
+        outbox_destinations: tuple[str, ...] = (),
+    ) -> TaskRecord:
+        self._validate_task_event(task, event)
+        record = self._tasks.update(
+            self.connection, task, expected_version=expected_version
+        )
+        self.events.append(self.connection, event)
+        self._enqueue_destinations(event.event_id, outbox_destinations)
+        return record
+
+    def get_task(self, task_id: TaskId) -> TaskRecord | None:
+        return self._tasks.get(self.connection, task_id)
