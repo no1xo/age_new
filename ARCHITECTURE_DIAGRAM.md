@@ -1,0 +1,158 @@
+# Age New — System Architecture Diagrams
+
+> Visual overview of the approved target architecture. These diagrams describe the design target, not implemented capabilities.
+
+## 1. System overview
+
+```mermaid
+flowchart TB
+    U[User] --> UI[Browser / Application Chat UI]
+    UI --> TL[Tab & Conversation Lifecycle]
+    TL -->|No conversation| IDLE[Tab tracked lightly<br/>No Agent]
+    TL -->|Conversation started| AL[On-Demand Agent Lifecycle]
+    AL -->|No task yet| DORM[Logical Agent<br/>DORMANT]
+    AL -->|Explicit task| TR[Durable Task Runtime]
+
+    DORM -->|User gives task| TR
+    TR --> WF[Workflow / Task Graph<br/>Checkpoint · Retry · Recovery]
+    WF <--> SUP[Supervisor & Fair Scheduler]
+    SUP <--> AR[Agent Runtime<br/>Logical Agents + On-demand Workers]
+
+    WF --> XR[Execution Environment Runtime]
+    XR --> BR[Browser Adapter]
+    XR --> DEV[Remote Development<br/>VS Code / Codespaces]
+    XR --> NB[Notebook / Compute<br/>Colab]
+    XR --> MAP[Maps / Research]
+    XR --> MED[Media / OCR / ASR]
+    XR --> LOCAL[Local Runtime]
+
+    AR <--> CTX[Context Engine / Context Graph]
+    WF <--> EVT[Event Runtime / Event Store]
+    CTX <--> P[(Persistence Layer)]
+    EVT <--> P
+    CAP[Capability Registry] --> XR
+    POL[Policy Runtime<br/>Authorization & Safety] --> XR
+
+    AR <--> HR[Hybrid Intelligence Runtime<br/>Model Registry + Inference Router]
+    HR --> LM[Local Models<br/>Classifier · Embedding · Reranker · Small LLM]
+    HR --> CM[Cloud / Hosted Models<br/>Advanced Reasoning]
+    HR <--> CE[Context & Token Economy]
+
+    RG[Resource Governor<br/>CPU · RAM · VRAM · Tokens · Quotas]
+    RG -. resource budgets .-> AR
+    RG -. resource budgets .-> XR
+    RG -. resource budgets .-> HR
+    RG -. backpressure / admission .-> SUP
+
+    classDef user fill:#e8f0fe,stroke:#4b78c2,color:#172b4d
+    classDef core fill:#e9f5ec,stroke:#4d9462,color:#173b24
+    classDef runtime fill:#fff3df,stroke:#c28a32,color:#4a3210
+    classDef store fill:#f1eafe,stroke:#8966b3,color:#302047
+    class U,UI user
+    class TR,WF,SUP,AR,AL,CTX,EVT,CAP,POL,CE,RG core
+    class XR,BR,DEV,NB,MAP,MED,LOCAL,HR,LM,CM runtime
+    class P store
+```
+
+## 2. Tab, Agent and Task lifecycle
+
+A tab does not automatically create an Agent. A conversation creates a logical Agent; an explicit task activates execution. Task lifetime is independent of tab and Agent lifetime.
+
+```mermaid
+stateDiagram-v2
+    [*] --> TAB_IDLE
+    TAB_IDLE --> CONVERSATION_OPEN: User starts chat
+    CONVERSATION_OPEN --> AGENT_DORMANT: Create logical Agent
+    AGENT_DORMANT --> AGENT_ACTIVE: User assigns task
+    AGENT_ACTIVE --> TASK_RUNNING: Task admitted
+    TASK_RUNNING --> AGENT_DORMANT: Task complete / waiting
+    TASK_RUNNING --> TASK_WAITING: External or user wait
+    TASK_WAITING --> TASK_RUNNING: Event / user response
+    TASK_RUNNING --> TASK_RECOVERY: Worker or runtime failure
+    TASK_RECOVERY --> TASK_RUNNING: Checkpoint restored
+    TASK_RECOVERY --> TASK_FAILED: Recovery impossible
+    AGENT_DORMANT --> AGENT_TERMINATED: Conversation closed / retention policy
+    AGENT_ACTIVE --> AGENT_DORMANT: Worker released
+    TASK_RUNNING --> TASK_CANCELLED: User / policy cancellation
+    TASK_RUNNING --> TASK_SUCCEEDED: Acceptance criteria met
+```
+
+**Identity boundaries:** `tab_id`, `conversation_id`, `agent_id`, `task_id`, and `execution_session_id` are distinct. Closing a tab does not implicitly cancel an independent remote task.
+
+## 3. Long-running task execution
+
+```mermaid
+flowchart LR
+    REQ[User goal] --> PLAN[Plan + acceptance criteria]
+    PLAN --> ADMIT[Policy check + resource admission]
+    ADMIT --> QUEUE[Bounded task queue]
+    QUEUE --> ASSIGN[Assign worker / capability]
+    ASSIGN --> EXEC[Execute in selected environment]
+    EXEC --> OBS[Events + evidence + artifacts]
+    OBS --> CHECK{Step complete?}
+    CHECK -->|No| SAVE[Checkpoint durable state]
+    SAVE --> WAIT[Wait for event / bounded retry]
+    WAIT --> EXEC
+    CHECK -->|Yes| VALIDATE[Validate result against criteria]
+    VALIDATE -->|Pass| DONE[Persist result]
+    VALIDATE -->|Fail| PLAN
+    EXEC -->|Failure / disconnect| REC[Reconcile remote state]
+    REC --> RESTORE[Restore checkpoint / reassign]
+    RESTORE --> EXEC
+```
+
+Side-effecting actions require idempotency keys and remote-state reconciliation. Do not assume exactly-once execution.
+
+## 4. Hybrid intelligence and resource control
+
+```mermaid
+flowchart TB
+    TASK[Task / Agent request] --> COMP[Context Compiler<br/>Relevant memory + evidence + token budget]
+    COMP --> ROUTER[Inference Router]
+    REG[Model Registry<br/>Capabilities · Versions · License · Hardware] --> ROUTER
+    ROUTER --> RULES[Deterministic rules / policy]
+    ROUTER --> CLASS[Local classifier / intent model]
+    ROUTER --> EMB[Local embedding / reranker]
+    ROUTER --> SMALL[Local small LLM]
+    ROUTER --> LARGE[Cloud or capable local LLM]
+    CLASS --> RESULT[Typed result + provenance]
+    EMB --> RESULT
+    SMALL --> RESULT
+    LARGE --> RESULT
+    RULES --> RESULT
+
+    GOV[Resource Governor<br/>CPU · RAM · VRAM · RPM · TPM · Concurrency]
+    GOV -. admission / quotas .-> ROUTER
+    GOV -. model load / eviction .-> CLASS
+    GOV -. model load / eviction .-> EMB
+    GOV -. model load / eviction .-> SMALL
+    GOV -. budgets .-> LARGE
+    RESULT --> VALID[Validation / confidence / abstention]
+    VALID --> OUT[Agent / Task Runtime]
+```
+
+Policy authorization is deterministic and separate from model routing. Model confidence is not permission and is not a correctness guarantee.
+
+## 5. Shared reliability and data plane
+
+```mermaid
+flowchart LR
+    PRODUCERS[Tabs · Agents · Tasks · Adapters] --> INGEST[Event Ingestion]
+    INGEST --> ORDER[Sequence + Causality + Deduplication]
+    ORDER --> STORE[(Durable Event Store)]
+    ORDER --> SNAP[Snapshots / Checkpoints]
+    STORE --> GRAPH[Context Graph / Retrieval]
+    SNAP --> REC[Recovery / Reconciliation]
+    GRAPH --> COMP[Context Compiler]
+    REC --> TASK[Durable Task Runtime]
+    TASK --> PRODUCERS
+
+    GOV[Resource Governor] -. bounded queues / backpressure .-> INGEST
+    ISO[Bulkheads · Circuit Breakers · Fair Scheduling] -. isolation .-> TASK
+```
+
+Large DOM, media, notebook and workspace payloads are stored as artifacts; events carry references and provenance rather than embedding large payloads.
+
+---
+
+**Reading order:** Start with the system overview, then lifecycle, long-running execution, model routing, and finally the shared reliability/data plane.
