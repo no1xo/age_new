@@ -507,6 +507,8 @@ core/
     core_runtime.py
     agent_runtime.py
     task_runtime.py
+    workflow_runtime.py
+    execution_session.py
     event_runtime.py
     lifecycle.py
   orchestration/
@@ -514,6 +516,8 @@ core/
     scheduler.py
     task_graph.py
     coordination.py
+    recovery.py
+    checkpoint_manager.py
   context/
     context_engine.py
     graph.py
@@ -524,6 +528,30 @@ core/
     registry.py
     invocation.py
     executor.py
+  execution/
+    environment.py
+    sessions.py
+    adapters/
+      browser.py
+      remote_workspace.py
+      notebook.py
+      local_runtime.py
+      maps_research.py
+      media.py
+  intelligence/
+    model_registry.py
+    inference_router.py
+    local_runtime.py
+    cloud_adapter.py
+    classifiers.py
+    embeddings.py
+    rerankers.py
+  resources/
+    governor.py
+    admission.py
+    backpressure.py
+    fairness.py
+    bulkheads.py
   policy/
     authorization.py
     risk.py
@@ -569,8 +597,8 @@ Uygulama dependency sırasına göre ilerlemelidir. Büyük rewrite yapılmamal�
 ### Phase 2 — Event ve persistence foundation
 
 - Event envelope ve ordering semantics uygulanır.
-- Durable event ve domain repository'leri uygulanır.
-- Migration, transaction boundary ve recovery davranışı eklenir.
+- Durable event, task/workflow state ve domain repository'leri uygulanır.
+- Checkpoint, operation journal, migration, transaction boundary ve recovery/reconciliation davranışı eklenir.
 - Security audit ayrı tutulur.
 
 **Çıkış kriteri:** Persistence ve event ordering test edilmiştir; restart/recovery ve compatibility davranışı kanıtlanmıştır.
@@ -588,6 +616,8 @@ Uygulama dependency sırasına göre ilerlemelidir. Büyük rewrite yapılmamal�
 
 - Context compiler ve budgeter uygulanır.
 - Tokenizer/provider usage adapter'ları eklenir.
+- Model Registry, local/cloud ModelProvider adapter'ları ve capability metadata'sı tanımlanır.
+- Resource Governor ile CPU/RAM/VRAM ve inference concurrency bütçeleri bağlanır.
 - Rate-limit-aware scheduling ve concurrency control uygulanır.
 - Güvenli cache/deduplication ve idempotent retry eklenir.
 - Cancellation ve telemetry eklenir.
@@ -596,8 +626,8 @@ Uygulama dependency sırasına göre ilerlemelidir. Büyük rewrite yapılmamal�
 
 ### Phase 5 — Agent Runtime ve Supervisor
 
-- Agent registry/lifecycle uygulanır.
-- Task graph ve scheduler uygulanır.
+- On-demand Agent lifecycle (TAB_IDLE → conversation ile DORMANT → task ile ACTIVE) uygulanır.
+- Durable Task/Workflow Runtime, task graph, checkpoint ve recovery scheduler'ı uygulanır.
 - Event-driven Supervisor coordination eklenir.
 - Lease, ownership, deadline ve cancellation propagation eklenir.
 
@@ -606,7 +636,8 @@ Uygulama dependency sırasına göre ilerlemelidir. Büyük rewrite yapılmamal�
 ### Phase 6 — Browser/daemon integration ve Tab Agent'lar
 
 - Mevcut browser ve daemon bileşenleri adapter üzerinden entegre edilir.
-- Tab başına agent identity/state eklenir.
+- Tab lifecycle tracking ile on-demand Tab Agent lifecycle ayrıştırılır.
+- Tab'ın görev başlatma/izleme arayüzü olduğu, task'ın ise bağımsız yaşadığı doğrulanır.
 - Permission, origin, freshness ve audit sınırları korunur.
 - Compatibility testleriyle aşamalı migration yapılır.
 
@@ -621,6 +652,8 @@ Somut ve onaylanmış kullanım ihtiyacı olduğunda eklenir:
 - MCP
 - RAG/retrieval provider'ları
 - Multimodal provider'lar
+- Remote workspace/IDE (ör. Codespaces), notebook/compute (ör. Colab), maps/research ve media execution adapter'ları
+- Local model backend'leri, classifier/embedding/reranker ve küçük LLM capability'leri
 - Ek browser/model backend'leri
 
 **Çıkış kriteri:** Her entegrasyon Core contract'larına uyar ve Policy Runtime veya Tool Executor'ı atlayamaz.
