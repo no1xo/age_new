@@ -192,6 +192,41 @@ flowchart TB
 
 The tab is a user-interface and observation scope, not an Agent container with a fixed cardinality. Agents have separate identities, task scopes and private working memory. Parallel work is allowed only across independent tasks and safely partitioned resources. Conflicting writes and UI actions are serialized through leases/fencing. Agent assertions are not completion evidence; the harness requires acceptance-criteria verification.
 
+## 7. Data integrity, memory, observability and persistence
+
+```mermaid
+flowchart TB
+    DOMAIN[Canonical domain owners<br/>Task · Agent · Memory · Artifact] --> EVT[Versioned domain events]
+    EVT --> PROJ[Idempotent projection consumers]
+    PROJ --> GRAPH[Context Graph<br/>Typed nodes/edges · provenance · temporal validity]
+    PROJ --> SEARCH[Retrieval / summaries / embeddings]
+    GRAPH --> CTX[Context Compiler]
+    SEARCH --> CTX
+    MEM[Versioned memory records<br/>Scope · evidence · conflict state] --> EVT
+    MEM --> DEL[Deletion / retention tombstones]
+    DEL --> SEARCH
+    DEL --> GRAPH
+
+    TASK[Task Runtime] --> DB[(Transactional persistence)]
+    EVT --> DB
+    MEM --> DB
+    DB --> OUTBOX[Transactional outbox]
+    OUTBOX --> EVT
+
+    ART[Immutable artifacts + hashes] --> DB
+    DB --> MIG[Versioned migrations<br/>Expand · backfill · validate · contract]
+    DB --> BACKUP[Verified backup / restore]
+    BACKUP --> DEL
+
+    TRACE[Trace context + correlation] -.-> OBS[Logs · metrics · traces]
+    TASK -.-> OBS
+    PROJ -.-> OBS
+    DB -.-> OBS
+    EXEC[Execution adapters] -.-> OBS
+```
+
+Canonical domain records remain authoritative; graph/search/summary/embedding are rebuildable projections. Memory corrections append versions, unresolved conflicts remain explicit, and deletion tombstones survive restore. Database and artifact storage are not assumed to share an atomic transaction. Observability is separate from security audit and does not become a source of domain truth.
+
 ---
 
 **Reading order:** Start with the system overview, then lifecycle, long-running execution, model routing, shared reliability/data plane, and the single-tab multi-agent harness.
