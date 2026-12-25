@@ -238,7 +238,7 @@ class TombstoneJournalTests(unittest.TestCase):
             payload={"memory_id": str(live_record.memory_id)},
         )
         graph_node = GraphNode(
-            GraphNodeId("restored-memory-node"), GraphNodeType.MEMORY, 1,
+            GraphNodeId("restored-memory-node"), GraphNodeType.MEMORY_RECORD, 1,
             f"memory:{live_record.memory_id}", live_record.scope,
             self.now, self.now,
         )
