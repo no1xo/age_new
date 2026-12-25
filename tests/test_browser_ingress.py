@@ -415,5 +415,29 @@ class BrowserObservationIngressTests(unittest.TestCase):
 
 
 
+    def test_observation_from_closed_browser_session_cannot_reopen_suspended_agent(self):
+        payload = dict(self.payload, conversation_ref="thread-closed-session")
+        observation = self.accept(payload)
+        self.ingress.close_tab(
+            {"tab_id": str(observation.tab_id), "browser_session_id": str(observation.browser_session_id)},
+            origin="chrome-extension://" + "a" * 32,
+            authorization="Bearer " + "pairing-token-" + "b" * 48,
+        )
+        late_payload = dict(payload)
+        late_payload["sequence"] = 2
+        late_payload["revision"] = 2
+        late_payload["observed_at"] = datetime.now(timezone.utc).isoformat()
+        from age_new.browser_bridge import StaleBrowserObservation
+        with self.assertRaisesRegex(StaleBrowserObservation, "already closed"):
+            self.accept(late_payload)
+        agents = AgentRuntime(self.database).list_agents(
+            WorkspaceId("workspace-test"), observation.tab_id,
+            observation.conversation_id,
+        )
+        self.assertEqual(len(agents), 1)
+        self.assertEqual(agents[0].agent.state, AgentState.SUSPENDED)
+
+
+
 if __name__ == "__main__":
     unittest.main()

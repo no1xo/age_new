@@ -130,6 +130,21 @@ class BrowserObservationIngress:
                 ):
                     continue
                 state.accept_observation(self._observation_from_event(event))
+            closed_session = unit.connection.execute(
+                """
+                SELECT 1 FROM events
+                WHERE event_type = 'browser.tab_closed' AND tab_id = ?
+                  AND workspace_id = ?
+                  AND json_extract(payload_json, '$.browser_session_id') = ?
+                LIMIT 1
+                """,
+                (
+                    str(observation.tab_id), str(self._workspace_id),
+                    str(observation.browser_session_id),
+                ),
+            ).fetchone()
+            if closed_session is not None:
+                raise StaleBrowserObservation("browser session is already closed")
             state.accept_observation(observation)
             if observation.conversation_id is not None:
                 AgentRuntime(self._database).ensure_primary_agent_in_unit(
