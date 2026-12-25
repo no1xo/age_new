@@ -1035,5 +1035,47 @@ MIGRATIONS = (
             END
             """,
         ),
+    ),,
+
+    Migration(
+        version=17,
+        migration_id="017_artifact_restore_maintenance_lock",
+        statements=(
+            """
+            CREATE TABLE artifact_maintenance_lock (
+                singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+                owner_id TEXT,
+                acquired_at TEXT,
+                CHECK (
+                    (owner_id IS NULL AND acquired_at IS NULL)
+                    OR (owner_id IS NOT NULL AND length(trim(owner_id)) BETWEEN 1 AND 128
+                        AND acquired_at IS NOT NULL AND length(trim(acquired_at)) > 0)
+                )
+            )
+            """,
+            "INSERT INTO artifact_maintenance_lock (singleton, owner_id, acquired_at) VALUES (1, NULL, NULL)",
+            """
+            CREATE TRIGGER artifact_maintenance_lock_transition
+            BEFORE UPDATE ON artifact_maintenance_lock
+            WHEN OLD.singleton <> NEW.singleton
+              OR NOT (
+                  (OLD.owner_id IS NULL AND OLD.acquired_at IS NULL
+                    AND NEW.owner_id IS NOT NULL AND NEW.acquired_at IS NOT NULL)
+                  OR (OLD.owner_id IS NOT NULL AND OLD.acquired_at IS NOT NULL
+                    AND NEW.owner_id IS NULL AND NEW.acquired_at IS NULL)
+              )
+            BEGIN
+                SELECT RAISE(ABORT, 'artifact maintenance lock transition is invalid');
+            END
+            """,
+            """
+            CREATE TRIGGER artifact_maintenance_lock_no_delete
+            BEFORE DELETE ON artifact_maintenance_lock
+            BEGIN
+                SELECT RAISE(ABORT, 'artifact maintenance lock row is permanent');
+            END
+            """,
+        ),
     ),
+
 )
