@@ -130,6 +130,7 @@ class BrowserObservationIngressTests(unittest.TestCase):
             )
             with urllib.request.urlopen(request, timeout=3) as response:
                 self.assertEqual(response.status, 202)
+                self.assertIs(json.loads(response.read())["accepted"], True)
                 self.assertEqual(
                     response.headers.get("Access-Control-Allow-Origin"),
                     "chrome-extension://" + "a" * 32,

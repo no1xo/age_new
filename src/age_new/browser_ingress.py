@@ -312,7 +312,7 @@ def create_browser_ingress_server(
                 self._json(400, {"error": "invalid_json_or_payload"}, cors=True)
                 return
             self._json(202, {
-                "accepted": "true",
+                "accepted": True,
                 "sequence": str(observation.sequence),
                 "revision": str(observation.revision),
                 "snapshot_hash": observation.snapshot_hash,
