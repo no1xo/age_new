@@ -159,7 +159,7 @@ class SupervisorAgentLifecycleTests(unittest.TestCase):
         self.assertEqual(result.decision.action, SupervisorAction.TERMINAL)
         self.assertEqual(self.agent_runtime.get_agent(agent_id).agent.state, AgentState.DORMANT)
         self.assertTrue(token.is_cancelled)
-        self.assertEqual(token.reason, "task_state_cancelled")
+        self.assertEqual(token.reason, "task_state_blocked")
 
     def test_duplicate_task_event_does_not_repeat_agent_lifecycle_transition(self):
         assignment = self.create_assigned_task("duplicate")
