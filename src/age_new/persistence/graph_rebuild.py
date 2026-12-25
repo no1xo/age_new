@@ -57,7 +57,7 @@ class GraphProjectionRebuilder:
         if isinstance(page_size, bool) or not isinstance(page_size, int) or not 1 <= page_size <= 1_000:
             raise ValueError("page_size must be between 1 and 1000")
 
-    def is_current(self, *, builder_version: int | null = None) -> bool:
+    def is_current(self, *, builder_version: int | None = None) -> bool:
         """Return whether the active generation covers the complete Event Store watermark.
 
         A missing digest or incomplete event-receipt set forces a rebuild, including
