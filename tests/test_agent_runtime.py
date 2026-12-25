@@ -112,6 +112,11 @@ class AgentRuntimeTests(unittest.TestCase):
         task_id = self.create_assigned_task(agent.agent.contract.agent_id)
         active = self.runtime.activate_for_task(agent.agent.contract.agent_id, task_id)
         self.assertEqual(active.agent.state, AgentState.ACTIVE)
+        with self.assertRaisesRegex(ValueError, "waiting Task state"):
+            self.runtime.return_to_dormant(
+                agent.agent.contract.agent_id, task_id,
+                cause=AgentTransitionCause.TASK_WAITING,
+            )
         with self.database.transaction() as unit_of_work:
             task = unit_of_work.get_task(task_id).task
             running = task.transition(TaskState.RUNNING)
