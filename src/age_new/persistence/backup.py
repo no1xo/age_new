@@ -369,10 +369,16 @@ def restore_sqlite_backup_with_tombstone_replay(
         raise TypeError("tombstone_journal must be TombstoneJournal")
     target = Path(destination)
     backup = Path(backup_path)
-    if tombstone_journal.path.parent.resolve() in {
-        backup.parent.resolve(), target.parent.resolve(),
-    }:
-        raise ValueError("tombstone journal must be outside backup and restore directories")
+    journal_parent = tombstone_journal.path.parent.resolve()
+    for storage_parent in (backup.parent.resolve(), target.parent.resolve()):
+        if (
+            journal_parent == storage_parent
+            or journal_parent.is_relative_to(storage_parent)
+            or storage_parent.is_relative_to(journal_parent)
+        ):
+            raise ValueError(
+                "tombstone journal directory must be separate from backup and restore directories"
+            )
     if tombstone_journal.path.resolve() in {backup.resolve(), target.resolve()}:
         raise ValueError("tombstone journal must not overlap a database file")
     with tombstone_journal.locked_entries() as entries:
