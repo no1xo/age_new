@@ -32,7 +32,7 @@ from age_new.domain.graph import GraphEdge, GraphEdgeType, GraphNode, GraphNodeT
 from age_new.domain.ids import ConversationId, GraphEdgeId, GraphNodeId, PageId, TabId, WorkspaceId
 from age_new.persistence import GraphProjectionBatch
 from age_new.agent_runtime import AgentRuntime, AgentScopeConflict
-from age_new.persistence import SQLiteDatabase
+from age_new.persistence import SQLiteDatabase, TombstoneJournal
 
 _EXTENSION_ID = re.compile(r"^[a-p]{32}$")
 _SESSION_ID = re.compile(r"^[a-f0-9]{32}$")
@@ -621,19 +621,27 @@ def create_browser_ingress_server(
 def main() -> None:
     """Run the standalone loopback ingress using explicit environment configuration."""
     database_path = os.environ.get("AGE_NEW_DB_PATH")
+    tombstone_journal_path = os.environ.get("AGE_NEW_TOMBSTONE_JOURNAL_PATH")
     extension_id = os.environ.get("AGE_NEW_EXTENSION_ID")
     pairing_token = os.environ.get("AGE_NEW_BROWSER_BRIDGE_TOKEN")
     workspace_id = os.environ.get("AGE_NEW_WORKSPACE_ID")
-    if not database_path or not extension_id or not pairing_token or not workspace_id:
+    if (
+        not database_path or not tombstone_journal_path
+        or not extension_id or not pairing_token or not workspace_id
+    ):
         raise SystemExit(
-            "AGE_NEW_DB_PATH, AGE_NEW_EXTENSION_ID, AGE_NEW_BROWSER_BRIDGE_TOKEN, and "
-            "AGE_NEW_WORKSPACE_ID must be configured"
+            "AGE_NEW_DB_PATH, AGE_NEW_TOMBSTONE_JOURNAL_PATH, AGE_NEW_EXTENSION_ID, "
+            "AGE_NEW_BROWSER_BRIDGE_TOKEN, and AGE_NEW_WORKSPACE_ID must be configured"
         )
     try:
         port = int(os.environ.get("AGE_NEW_BROWSER_BRIDGE_PORT", "8766"))
     except ValueError as error:
         raise SystemExit("AGE_NEW_BROWSER_BRIDGE_PORT must be an integer") from error
-    database = SQLiteDatabase(Path(database_path))
+    journal = TombstoneJournal(Path(tombstone_journal_path))
+    database = SQLiteDatabase(
+        Path(database_path), tombstone_journal=journal,
+    )
+    # Do not auto-create a missing journal here: a lost journal must fail closed.
     database.initialize()
     server = create_browser_ingress_server(
         database,

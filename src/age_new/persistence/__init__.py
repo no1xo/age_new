@@ -7,6 +7,7 @@ from .backup import (
     create_sqlite_backup,
     metadata_path_for,
     restore_sqlite_backup,
+    restore_sqlite_backup_with_tombstone_replay,
 )
 from .agent_repository import AgentConcurrencyConflict, AgentRecord
 from .checkpoint_store import Checkpoint, CheckpointIntegrityError, CheckpointStore
@@ -25,6 +26,10 @@ from .graph_rebuild import (
     ProjectionGenerationError, ProjectionGenerationIncomplete,
 )
 from .memory_repository import MemoryIdempotencyConflict, MemoryRecordConflict, MemoryRepository
+from .tombstone_journal import (
+    TombstoneJournal, TombstoneJournalEntry, TombstoneJournalError,
+    replay_tombstone_journal,
+)
 from .context_retrieval import ContextRetrievalEngine
 from .outbox_dispatcher import DispatchResult, EventTransport, OutboxDispatcher
 from .recovery import RecoveryDisposition, RecoveryPlan, RecoveryPlanner
@@ -60,6 +65,7 @@ __all__ = [
     "create_sqlite_backup",
     "metadata_path_for",
     "restore_sqlite_backup",
+    "restore_sqlite_backup_with_tombstone_replay",
     "AgentConcurrencyConflict",
     "AgentRecord",
     "Checkpoint",
@@ -83,6 +89,10 @@ __all__ = [
     "MemoryIdempotencyConflict",
     "MemoryRecordConflict",
     "MemoryRepository",
+    "TombstoneJournal",
+    "TombstoneJournalEntry",
+    "TombstoneJournalError",
+    "replay_tombstone_journal",
     "MigrationError",
     "MigrationIntegrityError",
     "OperationIntent",
