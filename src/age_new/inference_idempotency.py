@@ -112,7 +112,7 @@ class InferenceIdempotencyStore:
 
     def _prune(self, now: float) -> None:
         for request_ref, entry in tuple(self._entries.items()):
-            if entry.state is not _EntryState.IN_FLIGHT and entry.expires_at is not None and entry.expires_at <= now:
+            if entry.state is _EntryState.COMPLETED and entry.expires_at is not None and entry.expires_at <= now:
                 self._entries.pop(request_ref, None)
 
     def reserve(self, request_ref: str, payload_digest: str) -> tuple[str, object | None]:
@@ -136,7 +136,7 @@ class InferenceIdempotencyStore:
 
             while len(self._entries) >= self.max_entries:
                 evictable = next(
-                    (key for key, item in self._entries.items() if item.state is not _EntryState.IN_FLIGHT),
+                    (key for key, item in self._entries.items() if item.state is _EntryState.COMPLETED),
                     None,
                 )
                 if evictable is None:
@@ -163,7 +163,8 @@ class InferenceIdempotencyStore:
             if entry is None or entry.state is not _EntryState.IN_FLIGHT:
                 raise RuntimeError("idempotency reservation is no longer active")
             entry.state = _EntryState.OUTCOME_UNKNOWN
-            entry.expires_at = now + self.ttl_seconds
+            # Unknown provider outcomes require explicit reconciliation; never TTL-evict. 
+            entry.expires_at = None
             self._entries.move_to_end(request_ref)
 
     def release_for_safe_retry(self, request_ref: str) -> bool:
@@ -175,20 +176,29 @@ class InferenceIdempotencyStore:
             self._entries.pop(request_ref, None)
             return True
 
-    def invalidate(self, request_ref: str) -> bool:
+    def invalidate(self, request_ref: str, *, outcome_reconciled: bool = False) -> bool:
         if not isinstance(request_ref, str) or not request_ref.strip():
             raise ValueError("request_ref must be non-empty")
         with self._lock:
             entry = self._entries.get(request_ref)
             if entry is None or entry.state is _EntryState.IN_FLIGHT:
                 return False
+            if entry.state is _EntryState.OUTCOME_UNKNOWN and not outcome_reconciled:
+                raise InferenceOutcomeUnknown(
+                    "explicit provider-outcome reconciliation is required before invalidation"
+                )
             self._entries.pop(request_ref, None)
             return True
 
     def clear(self) -> None:
         with self._lock:
-            if any(item.state is _EntryState.IN_FLIGHT for item in self._entries.values()):
-                raise RuntimeError("cannot clear idempotency store while requests are in flight")
+            if any(
+                item.state in {_EntryState.IN_FLIGHT, _EntryState.OUTCOME_UNKNOWN}
+                for item in self._entries.values()
+            ):
+                raise RuntimeError(
+                    "cannot clear idempotency store while requests are in flight or outcomes are unknown"
+                )
             self._entries.clear()
 
     def __len__(self) -> int:
