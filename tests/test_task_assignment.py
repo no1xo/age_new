@@ -201,7 +201,7 @@ class TaskAssignmentServiceTests(unittest.TestCase):
         agent_id = self.create_agent()
         task = self.create_ready_task("task-duplicate")
         first = self.assign(task, agent_id)
-        with self.assertRaises(TaskNotAdmissible):
+        with self.assertRaises(TaskAlreadyOwned):
             self.assign(task, agent_id, suffix="second")
         self.assertEqual(first.lease.lease.fencing_token, 1)
         with self.database.transaction() as unit_of_work:
