@@ -11,6 +11,8 @@ from age_new.domain.graph import ScopeRef, ScopeType
 from age_new.domain.ids import WorkspaceId
 from age_new.persistence import (
     ArtifactBackupPinStore,
+    ArtifactMaintenanceError,
+    ArtifactMaintenanceLock,
     BackupError,
     BackupIntegrityError,
     SQLiteDatabase,
@@ -105,6 +107,7 @@ class ArtifactAwareBackupTests(unittest.TestCase):
             restored_path,
             artifact_backup=self.backup_store,
             artifact_target=self.target_store,
+            maintenance_database=self.database,
         )
         self.assertEqual(restored_metadata, metadata)
         with self.target_store.open_verified(reference) as stream:
@@ -177,6 +180,7 @@ class ArtifactAwareBackupTests(unittest.TestCase):
                 restored_path,
                 artifact_backup=self.backup_store,
                 artifact_target=self.target_store,
+                maintenance_database=self.database,
             )
         self.assertFalse(restored_path.exists())
 
@@ -200,6 +204,7 @@ class ArtifactAwareBackupTests(unittest.TestCase):
                 restored_path,
                 artifact_backup=empty_backup_store,
                 artifact_target=self.target_store,
+                maintenance_database=self.database,
             )
         self.assertFalse(restored_path.exists())
 
@@ -241,6 +246,48 @@ class ArtifactAwareBackupTests(unittest.TestCase):
                 unit.connection, metadata["snapshot_id"],
             )
         self.assertEqual(after.state, "complete")
+
+
+    def test_artifact_restore_requires_active_database_maintenance_gate(self):
+        self.register_live_artifact()
+        backup_path = self.root / "maintenance-gate-required.sqlite3"
+        create_sqlite_backup(
+            self.database, backup_path, retention_class="daily",
+            artifact_source=self.source_store, artifact_backup=self.backup_store,
+        )
+        restored_path = self.root / "restore-without-gate.sqlite3"
+        with self.assertRaisesRegex(BackupError, "requires maintenance_database"):
+            restore_sqlite_backup(
+                backup_path, restored_path,
+                artifact_backup=self.backup_store, artifact_target=self.target_store,
+            )
+        self.assertFalse(restored_path.exists())
+
+
+    def test_external_maintenance_lock_can_cover_restore_and_cutover(self):
+        self.register_live_artifact()
+        backup_path = self.root / "externally-locked-restore.sqlite3"
+        create_sqlite_backup(
+            self.database, backup_path, retention_class="daily",
+            artifact_source=self.source_store, artifact_backup=self.backup_store,
+        )
+        lock = ArtifactMaintenanceLock(self.database)
+        restored_path = self.root / "externally-locked.sqlite3"
+
+        with lock.held() as owner:
+            restore_sqlite_backup(
+                backup_path, restored_path,
+                artifact_backup=self.backup_store, artifact_target=self.target_store,
+                maintenance_database=self.database, maintenance_owner_id=owner,
+            )
+            self.assertEqual(lock.current_owner()[0], owner)
+            with self.database.transaction() as unit:
+                with self.assertRaises(ArtifactMaintenanceError):
+                    ArtifactMaintenanceLock.assert_unlocked(unit.connection)
+            # The caller still owns the gate and can perform its deployment-
+            # specific active-store/database cutover before leaving this scope.
+
+        self.assertIsNone(lock.current_owner())
 
     def test_no_artifact_backup_remains_supported_without_storage_adapters(self):
         backup_path = self.root / "sqlite-only.sqlite3"

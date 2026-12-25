@@ -9,6 +9,7 @@ from uuid import uuid4
 from age_new.artifacts import ArtifactPurgeStorage, ArtifactRef
 
 from .artifact_retention import ArtifactRetentionEvaluator
+from .artifact_maintenance import ArtifactMaintenanceLock
 
 
 class ArtifactPurgeError(RuntimeError):
@@ -74,6 +75,7 @@ class ArtifactPurgeWorker:
         newly_claimed = 0
         with self.database.transaction() as unit:
             connection = unit.connection
+            ArtifactMaintenanceLock.assert_unlocked(connection)
             decisions = self.evaluator.evaluate(
                 connection,
                 now=evaluation_time,
@@ -158,6 +160,7 @@ class ArtifactPurgeWorker:
         reference = ArtifactRef(sha256, byte_size)
         with self.database.transaction() as unit:
             connection = unit.connection
+            ArtifactMaintenanceLock.assert_unlocked(connection)
             job = connection.execute(
                 "SELECT state FROM artifact_purge_jobs WHERE job_id = ? AND sha256 = ?",
                 (job_id, sha256),
@@ -203,6 +206,7 @@ class ArtifactPurgeWorker:
                 ).fetchone()
                 if current is None:
                     raise ArtifactPurgeError("purge job disappeared before deletion intent")
+                ArtifactMaintenanceLock.assert_unlocked(connection)
                 if current["state"] == "claimed":
                     connection.execute(
                         """

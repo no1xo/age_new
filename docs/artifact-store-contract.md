@@ -156,10 +156,11 @@ The full Artifact Store acceptance criteria remain open until deterministic test
 4. A committed reference always resolves to bytes with matching digest and size; missing/corrupt bytes fail closed.
 5. Cross-scope reads are denied even when the caller knows the digest.
 6. Reference revocation blocks reads immediately; purge cannot race with reference creation.
-7. Orphan cleanup and purge are idempotent and retain objects when state is ambiguous.
-8. Backup manifest is derived from its own SQLite snapshot, protects objects against concurrent purge and unpinned reference insertion, and fails if any required object is absent.
-9. Restore verifies and stages all required objects before database availability; tombstone replay revokes references before startup.
-10. Restart/retry tests cover interrupted write, backup, restore, and purge workflows.
+7. Restore and physical purge serialize through a durable, non-expiring maintenance lock in the active SQLite database; restore cannot acquire while a purge is deleting, and purge cannot start deletion while restore owns the lock.
+8. Orphan cleanup and purge are idempotent and retain objects when state is ambiguous.
+9. Backup manifest is derived from its own SQLite snapshot, protects objects against concurrent purge and unpinned reference insertion, and fails if any required object is absent.
+10. Restore verifies and stages all required objects before database availability; tombstone replay revokes references before startup.
+11. Restart/retry tests cover interrupted write, backup, restore, and purge workflows.
 
 Large-scale endurance, cross-device disaster-recovery drills, and deployment RPO/RTO measurements remain final validation activities; unit tests do not establish those operational guarantees.
 
