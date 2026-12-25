@@ -1,0 +1,163 @@
+import unittest
+from datetime import datetime, timezone
+
+from age_new.context_compiler import CompiledContext
+from age_new.domain.ids import ModelId
+from age_new.model_registry import (
+    InferenceDispatcher, InferenceRequest, InferenceResponse,
+    ModelCapability, ModelDescriptor, ModelModality, ModelRegistry,
+    ModelStatus, ProviderRegistry,
+)
+from age_new.token_usage import TokenUsageRecord, TokenUsageSource
+
+
+class FakeProvider:
+    provider_ref = "provider-a"
+    def __init__(self, response=None):
+        self.response = response
+        self.calls = 0
+    def generate(self, descriptor, request):
+        self.calls += 1
+        return self.response
+
+
+class ModelRegistryTests(unittest.TestCase):
+    def setUp(self):
+        self.now = datetime(2026, 12, 25, 12, 0, tzinfo=timezone.utc)
+        self.model = ModelDescriptor(
+            model_id=ModelId("model-a"), provider_ref="provider-a",
+            provider_model_ref="provider-model-a", context_window_tokens=100,
+            max_output_tokens=30, tokenizer_id="test-tokenizer-v1",
+            capabilities=(ModelCapability.TEXT_GENERATION, ModelCapability.TOOL_CALLING),
+            input_modalities=(ModelModality.TEXT,), output_modalities=(ModelModality.TEXT,),
+        )
+
+    def context(self, **overrides):
+        values = {
+            "text": "compiled context", "included_segment_ids": ("runtime",),
+            "omitted_segment_ids": (), "included_evidence_ids": (), "omitted_evidence_ids": (),
+            "included_source_refs": (), "omitted_source_refs": (),
+            "input_tokens": 10, "available_input_tokens": 70,
+            "reserved_output_tokens": 20, "safety_margin_tokens": 10,
+            "tokenizer_id": "test-tokenizer-v1", "token_count_exact": True,
+            "complete": True, "incomplete_reason": None,
+        }
+        values.update(overrides)
+        return CompiledContext(**values)
+
+    def usage(self, **overrides):
+        values = {
+            "provider_ref": "provider-a", "model_ref": "provider-model-a",
+            "request_ref": "request-1", "input_tokens": 10, "output_tokens": 5,
+            "total_tokens": 15, "source": TokenUsageSource.PROVIDER_REPORTED,
+            "observed_at": self.now,
+        }
+        values.update(overrides)
+        return TokenUsageRecord(**values)
+
+    def test_model_registry_uses_typed_ids_and_deterministic_filters(self):
+        registry = ModelRegistry()
+        registry.register(self.model)
+        inactive = ModelDescriptor(
+            model_id=ModelId("model-disabled"), provider_ref="provider-a",
+            provider_model_ref="disabled", context_window_tokens=100,
+            max_output_tokens=20, tokenizer_id="test-tokenizer-v1",
+            capabilities=(ModelCapability.TEXT_GENERATION,),
+            input_modalities=(ModelModality.TEXT,), output_modalities=(ModelModality.TEXT,),
+            status=ModelStatus.DISABLED,
+        )
+        registry.register(inactive)
+        self.assertEqual(registry.get(ModelId("model-a")), self.model)
+        self.assertEqual(registry.list(required_capabilities=(ModelCapability.TOOL_CALLING,)), (self.model,))
+        self.assertEqual(len(registry.list()), 1)
+        self.assertEqual(len(registry.list(include_inactive=True)), 2)
+        with self.assertRaises(LookupError):
+            registry.get(ModelId("unknown"))
+        with self.assertRaises(ValueError):
+            registry.register(self.model)
+
+    def test_model_descriptor_requires_explicit_context_and_tokenizer_metadata(self):
+        with self.assertRaises(ValueError):
+            ModelDescriptor(
+                model_id=ModelId("bad"), provider_ref="p", provider_model_ref="m",
+                context_window_tokens=100, max_output_tokens=100, tokenizer_id="tok",
+                capabilities=(ModelCapability.TEXT_GENERATION,),
+                input_modalities=(ModelModality.TEXT,), output_modalities=(ModelModality.TEXT,),
+            )
+
+    def test_dispatcher_validates_capability_budget_tokenizer_and_provider(self):
+        registry = ModelRegistry()
+        registry.register(self.model)
+        providers = ProviderRegistry()
+        provider = FakeProvider()
+        providers.register(provider)
+        dispatcher = InferenceDispatcher(registry, providers)
+        request = InferenceRequest("request-1", self.model.model_id, self.context(), 20)
+        with self.assertRaises(TypeError):
+            dispatcher.dispatch(request)
+        self.assertEqual(provider.calls, 1)
+
+    def test_dispatcher_rejects_bad_configuration_before_provider_call(self):
+        registry = ModelRegistry()
+        registry.register(self.model)
+        provider = FakeProvider()
+        providers = ProviderRegistry()
+        providers.register(provider)
+        dispatcher = InferenceDispatcher(registry, providers)
+        request = InferenceRequest(
+            "request-1", self.model.model_id, self.context(tokenizer_id="wrong-tokenizer"), 20
+        )
+        with self.assertRaises(ValueError):
+            dispatcher.dispatch(request)
+        self.assertEqual(provider.calls, 0)
+
+    def test_dispatcher_checks_response_identity_and_provider_usage(self):
+        registry = ModelRegistry()
+        registry.register(self.model)
+        bad_response = InferenceResponse(
+            request_ref="other-request", model_id=self.model.model_id,
+            provider_request_ref="provider-request-1", output_text="ok",
+            finish_reason="stop", usage=self.usage(), received_at=self.now,
+        )
+        provider = FakeProvider(bad_response)
+        providers = ProviderRegistry()
+        providers.register(provider)
+        dispatcher = InferenceDispatcher(registry, providers)
+        request = InferenceRequest("request-1", self.model.model_id, self.context(), 20)
+        with self.assertRaises(ValueError):
+            dispatcher.dispatch(request)
+
+    def test_dispatcher_returns_valid_provider_response(self):
+        registry = ModelRegistry()
+        registry.register(self.model)
+        response = InferenceResponse(
+            request_ref="request-1", model_id=self.model.model_id,
+            provider_request_ref="provider-request-1", output_text="answer",
+            finish_reason="stop", usage=self.usage(), received_at=self.now,
+        )
+        providers = ProviderRegistry()
+        providers.register(FakeProvider(response))
+        result = InferenceDispatcher(registry, providers).dispatch(
+            InferenceRequest("request-1", self.model.model_id, self.context(), 20)
+        )
+        self.assertEqual(result.output_text, "answer")
+
+    def test_provider_usage_output_cannot_exceed_reserved_output(self):
+        registry = ModelRegistry()
+        registry.register(self.model)
+        response = InferenceResponse(
+            request_ref="request-1", model_id=self.model.model_id,
+            provider_request_ref="provider-request-1", output_text="too long",
+            finish_reason="stop", usage=self.usage(output_tokens=21, total_tokens=31),
+            received_at=self.now,
+        )
+        providers = ProviderRegistry()
+        providers.register(FakeProvider(response))
+        with self.assertRaises(ValueError):
+            InferenceDispatcher(registry, providers).dispatch(
+                InferenceRequest("request-1", self.model.model_id, self.context(), 20)
+            )
+
+
+if __name__ == "__main__":
+    unittest.main()
