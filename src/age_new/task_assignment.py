@@ -163,6 +163,14 @@ class TaskAssignmentService:
                 raise TaskNotAdmissible("each assignment requires a new AttemptId")
             if task.execution_session_id == execution_session_id:
                 raise TaskNotAdmissible("each assignment requires a new ExecutionSessionId")
+            if task.assigned_agent_id is not None and task.assigned_agent_id != agent_id:
+                previous_agent = unit_of_work.get_agent(task.assigned_agent_id)
+                if previous_agent is None:
+                    raise AgentUnavailable("previous Task Agent no longer exists")
+                if previous_agent.agent.state in {AgentState.ACTIVE, AgentState.BLOCKED}:
+                    raise AgentUnavailable(
+                        "previous Task Agent must be reconciled before reassignment"
+                    )
 
             workflow_records = unit_of_work.list_tasks_for_workflow(
                 task.contract.workspace_id, task.workflow_id,
