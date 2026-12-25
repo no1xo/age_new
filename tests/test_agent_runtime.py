@@ -1,16 +1,18 @@
 import tempfile
 import unittest
 from pathlib import Path
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 
 from age_new.agent_runtime import (
     AgentConfigurationConflict, AgentNotFound, AgentRuntime, AgentScopeConflict,
 )
 from age_new.domain import (
-    AcceptanceCriterion, AgentId, AgentState, AgentTransitionCause, ConversationId, DomainEvent,
+    AcceptanceCriterion, AgentId, AgentState, AgentTransitionCause, AttemptId,
+    ConversationId, DomainEvent, ExecutionSessionId,
     Task, TaskContract, TaskId, TaskState, TabId, WorkspaceId,
 )
 from age_new.persistence import SQLiteDatabase
+from age_new.task_leases import TaskLeaseManager
 
 
 class AgentRuntimeTests(unittest.TestCase):
@@ -19,6 +21,10 @@ class AgentRuntimeTests(unittest.TestCase):
         self.database = SQLiteDatabase(Path(self.temp_dir.name) / "agent-runtime.sqlite3")
         self.database.initialize()
         self.runtime = AgentRuntime(self.database)
+        self.lease_now = datetime.now(timezone.utc) + timedelta(seconds=10)
+        self.lease_manager = TaskLeaseManager(
+            self.database, clock=lambda: self.lease_now,
+        )
         self.workspace_id = WorkspaceId("workspace-1")
         self.tab_id = TabId("tab-1")
         self.conversation_id = ConversationId("conversation-1")
@@ -40,6 +46,8 @@ class AgentRuntimeTests(unittest.TestCase):
                 ),
             ),
             assigned_agent_id=agent_id,
+            attempt_id=AttemptId("attempt-1"),
+            execution_session_id=ExecutionSessionId("session-1"),
         )
         event = DomainEvent.now(
             event_type="task.created", sequence=1,
@@ -129,6 +137,10 @@ class AgentRuntimeTests(unittest.TestCase):
         task_id = self.create_assigned_task(agent.agent.contract.agent_id)
         active = self.runtime.activate_for_task(agent.agent.contract.agent_id, task_id)
         self.assertEqual(active.agent.state, AgentState.ACTIVE)
+        lease = self.lease_manager.acquire(
+            task_id, agent.agent.contract.agent_id,
+            AttemptId("attempt-1"), ExecutionSessionId("session-1"),
+        ).lease
         with self.assertRaisesRegex(ValueError, "waiting Task state"):
             self.runtime.return_to_dormant(
                 agent.agent.contract.agent_id, task_id,
@@ -137,28 +149,32 @@ class AgentRuntimeTests(unittest.TestCase):
         with self.database.transaction() as unit_of_work:
             task = unit_of_work.get_task(task_id).task
             running = task.transition(
-                TaskState.RUNNING, at=task.updated_at + timedelta(seconds=1),
+                TaskState.RUNNING, at=self.lease_now + timedelta(seconds=1),
             )
             unit_of_work.update_task(
                 running,
                 DomainEvent.now(
-                    event_type="task.state_changed", sequence=7,
+                    event_type="task.state_changed", sequence=8,
                     payload={"state": running.state.value},
                     task_id=task_id, workspace_id=self.workspace_id,
                 ),
                 expected_version=5,
+                lease_id=lease.lease_id, fencing_token=lease.fencing_token,
+                lease_now=self.lease_now + timedelta(seconds=1),
             )
             waiting = running.transition(
-                TaskState.WAITING_USER, at=running.updated_at + timedelta(seconds=1),
+                TaskState.WAITING_USER, at=self.lease_now + timedelta(seconds=2),
             )
             unit_of_work.update_task(
                 waiting,
                 DomainEvent.now(
-                    event_type="task.state_changed", sequence=8,
+                    event_type="task.state_changed", sequence=9,
                     payload={"state": waiting.state.value},
                     task_id=task_id, workspace_id=self.workspace_id,
                 ),
                 expected_version=6,
+                lease_id=lease.lease_id, fencing_token=lease.fencing_token,
+                lease_now=self.lease_now + timedelta(seconds=2),
             )
         dormant = self.runtime.return_to_dormant(
             agent.agent.contract.agent_id, task_id,
