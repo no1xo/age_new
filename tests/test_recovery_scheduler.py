@@ -59,7 +59,7 @@ class RecoverySchedulerTests(unittest.TestCase):
             workflow_id=self.workflow_id,
             dependencies=tuple(TaskId(item) for item in dependencies),
             assigned_agent_id=assigned_agent_id,
-            attempt_id=attempt_id,
+            attempt_id=attempt_id or AttemptId(f"attempt-{task_id}"),
             execution_session_id=session_id,
             **kwargs,
         )
@@ -123,7 +123,7 @@ class RecoverySchedulerTests(unittest.TestCase):
         first = self.make_task("first")
         second = self.make_task("second")
         child = self.make_task("child", dependencies=("first", "second"))
-        self.persist(child, second, first)
+        self.persist(first, second, child)
         schedule = self.scheduler.inspect(
             self.database, self.workspace_id, self.workflow_id, as_of=self.now,
         )
@@ -230,7 +230,7 @@ class RecoverySchedulerTests(unittest.TestCase):
         intent = OperationIntent(
             operation_id=OperationId("operation-1"),
             task_id=task.contract.task_id,
-            attempt_id=AttemptId("attempt-1"),
+            attempt_id=task.attempt_id,
             idempotency_key="recovery-unknown",
             operation_type="workspace.write",
             request_hash="a" * 64,
