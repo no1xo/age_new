@@ -119,8 +119,8 @@ class RateLimitManager:
         self._clock = clock
         self._lock = threading.RLock()
         self._states: dict[QuotaScope, _ScopeState] = {}
-        self._leases: dict[str, tuple[QuotaReservation, ...]] = {}
-        self._completed: set[str] = set()
+        self._leases: dict[str, tuple[float, tuple[QuotaReservation, ...]]] = {}
+        self._completed: dict[str, float] = {}
 
     def _prune(self, state: _ScopeState, now: float) -> None:
         cutoff = now - self.DAY_SECONDS
@@ -158,6 +158,12 @@ class RateLimitManager:
             states = {item.scope: self._states.setdefault(item.scope, _ScopeState()) for item in reservations}
             for state in states.values():
                 self._prune(state, now)
+            for lease_id, (created_at, _) in tuple(self._leases.items()):
+                if created_at <= now - self.DAY_SECONDS:
+                    self._leases.pop(lease_id, None)
+            for lease_id, expires_at in tuple(self._completed.items()):
+                if expires_at <= now:
+                    self._completed.pop(lease_id, None)
 
             # Validate every scope before reserving anything: multi-scope admission is atomic.
             for item in reservations:
@@ -184,7 +190,7 @@ class RateLimitManager:
                 state = states[item.scope]
                 state.events.append(_UsageEvent(now, lease_id, estimated_tokens))
                 state.active[lease_id] = now + item.policy.lease_seconds
-            self._leases[lease_id] = reservations
+            self._leases[lease_id] = (now, reservations)
             return QuotaLease(lease_id, reservations, estimated_tokens, expiry)
 
     def release(
@@ -203,7 +209,8 @@ class RateLimitManager:
         with self._lock:
             if lease.lease_id in self._completed:
                 raise QuotaLeaseConflict("quota lease has already been released")
-            reservations = self._leases.get(lease.lease_id)
+            lease_record = self._leases.get(lease.lease_id)
+            reservations = lease_record[1] if lease_record is not None else None
             if reservations is None or reservations != lease.reservations:
                 raise QuotaLeaseConflict("quota lease is unknown or does not match its reservation")
             now = self._clock()
@@ -226,7 +233,7 @@ class RateLimitManager:
                 )
                 if exceeded:
                     over_limit.append(item.scope)
-            self._completed.add(lease.lease_id)
+            self._completed[lease.lease_id] = now + self.DAY_SECONDS
             self._leases.pop(lease.lease_id, None)
             return QuotaReconciliation(
                 estimated_tokens=lease.estimated_tokens,
