@@ -525,9 +525,10 @@ class SQLiteUnitOfWork:
             or task.assigned_agent_id != current.task.assigned_agent_id
         ):
             raise ValueError("Task must retain its assigned Agent before entering execution")
+        administrative_stop = task.state in {TaskState.CANCELLED, TaskState.TIMED_OUT}
         if current.task.assigned_agent_id is not None and (
             current.task.state in execution_states or task.state in execution_states
-        ):
+        ) and not administrative_stop:
             self._require_execution_lease(
                 current.task, lease_id, fencing_token, lease_now=lease_now,
             )
