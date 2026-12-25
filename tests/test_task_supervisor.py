@@ -4,11 +4,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from age_new.domain import (
-    AcceptanceCriterion, DomainEvent, Task, TaskContract, TaskId,
+    AcceptanceCriterion, DomainEvent, EventId, Task, TaskContract, TaskId,
     TaskState, WorkflowId, WorkspaceId,
 )
 from age_new.persistence import SQLiteDatabase, SupervisorAction
-from age_new.task_supervisor import TaskSupervisor
+from age_new.task_supervisor import TaskSupervisor, UnsupportedSupervisorEvent
 
 
 class TaskSupervisorTests(unittest.TestCase):
@@ -141,11 +141,10 @@ class TaskSupervisorTests(unittest.TestCase):
         )
         with self.database.transaction() as unit_of_work:
             unit_of_work.append_event(event)
-        with self.assertRaisesRegex(ValueError, "task-scoped task"):
+        with self.assertRaisesRegex(UnsupportedSupervisorEvent, "task-scoped task"):
             self.supervisor.handle_event(event.event_id)
 
     def test_missing_event_is_rejected(self):
-        from age_new.domain import EventId
         with self.assertRaisesRegex(KeyError, "does not exist"):
             self.supervisor.handle_event(EventId("missing-event"))
 
