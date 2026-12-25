@@ -75,6 +75,12 @@ The process initializes SQLite, replays and validates the journal, and verifies/
 - The pairing token belongs in the untracked `.env` file or a future deployment secret manager. Never commit it or put it in command-line arguments.
 - Do not expose the ingress on a public interface or reverse proxy it.
 
+## Automated deployment smoke test
+
+GitHub-hosted CI runs `bash scripts/test-docker-compose.sh` on a Linux runner. The test uses an isolated Compose project name and a dedicated non-default loopback port. It validates the Compose model, builds the image, bootstraps a fresh tombstone journal, starts the actual ingress, checks the configured non-root/read-only/host-network properties, verifies the listener and durable DB/journal files, restarts the container, and repeats the runtime checks.
+
+The script refuses to overwrite an existing `.env` and removes only its uniquely named CI Compose project's containers and volumes. It does not test host power-loss behavior, off-host backup recovery, physical purge, browser-extension pairing, or production storage durability. Those remain deployment acceptance exercises.
+
 ## Stop and preserve data
 
 Stop the service without deleting persistent volumes:
