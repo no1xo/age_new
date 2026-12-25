@@ -184,6 +184,68 @@ class DurableAgentRepositoryTests(unittest.TestCase):
             )
         self.assertEqual(self.get_agent().agent.state, AgentState.TERMINATED)
 
+    def test_non_terminal_task_ownership_blocks_agent_termination(self):
+        self.create_agent()
+        self.create_assigned_task()
+        terminated = self.agent.transition(
+            AgentState.TERMINATED,
+            cause=AgentTransitionCause.AGENT_TERMINATED,
+            task_ownership_reconciled=True,
+            at=self.now + timedelta(seconds=1),
+        )
+        with self.assertRaisesRegex(ValueError, "non-terminal task ownership"):
+            with self.database.transaction() as unit_of_work:
+                unit_of_work.update_agent(
+                    terminated, self.event(terminated, "agent.state_changed"),
+                    expected_version=1, cause=AgentTransitionCause.AGENT_TERMINATED,
+                    task_ownership_reconciled=True,
+                )
+        self.assertEqual(self.get_agent().agent.state, AgentState.DORMANT)
+
+    def test_parent_agent_cannot_terminate_until_subordinate_is_terminated(self):
+        self.create_agent()
+        child_contract = AgentContract(
+            AgentId("agent-child"), self.workspace_id, self.tab_id,
+            self.conversation_id, ("context.read",), is_primary=False,
+            parent_agent_id=self.contract.agent_id,
+        )
+        child = Agent(child_contract, created_at=self.now, updated_at=self.now)
+        self.create_agent(child)
+
+        terminated_parent = self.agent.transition(
+            AgentState.TERMINATED,
+            cause=AgentTransitionCause.AGENT_TERMINATED,
+            task_ownership_reconciled=True,
+            at=self.now + timedelta(seconds=2),
+        )
+        with self.assertRaisesRegex(ValueError, "subordinate Agents"):
+            with self.database.transaction() as unit_of_work:
+                unit_of_work.update_agent(
+                    terminated_parent, self.event(terminated_parent, "agent.state_changed"),
+                    expected_version=1, cause=AgentTransitionCause.AGENT_TERMINATED,
+                    task_ownership_reconciled=True,
+                )
+
+        terminated_child = child.transition(
+            AgentState.TERMINATED,
+            cause=AgentTransitionCause.AGENT_TERMINATED,
+            task_ownership_reconciled=True,
+            at=self.now + timedelta(seconds=1),
+        )
+        with self.database.transaction() as unit_of_work:
+            unit_of_work.update_agent(
+                terminated_child, self.event(terminated_child, "agent.state_changed"),
+                expected_version=1, cause=AgentTransitionCause.AGENT_TERMINATED,
+                task_ownership_reconciled=True,
+            )
+        with self.database.transaction() as unit_of_work:
+            unit_of_work.update_agent(
+                terminated_parent, self.event(terminated_parent, "agent.state_changed"),
+                expected_version=1, cause=AgentTransitionCause.AGENT_TERMINATED,
+                task_ownership_reconciled=True,
+            )
+        self.assertEqual(self.get_agent().agent.state, AgentState.TERMINATED)
+
     def test_primary_agent_is_unique_per_workspace_conversation(self):
         self.create_agent()
         duplicate = Agent(AgentContract(
