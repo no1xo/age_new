@@ -22,7 +22,7 @@ class TaskAssignmentServiceTests(unittest.TestCase):
         self.temp_dir = tempfile.TemporaryDirectory()
         self.database = SQLiteDatabase(Path(self.temp_dir.name) / "assignment.sqlite3")
         self.database.initialize()
-        self.now = datetime.now(timezone.utc)
+        self.now = datetime.now(timezone.utc) + timedelta(seconds=10)
         self.workspace_id = WorkspaceId("workspace-1")
         self.workflow_id = WorkflowId("workflow-1")
         self.agent_runtime = AgentRuntime(self.database)
