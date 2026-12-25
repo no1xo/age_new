@@ -193,4 +193,23 @@ done
 
 assert_runtime
 assert_recovered_graph
-echo "Docker Compose runtime and authenticated-ingress E2E smoke test passed."
+
+# A missing journal head anchor is a recovery incident, never an invitation
+# for ordinary startup to silently create a new empty deletion history.
+compose stop age-new
+compose run --rm --no-deps --entrypoint python age-new -c '
+from age_new.persistence import TombstoneJournal
+journal = TombstoneJournal("/var/lib/age-new/journal/tombstones.jsonl")
+journal.head_path.unlink()
+'
+if compose run --rm --no-deps age-new; then
+  echo "service unexpectedly started with a missing tombstone head anchor" >&2
+  exit 1
+fi
+compose run --rm --no-deps --entrypoint python age-new -c '
+from age_new.persistence import TombstoneJournal
+journal = TombstoneJournal("/var/lib/age-new/journal/tombstones.jsonl")
+assert not journal.head_path.exists(), "startup recreated the missing head anchor"
+'
+
+echo "Docker Compose runtime, authenticated-ingress, restart, and fail-closed smoke tests passed."
