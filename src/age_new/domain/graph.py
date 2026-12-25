@@ -59,6 +59,7 @@ class GraphNodeType(StrEnum):
     CONVERSATION = "Conversation"
     CONTEXT = "Context"
     MODEL = "Model"
+    EVENT = "Event"
     OBSERVATION = "Observation"
     TOOL_INVOCATION = "ToolInvocation"
     EXECUTION_SESSION = "ExecutionSession"
