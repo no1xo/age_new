@@ -273,6 +273,24 @@ class SQLiteUnitOfWork:
     def append_event(self, event: DomainEvent) -> EventId:
         return self.events.append(self.connection, event)
 
+    def get_event(self, event_id: EventId) -> DomainEvent | None:
+        return self.events.get(self.connection, event_id)
+
+    def list_browser_observations_for_tab(
+        self, tab_id: TabId, *, after_sequence: int = 0, limit: int = 100,
+    ) -> tuple[DomainEvent, ...]:
+        return self.events.list_for_tab(
+            self.connection, tab_id,
+            after_sequence=after_sequence, limit=limit,
+        )
+
+    def latest_browser_observation_for_tab(
+        self, tab_id: TabId,
+    ) -> DomainEvent | None:
+        return self.events.latest_browser_observation_for_tab(
+            self.connection, tab_id,
+        )
+
     def apply_graph_projection(self, batch) -> bool:
         return self.graph_projector.apply(self.connection, batch)
 
