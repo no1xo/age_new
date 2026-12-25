@@ -7,6 +7,8 @@ from enum import StrEnum
 from typing import Protocol
 import re
 
+from .cancellation import CancellationToken, InferenceCancelled
+
 from age_new.context_compiler import CompiledContext
 from age_new.domain.ids import ModelId
 from age_new.token_usage import TokenUsageRecord, TokenUsageSource
@@ -134,6 +136,7 @@ class InferenceRequest:
     max_output_tokens: int
     required_capabilities: tuple[ModelCapability, ...] = (ModelCapability.TEXT_GENERATION,)
     deadline_at: datetime | None = None
+    cancellation_token: CancellationToken | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.request_ref, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", self.request_ref):
@@ -156,6 +159,8 @@ class InferenceRequest:
             if self.deadline_at.tzinfo is None or self.deadline_at.utcoffset() is None:
                 raise ValueError("deadline_at must be timezone-aware")
             object.__setattr__(self, "deadline_at", self.deadline_at.astimezone(timezone.utc))
+        if self.cancellation_token is not None and not isinstance(self.cancellation_token, CancellationToken):
+            raise TypeError("cancellation_token must be CancellationToken or None")
 
 
 @dataclass(frozen=True, slots=True)
@@ -221,13 +226,22 @@ class ProviderRegistry:
 class InferenceDispatcher:
     """Validates model, tokenizer, capability, and budget before provider invocation."""
 
-    def __init__(self, models: ModelRegistry, providers: ProviderRegistry) -> None:
+    def __init__(self, models: ModelRegistry, providers: ProviderRegistry, *, clock=None) -> None:
         self.models = models
         self.providers = providers
+        self.clock = clock or (lambda: datetime.now(timezone.utc))
+
+    @staticmethod
+    def _check_request_liveness(request: InferenceRequest, now: datetime) -> None:
+        if request.cancellation_token is not None:
+            request.cancellation_token.raise_if_cancelled()
+        if request.deadline_at is not None and now >= request.deadline_at:
+            raise InferenceCancelled("inference deadline has expired")
 
     def dispatch(self, request: InferenceRequest) -> InferenceResponse:
         if not isinstance(request, InferenceRequest):
             raise TypeError("request must be InferenceRequest")
+        self._check_request_liveness(request, self.clock())
         descriptor = self.models.get(request.model_id)
         if descriptor.status is not ModelStatus.ACTIVE:
             raise RuntimeError("selected model is not active")
@@ -246,6 +260,7 @@ class InferenceDispatcher:
             raise ValueError("compiled context tokenizer does not match the selected model configuration")
         provider = self.providers.resolve(descriptor.provider_ref)
         response = provider.generate(descriptor, request)
+        self._check_request_liveness(request, self.clock())
         if not isinstance(response, InferenceResponse):
             raise TypeError("provider adapter must return InferenceResponse")
         if response.request_ref != request.request_ref or response.model_id != request.model_id:
