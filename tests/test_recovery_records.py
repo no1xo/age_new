@@ -223,6 +223,39 @@ class DurableRecoveryRecordTests(unittest.TestCase):
         self.assertEqual(len(unresolved), 1)
         self.assertEqual(len(events), 2)
 
+    def test_policy_decision_reference_round_trips_and_is_bound_to_operation_intent(self):
+        task, _ = self.create_task(self.make_task())
+        decision_ref = "d" * 64
+        intent = replace(self.make_intent(task), policy_decision_ref=decision_ref)
+        with self.database.transaction() as unit_of_work:
+            created, was_created = unit_of_work.prepare_operation(
+                intent, self.event_for(task, "operation.prepared", 2),
+            )
+        self.assertTrue(was_created)
+        self.assertEqual(created.policy_decision_ref, decision_ref)
+
+        with self.database.transaction() as unit_of_work:
+            restored = unit_of_work.get_operation(intent.operation_id)
+        self.assertEqual(restored.policy_decision_ref, decision_ref)
+
+        duplicate = replace(intent, operation_id=OperationId.new())
+        with self.database.transaction() as unit_of_work:
+            existing, was_created_again = unit_of_work.prepare_operation(
+                duplicate, self.event_for(task, "operation.prepared", 3),
+            )
+        self.assertFalse(was_created_again)
+        self.assertEqual(existing.operation_id, intent.operation_id)
+        self.assertEqual(existing.policy_decision_ref, decision_ref)
+
+        conflicting = replace(
+            intent, operation_id=OperationId.new(), policy_decision_ref="e" * 64,
+        )
+        with self.assertRaises(IdempotencyConflict):
+            with self.database.transaction() as unit_of_work:
+                unit_of_work.prepare_operation(
+                    conflicting, self.event_for(task, "operation.prepared", 4),
+                )
+
     def test_idempotency_key_reuse_with_different_request_is_rejected(self):
         task, _ = self.create_task(self.make_task())
         with self.database.transaction() as unit_of_work:

@@ -35,6 +35,7 @@ class OperationIntent:
     operation_type: str
     request_hash: str
     created_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
+    policy_decision_ref: str | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.operation_id, OperationId):
@@ -53,6 +54,11 @@ class OperationIntent:
             r"[0-9a-f]{64}", self.request_hash
         ):
             raise ValueError("request_hash must be a lowercase SHA-256 hex digest")
+        if self.policy_decision_ref is not None and (
+            not isinstance(self.policy_decision_ref, str)
+            or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,255}", self.policy_decision_ref)
+        ):
+            raise ValueError("policy_decision_ref must be 1-256 safe characters when supplied")
         if self.created_at.tzinfo is None or self.created_at.utcoffset() is None:
             raise ValueError("created_at must be timezone-aware")
         object.__setattr__(self, "created_at", self.created_at.astimezone(timezone.utc))
@@ -72,6 +78,7 @@ class OperationRecord:
     created_at: datetime
     updated_at: datetime
     last_event_sequence: int | None = None
+    policy_decision_ref: str | None = None
 
 
 class OperationJournal:
@@ -108,6 +115,10 @@ class OperationJournal:
             if (
                 record.operation_type != intent.operation_type
                 or record.request_hash != intent.request_hash
+                or (
+                    intent.policy_decision_ref is not None
+                    and record.policy_decision_ref != intent.policy_decision_ref
+                )
             ):
                 raise IdempotencyConflict(
                     "idempotency key was previously used with a different request"
@@ -119,9 +130,9 @@ class OperationJournal:
             """
             INSERT INTO operations (
                 operation_id, task_id, attempt_id, idempotency_key,
-                operation_type, request_hash, status, created_at, updated_at,
-                last_event_sequence
-            ) VALUES (?, ?, ?, ?, ?, ?, 'prepared', ?, ?, ?)
+                operation_type, request_hash, policy_decision_ref, status,
+                created_at, updated_at, last_event_sequence
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, 'prepared', ?, ?, ?)
             """,
             (
                 str(intent.operation_id),
@@ -130,6 +141,7 @@ class OperationJournal:
                 intent.idempotency_key,
                 intent.operation_type,
                 intent.request_hash,
+                intent.policy_decision_ref,
                 now,
                 now,
                 event_sequence,
@@ -149,6 +161,7 @@ class OperationJournal:
                 created_at=intent.created_at,
                 updated_at=intent.created_at,
                 last_event_sequence=event_sequence,
+                policy_decision_ref=intent.policy_decision_ref,
             ),
             True,
         )
@@ -321,4 +334,5 @@ class OperationJournal:
             created_at=datetime.fromisoformat(row["created_at"]),
             updated_at=datetime.fromisoformat(row["updated_at"]),
             last_event_sequence=row["last_event_sequence"],
+            policy_decision_ref=row["policy_decision_ref"],
         )
