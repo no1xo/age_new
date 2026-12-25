@@ -25,7 +25,7 @@ Start the service from the repository root:
 PYTHONPATH=src python -m age_new.browser_ingress
 ```
 
-Each accepted observation is appended with this `workspace_id` and projected atomically into the Context Graph as Workspace, BrowserTab, Page, and Observation nodes. All nodes and provenance edges use the same workspace scope. Missing or invalid workspace configuration prevents startup; no global fallback is permitted.
+Each accepted observation is appended with this `workspace_id` and projected atomically into the Context Graph as Workspace, BrowserTab, Page, and Observation nodes; when a stable explicit conversation reference is present, a Conversation node is also projected. All nodes and provenance edges use the same workspace scope. Missing or invalid workspace configuration prevents startup; no global fallback is permitted.
 
 The service binds only to `127.0.0.1`. It rejects unexpected Host and Origin
 headers, requires the exact configured extension Origin and a Bearer pairing
