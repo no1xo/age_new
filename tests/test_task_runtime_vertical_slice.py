@@ -289,6 +289,12 @@ class TaskRuntimeVerticalSliceTests(unittest.TestCase):
                     "result.txt",
                     expected_sha256=write_result.sha256,
                     before_read=revalidate_policy,
+                    read_guard=lambda: resource_manager.publication_guard(
+                        resource.lease.lease_id,
+                        resource.lease.fencing_token,
+                        task_lease.lease_id,
+                        task_lease.fencing_token,
+                    ),
                 )
             self.assertEqual(result_bytes, payload)
 

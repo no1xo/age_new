@@ -44,6 +44,7 @@ class LocalWorkspaceFileAdapterTests(unittest.TestCase):
                 "docs/result.bin",
                 expected_sha256=hashlib.sha256(b"expected").hexdigest(),
                 before_read=self.gate(),
+                read_guard=nullcontext,
             )
         self.assertTrue(first.created)
         self.assertFalse(duplicate.created)
@@ -131,6 +132,7 @@ class LocalWorkspaceFileAdapterTests(unittest.TestCase):
                     "docs/linked-file",
                     expected_sha256=hashlib.sha256(b"outside").hexdigest(),
                     before_read=self.gate(),
+                    read_guard=nullcontext,
                 )
         self.assertFalse((outside / "escape.bin").exists())
         self.assertEqual((outside / "target.bin").read_bytes(), b"outside")
@@ -170,14 +172,57 @@ class LocalWorkspaceFileAdapterTests(unittest.TestCase):
                     "docs/small.bin",
                     expected_sha256=hashlib.sha256(b"other").hexdigest(),
                     before_read=self.gate(),
+                    read_guard=nullcontext,
                 )
             self.assertEqual(
                 adapter.read_verified(
                     "docs/small.bin", expected_sha256=result.sha256,
                     before_read=self.gate(),
+                    read_guard=nullcontext,
                 ),
                 b"1234",
             )
+
+    def test_read_requires_lease_guard_and_revalidates_inside_it(self):
+        with LocalWorkspaceFileAdapter(self.root, max_file_bytes=1024) as adapter:
+            written = self.write(adapter, "docs/read.bin", b"secret")
+            entered = []
+
+            class Guard:
+                def __enter__(self):
+                    entered.append("entered")
+
+                def __exit__(self, exc_type, exc, traceback):
+                    entered.append("exited")
+
+            def policy_check():
+                self.assertEqual(entered, ["entered"])
+
+            result = adapter.read_verified(
+                "docs/read.bin",
+                expected_sha256=written.sha256,
+                before_read=policy_check,
+                read_guard=Guard,
+            )
+            self.assertEqual(result, b"secret")
+            self.assertEqual(entered, ["entered", "exited"])
+
+    def test_read_guard_denial_prevents_policy_callback_and_file_access(self):
+        with LocalWorkspaceFileAdapter(self.root, max_file_bytes=1024) as adapter:
+            written = self.write(adapter, "docs/read.bin", b"secret")
+            callbacks = []
+
+            def denied_guard():
+                raise PermissionError("lease revoked")
+
+            with self.assertRaisesRegex(PermissionError, "lease revoked"):
+                adapter.read_verified(
+                    "docs/read.bin",
+                    expected_sha256=written.sha256,
+                    before_read=lambda: callbacks.append("policy"),
+                    read_guard=denied_guard,
+                )
+            self.assertEqual(callbacks, [])
 
     def test_root_must_be_a_real_owned_directory(self):
         linked_root = Path(self.temp_dir.name) / "root-link"
