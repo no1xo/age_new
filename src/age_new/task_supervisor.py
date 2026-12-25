@@ -136,7 +136,11 @@ class TaskSupervisor:
             ):
                 self.cancellation_registry.cancel(
                     task.contract.task_id,
-                    reason=f"task_state_{task.state.name.lower()}",
+                    reason=(
+                        "task_lease_expired"
+                        if event.event_type == "task.lease_expired"
+                        else f"task_state_{task.state.name.lower()}"
+                    ),
                 )
             decision = SupervisorDecision(
                 event_id=event.event_id,
