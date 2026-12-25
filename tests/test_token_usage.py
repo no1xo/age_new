@@ -17,8 +17,10 @@ class TokenUsageTests(unittest.TestCase):
         self.now = datetime(2026, 12, 25, 12, 0, tzinfo=timezone.utc)
 
     def test_registry_uses_exact_model_ref_and_rejects_fallback(self):
-        counter = object()
-        counter.count_tokens = lambda text: TokenCount(1, "test", True)
+        class Counter:
+            def count_tokens(self, text):
+                return TokenCount(1, "test", True)
+        counter = Counter()
         registry = TokenCounterRegistry()
         registry.register("provider/model-v1", counter)
         self.assertIs(registry.resolve("provider/model-v1"), counter)
