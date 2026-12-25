@@ -469,6 +469,27 @@ class SQLitePersistenceTests(unittest.TestCase):
         with self.assertRaises(FileExistsError):
             restore_sqlite_backup(backup_path, destination)
         self.assertEqual(destination.read_bytes(), b"preserve")
+ 
+    def test_backup_rejects_foreign_key_violations(self):
+        from age_new.persistence import BackupIntegrityError, create_sqlite_backup
+
+        connection = sqlite3.connect(self.database_path)
+        try:
+            connection.execute("PRAGMA foreign_keys = OFF")
+            connection.execute("CREATE TABLE backup_parent (id INTEGER PRIMARY KEY)")
+            connection.execute(
+                "CREATE TABLE backup_child (parent_id INTEGER REFERENCES backup_parent(id))"
+            )
+            connection.execute("INSERT INTO backup_child(parent_id) VALUES (404)")
+            connection.commit()
+        finally:
+            connection.close()
+
+        with self.assertRaisesRegex(BackupIntegrityError, "foreign_key_check"):
+            create_sqlite_backup(
+                self.database, Path(self.temp_dir.name) / "foreign-key-invalid.sqlite3",
+                retention_class="test",
+            )
 
 
 if __name__ == "__main__":
