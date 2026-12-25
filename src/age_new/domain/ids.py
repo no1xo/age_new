@@ -115,3 +115,13 @@ class EvidenceId(OpaqueId):
 @dataclass(frozen=True, slots=True)
 class MemoryId(OpaqueId):
     pass
+
+
+@dataclass(frozen=True, slots=True)
+class ContextQueryId(OpaqueId):
+    pass
+
+
+@dataclass(frozen=True, slots=True)
+class ContextAssemblyId(OpaqueId):
+    pass

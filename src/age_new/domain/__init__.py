@@ -1,5 +1,5 @@
 """Public domain contracts for Age New."""
-from .contexts import ContextIdentity
+from .contexts import ContextAssembly, ContextFact, ContextIdentity, ContextRetrievalRequest, ContextRetrievalResult
 from .events import DomainEvent
 from .evidence import EvidenceGrade, EvidenceRef
 from .graph import GraphEdge, GraphEdgeType, GraphLifecycleState, GraphNode, GraphNodeType, ScopeRef, ScopeType
@@ -8,7 +8,9 @@ from .ids import (
     AgentId,
     AttemptId,
     CheckpointId,
+    ContextAssemblyId,
     ContextId,
+    ContextQueryId,
     ConversationId,
     EventId,
     EvidenceId,
@@ -39,7 +41,13 @@ __all__ = [
     "AgentId",
     "AttemptId",
     "CheckpointId",
+    "ContextAssembly",
+    "ContextAssemblyId",
+    "ContextFact",
     "ContextId",
+    "ContextQueryId",
+    "ContextRetrievalRequest",
+    "ContextRetrievalResult",
     "ContextIdentity",
     "ConversationId",
     "CriterionVerification",
