@@ -16,6 +16,8 @@ class TelemetryKind(StrEnum):
     INFERENCE_CANCELLED = "inference_cancelled"
     QUOTA_REJECTED = "quota_rejected"
     RETRY_SCHEDULED = "retry_scheduled"
+    CONTEXT_COMPILED = "context_compiled"
+    CONTEXT_COMPILATION_FAILED = "context_compilation_failed"
 
 
 @dataclass(frozen=True, slots=True)
@@ -38,6 +40,11 @@ class TelemetryEvent:
     quota_dimension: str | None = None
     error_code: str | None = None
     budget_overrun: bool | None = None
+    context_token_count: int | None = None
+    tokenizer_id: str | None = None
+    token_count_exact: bool | None = None
+    context_complete: bool | None = None
+    context_layer_segment_counts: tuple[tuple[str, int], ...] = ()
 
     def __post_init__(self) -> None:
         if not isinstance(self.kind, TelemetryKind):
@@ -63,6 +70,21 @@ class TelemetryEvent:
                 raise ValueError(f"{name} must be a non-negative integer")
         if self.budget_overrun is not None and not isinstance(self.budget_overrun, bool):
             raise TypeError("budget_overrun must be bool or None")
+        if self.token_count_exact is not None and not isinstance(self.token_count_exact, bool):
+            raise TypeError("token_count_exact must be bool or None")
+        if self.context_complete is not None and not isinstance(self.context_complete, bool):
+            raise TypeError("context_complete must be bool or None")
+        if self.tokenizer_id is not None and (not isinstance(self.tokenizer_id, str) or not self.tokenizer_id.strip()):
+            raise ValueError("tokenizer_id must be non-empty when supplied")
+        if self.context_token_count is not None and (
+            isinstance(self.context_token_count, bool) or not isinstance(self.context_token_count, int) or self.context_token_count < 0
+        ):
+            raise ValueError("context_token_count must be a non-negative integer")
+        layer_counts = tuple(self.context_layer_segment_counts)
+        for item in layer_counts:
+            if (not isinstance(item, tuple) or len(item) != 2 or not isinstance(item[0], str) or not item[0].strip() or isinstance(item[1], bool) or not isinstance(item[1], int) or item[1] < 0):
+                raise ValueError("context_layer_segment_counts must contain (layer, non-negative count) pairs")
+        object.__setattr__(self, "context_layer_segment_counts", layer_counts)
 
 
 class TelemetrySink(Protocol):
