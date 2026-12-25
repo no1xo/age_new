@@ -339,15 +339,19 @@ def create_sqlite_backup(
     pin_store = artifact_pin_store or ArtifactBackupPinStore()
     snapshot_id = str(uuid4())
     with database.transaction() as unit_of_work:
-        pin_set = pin_store.begin_snapshot(unit_of_work.connection, snapshot_id)
+        pin_store.begin_snapshot(unit_of_work.connection, snapshot_id)
 
-    temporary_backup = _temporary_path(target.parent, ".age-new-backup-")
-    fd, temporary_metadata_name = tempfile.mkstemp(
-        prefix=".age-new-backup-metadata-", suffix=".json", dir=target.parent
-    )
-    temporary_metadata = Path(temporary_metadata_name)
+    temporary_backup: Path | None = None
+    temporary_metadata: Path | None = None
+    metadata_fd: int | None = None
     published = False
     try:
+        temporary_backup = _temporary_path(target.parent, ".age-new-backup-")
+        metadata_fd, temporary_metadata_name = tempfile.mkstemp(
+            prefix=".age-new-backup-metadata-", suffix=".json", dir=target.parent
+        )
+        temporary_metadata = Path(temporary_metadata_name)
+
         source = sqlite3.connect(source_path, timeout=database.busy_timeout_ms / 1000)
         try:
             destination_connection = sqlite3.connect(temporary_backup)
@@ -378,7 +382,8 @@ def create_sqlite_backup(
             artifact_manifest_version=1,
             retention_class=retention_class.strip(),
         )
-        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+        with os.fdopen(metadata_fd, "w", encoding="utf-8") as stream:
+            metadata_fd = None
             json.dump(asdict(metadata) | {"artifact_manifest": list(metadata.artifact_manifest)},
                       stream, sort_keys=True, separators=(",", ":"))
             stream.write("\n")
@@ -418,13 +423,15 @@ def create_sqlite_backup(
                 pass
         raise
     finally:
-        try:
-            os.close(fd)
-        except OSError:
-            pass
-        _remove_temporary_database(temporary_backup)
-        temporary_metadata.unlink(missing_ok=True)
-
+        if metadata_fd is not None:
+            try:
+                os.close(metadata_fd)
+            except OSError:
+                pass
+        if temporary_backup is not None:
+            _remove_temporary_database(temporary_backup)
+        if temporary_metadata is not None:
+            temporary_metadata.unlink(missing_ok=True)
 
 
 def restore_sqlite_backup(
@@ -525,9 +532,8 @@ def _restore_sqlite_backup_with_tombstone_entries(
 ) -> SQLiteBackupMetadata:
     """Publish a restored database only after the external deletion journal replays.
 
-    The lower-level restore_sqlite_backup() remains a SQLite-only primitive and
-    does not establish deletion consistency. This function stages, replays, and
-    checkpoints the database before atomically publishing the destination.
+    Artifact bytes are verified and staged by restore_sqlite_backup() before
+    this function replays deletions and atomically publishes the destination.
     """
     from .database import SQLiteDatabase
     from .tombstone_journal import _replay_tombstone_entries
