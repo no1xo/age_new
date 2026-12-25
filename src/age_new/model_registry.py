@@ -8,6 +8,7 @@ from typing import Protocol
 import re
 
 from .cancellation import CancellationToken, InferenceCancelled
+from .circuit_breaker import ProviderCircuitBreaker
 
 from age_new.context_compiler import CompiledContext
 from age_new.domain.ids import ModelId
@@ -226,10 +227,16 @@ class ProviderRegistry:
 class InferenceDispatcher:
     """Validates model, tokenizer, capability, and budget before provider invocation."""
 
-    def __init__(self, models: ModelRegistry, providers: ProviderRegistry, *, clock=None) -> None:
+    def __init__(
+        self, models: ModelRegistry, providers: ProviderRegistry, *, clock=None,
+        circuit_breaker: ProviderCircuitBreaker | None = None,
+    ) -> None:
         self.models = models
         self.providers = providers
         self.clock = clock or (lambda: datetime.now(timezone.utc))
+        if circuit_breaker is not None and not isinstance(circuit_breaker, ProviderCircuitBreaker):
+            raise TypeError("circuit_breaker must be ProviderCircuitBreaker or None")
+        self.circuit_breaker = circuit_breaker
 
     @staticmethod
     def _check_request_liveness(request: InferenceRequest, now: datetime) -> None:
@@ -259,7 +266,16 @@ class InferenceDispatcher:
         if request.context.tokenizer_id != descriptor.tokenizer_id:
             raise ValueError("compiled context tokenizer does not match the selected model configuration")
         provider = self.providers.resolve(descriptor.provider_ref)
-        response = provider.generate(descriptor, request)
+        if self.circuit_breaker is not None:
+            self.circuit_breaker.before_call(descriptor.provider_ref)
+        try:
+            response = provider.generate(descriptor, request)
+        except BaseException as error:
+            if self.circuit_breaker is not None:
+                self.circuit_breaker.record_failure(descriptor.provider_ref, error)
+            raise
+        if self.circuit_breaker is not None:
+            self.circuit_breaker.record_success(descriptor.provider_ref)
         self._check_request_liveness(request, self.clock())
         if not isinstance(response, InferenceResponse):
             raise TypeError("provider adapter must return InferenceResponse")

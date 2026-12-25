@@ -15,6 +15,7 @@ class TelemetryKind(StrEnum):
     INFERENCE_FAILED = "inference_failed"
     INFERENCE_CANCELLED = "inference_cancelled"
     QUOTA_REJECTED = "quota_rejected"
+    CIRCUIT_OPEN = "circuit_open"
     RETRY_SCHEDULED = "retry_scheduled"
     CONTEXT_COMPILED = "context_compiled"
     CONTEXT_COMPILATION_FAILED = "context_compilation_failed"

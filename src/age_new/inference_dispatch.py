@@ -13,6 +13,7 @@ from age_new.rate_limits import (
     QuotaExceeded, QuotaReconciliation, QuotaReservation, RateLimitManager,
 )
 from age_new.cancellation import InferenceCancelled
+from age_new.circuit_breaker import CircuitOpen
 from age_new.telemetry import (
     TelemetryEvent, TelemetryKind, TelemetrySink, record_telemetry, utc_now,
 )
@@ -92,7 +93,11 @@ class RateLimitedInferenceDispatcher:
         except BaseException as error:
             # Unknown provider outcome retains the conservative reservation estimate.
             self.quota_manager.release(lease)
-            kind = TelemetryKind.INFERENCE_CANCELLED if isinstance(error, InferenceCancelled) else TelemetryKind.INFERENCE_FAILED
+            kind = (
+                TelemetryKind.INFERENCE_CANCELLED if isinstance(error, InferenceCancelled)
+                else TelemetryKind.CIRCUIT_OPEN if isinstance(error, CircuitOpen)
+                else TelemetryKind.INFERENCE_FAILED
+            )
             record_telemetry(self.telemetry, TelemetryEvent(
                 kind=kind,
                 observed_at=self.clock(),
