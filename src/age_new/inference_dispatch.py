@@ -68,7 +68,6 @@ class RateLimitedInferenceDispatcher:
                 raise ValueError("model-specific quota reservation does not match selected provider model")
 
         estimated_tokens = request.context.input_tokens + request.max_output_tokens
-        descriptor = self.dispatcher.models.get(request.model_id)
         try:
             lease = self.quota_manager.acquire(
                 reservations,

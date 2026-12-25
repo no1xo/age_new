@@ -14,7 +14,7 @@ from age_new.inference_dispatch import (
 )
 from age_new.model_registry import InferenceRequest
 from age_new.rate_limits import QuotaReservation
-from age_new.telemetry import TelemetryEvent, TelemetryKind, TelemetrySink, record_telemetry, utc_now
+from age_new.telemetry import TelemetryEvent, TelemetryKind, TelemetrySink, record_telemetry
 
 
 class ProviderTransientError(RuntimeError):
@@ -151,7 +151,7 @@ class InferenceRetryDispatcher:
                 descriptor = self.dispatcher.dispatcher.models.get(request.model_id)
                 record_telemetry(self.telemetry, TelemetryEvent(
                     kind=TelemetryKind.RETRY_SCHEDULED,
-                    observed_at=utc_now(),
+                    observed_at=self.clock(),
                     request_ref=request.request_ref,
                     provider_ref=descriptor.provider_ref,
                     model_ref=descriptor.provider_model_ref,

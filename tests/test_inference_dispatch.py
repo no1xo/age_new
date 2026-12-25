@@ -13,6 +13,7 @@ from age_new.rate_limits import (
 )
 from age_new.token_usage import TokenUsageRecord, TokenUsageSource
 from age_new.inference_dispatch import RateLimitedInferenceDispatcher
+from age_new.telemetry import InMemoryTelemetrySink, TelemetryKind
 
 
 class FakeClock:
@@ -71,7 +72,11 @@ class RateLimitedDispatchTests(unittest.TestCase):
         self.dispatcher = InferenceDispatcher(models, providers)
         self.clock = FakeClock()
         self.manager = RateLimitManager(clock=self.clock)
-        self.wrapper = RateLimitedInferenceDispatcher(self.dispatcher, self.manager)
+        self.telemetry = InMemoryTelemetrySink()
+        self.wrapper = RateLimitedInferenceDispatcher(
+            self.dispatcher, self.manager, telemetry=self.telemetry,
+            clock=lambda: self.now, duration_clock=lambda: self.clock.now,
+        )
         self.scope = QuotaScope("provider-a", "credential-ref-a", "provider-model-a")
         self.policy = RateLimitPolicy(max_concurrent=1, requests_per_minute=5, tokens_per_minute=100)
 
@@ -84,12 +89,21 @@ class RateLimitedDispatchTests(unittest.TestCase):
         self.assertEqual(result.quota_reconciliation.estimated_tokens, 30)
         self.assertEqual(result.quota_reconciliation.actual_tokens, 16)
         self.assertEqual(result.quota_reconciliation.token_delta, -14)
+        event = self.telemetry.snapshot()[-1]
+        self.assertEqual(event.kind, TelemetryKind.INFERENCE_SUCCEEDED)
+        self.assertEqual(event.provider_input_tokens, 11)
+        self.assertEqual(event.provider_output_tokens, 5)
+        self.assertEqual(event.context_segment_count, 1)
+        self.assertFalse(event.budget_overrun)
 
     def test_quota_rejection_happens_before_provider_invocation(self):
         restrictive = RateLimitPolicy(max_concurrent=1, requests_per_minute=1, tokens_per_minute=20)
         with self.assertRaises(QuotaExceeded):
             self.wrapper.dispatch(self.request, (self.reservation(policy=restrictive),))
         self.assertEqual(self.provider.calls, 0)
+        event = self.telemetry.snapshot()[-1]
+        self.assertEqual(event.kind, TelemetryKind.QUOTA_REJECTED)
+        self.assertEqual(event.quota_dimension, "max_concurrent")
 
     def test_provider_exception_releases_concurrency_and_keeps_estimate(self):
         self.provider.error = RuntimeError("provider unavailable")
@@ -101,6 +115,9 @@ class RateLimitedDispatchTests(unittest.TestCase):
         # but the concurrency lease is released so a later request can be admitted.
         result = self.wrapper.dispatch(self.request, (self.reservation(),))
         self.assertEqual(result.response.output_text, "answer")
+        failed = self.telemetry.snapshot()[0]
+        self.assertEqual(failed.kind, TelemetryKind.INFERENCE_FAILED)
+        self.assertEqual(failed.error_code, "RuntimeError")
 
     def test_quota_scope_must_match_selected_provider_and_model(self):
         wrong_provider = QuotaScope("provider-b", "credential-ref-a", "provider-model-a")

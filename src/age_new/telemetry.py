@@ -5,6 +5,7 @@ from collections import deque
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from enum import StrEnum
+import re
 import threading
 from typing import Protocol
 
@@ -48,6 +49,8 @@ class TelemetryEvent:
             value = getattr(self, name)
             if value is not None and (not isinstance(value, str) or not value.strip()):
                 raise ValueError(f"{name} must be non-empty when supplied")
+            if name == "error_code" and value is not None and not re.fullmatch(r"[A-Za-z0-9_.:-]{1,64}", value):
+                raise ValueError("error_code must be a short machine-readable code")
         for name in (
             "duration_ms", "estimated_input_tokens", "reserved_output_tokens",
             "provider_input_tokens", "provider_output_tokens", "context_segment_count",
