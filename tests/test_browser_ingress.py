@@ -12,6 +12,7 @@ from age_new.browser_ingress import (
     create_browser_ingress_server,
 )
 from age_new.persistence import SQLiteDatabase
+from age_new.domain.ids import WorkspaceId
 
 
 class BrowserObservationIngressTests(unittest.TestCase):
@@ -23,6 +24,7 @@ class BrowserObservationIngressTests(unittest.TestCase):
             self.database,
             extension_id="a" * 32,
             pairing_token="pairing-token-" + "b" * 48,
+            workspace_id=WorkspaceId("workspace-test"),
         )
         self.payload = {
             "browser_session_id": "c" * 32,
@@ -82,6 +84,7 @@ class BrowserObservationIngressTests(unittest.TestCase):
             self.database,
             extension_id="a" * 32,
             pairing_token="pairing-token-" + "b" * 48,
+            workspace_id=WorkspaceId("workspace-test"),
         )
         with self.assertRaisesRegex(ValueError, "sequence is duplicate or stale"):
             self.accept(ingress=restarted)
@@ -107,11 +110,58 @@ class BrowserObservationIngressTests(unittest.TestCase):
             self.accept(payload)
 
 
+    def test_observation_event_and_graph_projection_use_only_configured_workspace(self):
+        self.accept()
+        with self.database.transaction() as unit:
+            event = unit.connection.execute(
+                "SELECT workspace_id, tab_id, page_id FROM events WHERE event_type = ?",
+                ("browser.observation_received",),
+            ).fetchone()
+            self.assertEqual(event["workspace_id"], "workspace-test")
+            self.assertEqual(event["tab_id"], "browser-tab-7")
+            self.assertEqual(event["page_id"], "document-1")
+            nodes = unit.graph.list_nodes(
+                unit.connection,
+                __import__("age_new.domain.graph", fromlist=["ScopeRef", "ScopeType"]).ScopeRef(
+                    __import__("age_new.domain.graph", fromlist=["ScopeType"]).ScopeType.WORKSPACE,
+                    WorkspaceId("workspace-test"),
+                ),
+            )
+            self.assertEqual(
+                {node.node_type.value for node in nodes},
+                {"Workspace", "BrowserTab", "Page", "Observation"},
+            )
+            self.assertEqual(
+                unit.connection.execute("SELECT COUNT(*) FROM graph_projection_receipts").fetchone()[0],
+                1,
+            )
+
+    def test_subsequent_observations_reuse_lifecycle_nodes_and_append_new_observation_nodes(self):
+        self.accept()
+        next_payload = dict(self.payload)
+        next_payload["sequence"] = 2
+        next_payload["revision"] = 2
+        next_payload["observed_at"] = datetime.now(timezone.utc).isoformat()
+        self.accept(next_payload)
+        with self.database.transaction() as unit:
+            count = unit.connection.execute(
+                "SELECT node_type, COUNT(*) AS n FROM graph_nodes GROUP BY node_type"
+            ).fetchall()
+            counts = {row["node_type"]: row["n"] for row in count}
+            self.assertEqual(counts, {
+                "Workspace": 1, "BrowserTab": 1, "Page": 1, "Observation": 2,
+            })
+            self.assertEqual(
+                unit.connection.execute("SELECT COUNT(*) FROM graph_projection_receipts").fetchone()[0],
+                2,
+            )
+
     def test_loopback_http_endpoint_accepts_only_configured_extension(self):
         server = create_browser_ingress_server(
             self.database,
             extension_id="a" * 32,
             pairing_token="pairing-token-" + "b" * 48,
+            workspace_id=WorkspaceId("workspace-test"),
             port=0,
         )
         worker = threading.Thread(target=server.serve_forever, daemon=True)
