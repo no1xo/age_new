@@ -1,7 +1,7 @@
 # Architecture diagram alignment and implementation status
 
-**Review baseline:** main at fa181dea353cb5319c20bbc4a8cb65eb8d335766  
-**Review date:** 2026-12-25  
+**Review baseline:** main at 8316ba7534272ffb974bafed3f19fc6cf8de5db7  
+**Review date:** 2026-12-26  
 **Scope:** Documentation-only alignment of the approved architecture diagrams with the frozen architecture charter and capabilities verified through the baseline above.  
 **Change boundary:** This review does not authorize a new subsystem, product-scope expansion, runtime implementation, or change to frozen architecture contracts.
 
