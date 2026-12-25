@@ -120,9 +120,20 @@ class LocalFilesystemArtifactStorage:
         if configured_root.is_symlink() or not configured_root.is_dir():
             raise ValueError("artifact storage root must be a real directory")
         self.root = configured_root.resolve(strict=True)
+        self._validate_directory_permissions(self.root)
         self.max_bytes = max_bytes
         self.chunk_size = chunk_size
         self._ensure_directory(self.root / ".tmp", create=True)
+
+    @staticmethod
+    def _validate_directory_permissions(path: Path) -> None:
+        info = path.lstat()
+        if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode):
+            raise ArtifactIntegrityError("artifact storage path must be a real directory")
+        if info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) & 0o022:
+            raise ArtifactIntegrityError(
+                "artifact storage directories must be owned by the service user and not group/world writable"
+            )
 
     def _ensure_directory(self, path: Path, *, create: bool) -> Path:
         if path.is_symlink():
@@ -135,10 +146,11 @@ class LocalFilesystemArtifactStorage:
         if path.is_symlink():
             raise ArtifactIntegrityError("artifact storage directory cannot be a symlink")
         try:
+            self._validate_directory_permissions(path)
             resolved = path.resolve(strict=True)
         except FileNotFoundError as exc:
             raise ArtifactNotFoundError("artifact storage directory is missing") from exc
-        if not resolved.is_relative_to(self.root) or not resolved.is_dir():
+        if not resolved.is_relative_to(self.root):
             raise ArtifactIntegrityError("artifact storage directory escapes its configured root")
         return resolved
 
@@ -160,8 +172,13 @@ class LocalFilesystemArtifactStorage:
         except OSError as exc:
             raise ArtifactIntegrityError("artifact object cannot be opened safely") from exc
         try:
-            if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+            info = os.fstat(descriptor)
+            if not stat.S_ISREG(info.st_mode):
                 raise ArtifactIntegrityError("artifact object is not a regular file")
+            if info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) & 0o022:
+                raise ArtifactIntegrityError(
+                    "artifact object must be owned by the service user and not group/world writable"
+                )
             return os.fdopen(descriptor, "rb")
         except BaseException:
             os.close(descriptor)
