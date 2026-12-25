@@ -67,14 +67,19 @@ class ArtifactRef:
 
 
 class ArtifactStorage(Protocol):
-    """Provider-neutral contract for immutable artifact bytes."""
+    """Provider-neutral contract for immutable artifact bytes.
+
+    This low-level interface does not authorize callers. The catalog/service
+    layer must authorize an owner reference and scope before calling
+    open_verified().
+    """
 
     def put(self, source: BinaryIO) -> ArtifactRef:
         """Durably publish bytes and return their canonical content identity."""
         ...
 
     def open_verified(self, reference: ArtifactRef) -> ContextManager[BinaryIO]:
-        """Yield a readable stream only after full size and digest verification."""
+        """Yield verified bytes; callers must authorize the reference first."""
         ...
 
 
