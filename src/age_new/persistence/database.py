@@ -211,8 +211,8 @@ class SQLiteUnitOfWork:
         for destination in destinations:
             self.outbox.enqueue(self.connection, event_id, destination)
 
-    @staticmethod
     def _validate_agent_event(
+        self,
         agent: Agent,
         event: DomainEvent,
         *,
@@ -231,12 +231,26 @@ class SQLiteUnitOfWork:
             or event.conversation_id != contract.conversation_id
         ):
             raise ValueError("Agent event identity and scope must match the persisted Agent")
-        if event.sequence != agent.version:
-            raise ValueError("Agent event sequence must equal the Agent version")
+        if task_id is None:
+            if event.sequence != agent.version:
+                raise ValueError("non-task Agent event sequence must equal the Agent version")
+        else:
+            expected_sequence = self.next_task_event_sequence(task_id)
+            if event.sequence != expected_sequence:
+                raise ValueError("task-associated Agent event must use the next Task event sequence")
         if event.event_type != expected_event_type:
             raise ValueError(f"Agent event type must be {expected_event_type}")
         if event.task_id != task_id:
             raise ValueError("Agent event task_id must match the lifecycle transition")
+
+    def next_task_event_sequence(self, task_id: TaskId) -> int:
+        if not isinstance(task_id, TaskId):
+            raise TypeError("task_id must be TaskId")
+        row = self.connection.execute(
+            "SELECT COALESCE(MAX(sequence), 0) + 1 AS next_sequence FROM events WHERE task_id = ?",
+            (str(task_id),),
+        ).fetchone()
+        return row["next_sequence"]
 
     def create_agent(
         self,
