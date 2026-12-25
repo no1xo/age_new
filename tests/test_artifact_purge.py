@@ -273,7 +273,7 @@ class ArtifactPurgeWorkerTests(unittest.TestCase):
         lock.release(owner)
 
     def test_maintenance_lock_is_owner_bound_and_stale_lock_fails_closed(self):
-        lock = ArtifactMaintenanceLock(self.database)
+        lock = ArtifactMaintenanceLock(self.maintenance_database)
         owner = lock.acquire(catalog_database=self.database, now=self.now)
         with self.assertRaisesRegex(ArtifactMaintenanceError, "not held by this owner"):
             lock.release("another-owner")
@@ -281,12 +281,24 @@ class ArtifactPurgeWorkerTests(unittest.TestCase):
             lock.release_stale(owner, operator_confirmed_quiescent=False)
 
         # A new process observes the durable lock; it is never auto-expired.
-        replacement = ArtifactMaintenanceLock(self.database)
+        replacement = ArtifactMaintenanceLock(self.maintenance_database)
         with self.assertRaises(ArtifactMaintenanceError):
             replacement.acquire(catalog_database=self.database, now=self.now + timedelta(days=365))
         replacement.release_stale(owner, operator_confirmed_quiescent=True)
         next_owner = lock.acquire(catalog_database=self.database, now=self.now + timedelta(days=366))
         lock.release(next_owner)
+
+    def test_control_lock_survives_catalog_database_replacement(self):
+        lock = ArtifactMaintenanceLock(self.maintenance_database)
+        owner = lock.acquire(catalog_database=self.database, now=self.now)
+        catalog_path = self.database.path
+        for suffix in ("", "-wal", "-shm"):
+            Path(f"{catalog_path}{suffix}").unlink(missing_ok=True)
+        replacement_catalog = SQLiteDatabase(catalog_path)
+        replacement_catalog.initialize()
+        replacement_lock = ArtifactMaintenanceLock(self.maintenance_database)
+        replacement_lock.assert_owner(owner)
+        replacement_lock.release(owner)
 
     def test_invalid_batch_and_naive_clock_are_rejected(self):
         with self.assertRaises(ValueError):
