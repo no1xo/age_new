@@ -222,16 +222,29 @@ class TombstoneJournal:
             raise TypeError("outbox_destinations must be a tuple of non-empty strings")
         if len(set(outbox_destinations)) != len(outbox_destinations):
             raise ValueError("outbox destinations must be unique")
+        if event.payload is None or (
+            event.payload.get("memory_id") != str(tombstone.memory_id)
+            or event.payload.get("record_version") != tombstone.record_version
+        ):
+            raise ValueError("event payload must identify the exact tombstone version")
         payload = {
             "tombstone": _memory_to_json(tombstone), "event": _event_to_json(event),
             "outbox_destinations": list(outbox_destinations),
         }
-        self.path.touch(mode=0o600, exist_ok=True)
+        created = not self.path.exists()
+        fd = os.open(self.path, os.O_CREAT | os.O_RDWR, 0o600)
+        os.close(fd)
+        if created:
+            directory_fd = os.open(self.path.parent, os.O_RDONLY)
+            try:
+                os.fsync(directory_fd)
+            finally:
+                os.close(directory_fd)
         with self.path.open("r+b") as stream:
             fcntl.flock(stream.fileno(), fcntl.LOCK_EX)
             try:
                 data = stream.read()
-                entries = self._decode(data)
+                entries = self._decode(data, allow_empty=True)
                 if any(item.event.event_id == event.event_id for item in entries):
                     existing = next(item for item in entries if item.event.event_id == event.event_id)
                     if (existing.tombstone != tombstone or existing.event != event
@@ -255,8 +268,12 @@ class TombstoneJournal:
                 fcntl.flock(stream.fileno(), fcntl.LOCK_UN)
 
     @staticmethod
-    def _decode(data: bytes) -> tuple[TombstoneJournalEntry, ...]:
+    def _decode(
+        data: bytes, *, allow_empty: bool = False,
+    ) -> tuple[TombstoneJournalEntry, ...]:
         if not data:
+            if allow_empty:
+                return ()
             raise TombstoneJournalError("tombstone journal is empty")
         if not data.endswith(b"\n"):
             raise TombstoneJournalError("tombstone journal ends with a truncated record")
