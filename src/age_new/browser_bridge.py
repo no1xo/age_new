@@ -12,6 +12,7 @@ from enum import StrEnum
 from hashlib import sha256
 import json
 import re
+from threading import RLock
 from types import MappingProxyType
 from urllib.parse import urlsplit
 
@@ -39,13 +40,16 @@ _ADVICE_ID = re.compile(r"^[a-f0-9]{32}$")
 _SENSITIVE_LABEL = re.compile(
     r"(password|passcode|otp|one[- ]time|cvv|cvc|card|iban|secret|token|"
     r"api.?key|ssn|social.?security|passport|national.?id|tax.?id|"
+    r"email|e-mail|phone|mobile|address|date.?of.?birth|"
     r"şifre|sifre|parola|kart|doğrulama|tckn)",
     re.IGNORECASE,
 )
 _SECRET_VALUE = re.compile(
     r"(?:bearer\s+[A-Za-z0-9._~+/-]{16,}|"
     r"(?:sk-[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9_]{20,}|"
-    r"github_pat_[A-Za-z0-9_]{20,}))",
+    r"github_pat_[A-Za-z0-9_]{20,}|"
+    r"(?:\\d[ -]?){13,19}|"
+    r"[A-Z]{2}\\d{2}[A-Z0-9]{11,30})",
     re.IGNORECASE,
 )
 
@@ -353,11 +357,15 @@ class BrowserActionRequest:
         ):
             if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= 2**53 - 1:
                 raise ValueError(f"{name} must be a positive safe integer")
-        if not _HASH.fullmatch(self.expected_snapshot_hash):
+        if not isinstance(self.expected_snapshot_hash, str) or not _HASH.fullmatch(self.expected_snapshot_hash):
             raise ValueError("expected_snapshot_hash must be a lowercase SHA-256 digest")
         if not isinstance(self.target_ref, str) or not _SLOT_REF.fullmatch(self.target_ref):
             raise ValueError("target_ref must identify a current observation slot")
-        if not isinstance(self.idempotency_key, str) or not 1 <= len(self.idempotency_key) <= 128:
+        if (
+            not isinstance(self.idempotency_key, str)
+            or not self.idempotency_key.strip()
+            or len(self.idempotency_key) > 128
+        ):
             raise ValueError("idempotency_key must contain 1-128 characters")
         if not isinstance(self.deadline, datetime) or self.deadline.tzinfo is None or self.deadline.utcoffset() is None:
             raise ValueError("deadline must be timezone-aware")
@@ -377,6 +385,8 @@ class BrowserActionRequest:
         encoded = json.dumps(copied, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         if len(encoded) > 16_384:
             raise ValueError("Browser action arguments exceed 16 KiB")
+        if isinstance(self.sensitive_argument_keys, str):
+            raise TypeError("sensitive_argument_keys must be a sequence of argument names")
         sensitive_keys = tuple(self.sensitive_argument_keys)
         if len(sensitive_keys) != len(set(sensitive_keys)):
             raise ValueError("sensitive_argument_keys must be unique")
@@ -418,7 +428,10 @@ class BrowserActionResult:
             or self.resulting_revision < 1
         ):
             raise ValueError("resulting_revision must be a positive integer")
-        if self.resulting_snapshot_hash is not None and not _HASH.fullmatch(self.resulting_snapshot_hash):
+        if self.resulting_snapshot_hash is not None and (
+            not isinstance(self.resulting_snapshot_hash, str)
+            or not _HASH.fullmatch(self.resulting_snapshot_hash)
+        ):
             raise ValueError("resulting_snapshot_hash must be a lowercase SHA-256 digest")
         if not isinstance(self.verified, bool):
             raise TypeError("verified must be bool")
@@ -493,12 +506,18 @@ class BrowserSessionState:
         self._current: BrowserObservation | None = None
         self._last_sequence = 0
         self._closed = False
+        self._lock = RLock()
 
     @property
     def current_observation(self) -> BrowserObservation | None:
-        return self._current
+        with self._lock:
+            return self._current
 
     def accept_observation(self, observation: BrowserObservation) -> BrowserObservation:
+        with self._lock:
+            return self._accept_observation_locked(observation)
+
+    def _accept_observation_locked(self, observation: BrowserObservation) -> BrowserObservation:
         if self._closed:
             raise StaleBrowserObservation("Browser session is closed")
         if not isinstance(observation, BrowserObservation):
@@ -526,6 +545,15 @@ class BrowserSessionState:
         return observation
 
     def validate_action_freshness(
+        self,
+        request: BrowserActionRequest,
+        *,
+        now: datetime | None = None,
+    ) -> BrowserObservation:
+        with self._lock:
+            return self._validate_action_freshness_locked(request, now=now)
+
+    def _validate_action_freshness_locked(
         self,
         request: BrowserActionRequest,
         *,
@@ -565,4 +593,5 @@ class BrowserSessionState:
         return current
 
     def close(self) -> None:
-        self._closed = True
+        with self._lock:
+            self._closed = True
