@@ -7,8 +7,10 @@ from age_new.domain import (
     AcceptanceCriterion, DomainEvent, EventId, Task, TaskContract, TaskId,
     TaskState, WorkflowId, WorkspaceId,
 )
-from age_new.persistence import SQLiteDatabase, SupervisorAction
-from age_new.task_supervisor import TaskSupervisor, UnsupportedSupervisorEvent
+from age_new.persistence import OutboxDispatcher, SQLiteDatabase, SupervisorAction
+from age_new.task_supervisor import (
+    TaskSupervisor, TaskSupervisorTransport, UnsupportedSupervisorEvent,
+)
 
 
 class TaskSupervisorTests(unittest.TestCase):
@@ -143,6 +145,46 @@ class TaskSupervisorTests(unittest.TestCase):
             unit_of_work.append_event(event)
         with self.assertRaisesRegex(UnsupportedSupervisorEvent, "task-scoped task"):
             self.supervisor.handle_event(event.event_id)
+
+
+    def test_outbox_dispatch_delivers_to_durable_supervisor_inbox(self):
+        task = self.make_task("outbox-delivery")
+        event = DomainEvent.now(
+            event_type="task.created", sequence=1,
+            payload={"state": task.state.value},
+            task_id=task.contract.task_id,
+            workspace_id=self.workspace_id,
+        )
+        with self.database.transaction() as unit_of_work:
+            unit_of_work.create_task(
+                task, event,
+                outbox_destinations=(TaskSupervisorTransport.DESTINATION,),
+            )
+        transport = TaskSupervisorTransport(self.supervisor)
+        dispatcher = OutboxDispatcher(
+            self.database, transport, worker_id="supervisor-outbox-test",
+        )
+        result = dispatcher.dispatch_once()
+        self.assertEqual(result.claimed, 1)
+        self.assertEqual(result.delivered, 1)
+        self.assertEqual(result.deferred, 0)
+        self.assertEqual(
+            self.supervisor.handle_event(event.event_id).decision.action,
+            SupervisorAction.NOT_READY,
+        )
+        repeated = dispatcher.dispatch_once()
+        self.assertEqual(repeated.claimed, 0)
+
+    def test_supervisor_transport_rejects_unowned_destination(self):
+        transport = TaskSupervisorTransport(self.supervisor)
+        event = DomainEvent.now(
+            event_type="task.created", sequence=1,
+            payload={},
+            task_id=TaskId("transport-task"),
+            workspace_id=self.workspace_id,
+        )
+        with self.assertRaisesRegex(ValueError, "only handles"):
+            transport.publish("another-consumer", event)
 
     def test_missing_event_is_rejected(self):
         with self.assertRaisesRegex(KeyError, "does not exist"):

@@ -4,6 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
+from age_new.domain.events import DomainEvent
 from age_new.domain.ids import EventId, TaskId
 from age_new.domain.tasks import TaskState
 from age_new.persistence.database import SQLiteDatabase
@@ -177,3 +178,22 @@ class TaskSupervisor:
                 return SupervisorAction.RECOVERY_CANDIDATE, plan.reason
             return SupervisorAction.MANUAL_INTERVENTION, plan.reason
         return SupervisorAction.NOT_READY, "Task has not reached a schedulable lifecycle state"
+
+
+
+class TaskSupervisorTransport:
+    """Local Outbox adapter that delivers task events to the durable Supervisor inbox."""
+
+    DESTINATION = "task-supervisor"
+
+    def __init__(self, supervisor: TaskSupervisor) -> None:
+        if not isinstance(supervisor, TaskSupervisor):
+            raise TypeError("supervisor must be TaskSupervisor")
+        self.supervisor = supervisor
+
+    def publish(self, destination: str, event: DomainEvent) -> None:
+        if destination != self.DESTINATION:
+            raise ValueError("TaskSupervisorTransport only handles the task-supervisor destination")
+        if not isinstance(event, DomainEvent):
+            raise TypeError("event must be DomainEvent")
+        self.supervisor.handle_event(event.event_id)
