@@ -118,6 +118,7 @@ class ResourceLeaseManagerTests(unittest.TestCase):
         release_started = threading.Event()
         release_completed = threading.Event()
         release_errors = []
+        release_threads = []
 
         def revoke_lease():
             release_started.set()
@@ -133,15 +134,12 @@ class ResourceLeaseManagerTests(unittest.TestCase):
         def race_release_at_publish(*args, **kwargs):
             worker = threading.Thread(target=revoke_lease)
             worker.start()
+            release_threads.append(worker)
             self.assertTrue(release_started.wait(2))
             # The release uses an independent SQLite connection and must not
             # commit while the publication guard owns BEGIN IMMEDIATE.
             self.assertFalse(release_completed.wait(0.2))
-            result = real_link(*args, **kwargs)
-            worker.join(5)
-            self.assertFalse(worker.is_alive())
-            self.assertTrue(release_completed.is_set())
-            return result
+            return real_link(*args, **kwargs)
 
         payload = b"fenced-publication"
         request_hash = adapter.write_request_sha256("result.bin", payload)
@@ -163,6 +161,10 @@ class ResourceLeaseManagerTests(unittest.TestCase):
         finally:
             adapter.close()
 
+        for worker in release_threads:
+            worker.join(5)
+            self.assertFalse(worker.is_alive())
+        self.assertTrue(release_completed.is_set())
         self.assertTrue(result.created)
         self.assertEqual((target_root / "result.bin").read_bytes(), payload)
         self.assertEqual(release_errors, [])
