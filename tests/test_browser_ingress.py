@@ -12,7 +12,8 @@ from age_new.browser_ingress import (
     create_browser_ingress_server,
 )
 from age_new.persistence import SQLiteDatabase
-from age_new.domain.ids import PageId, WorkspaceId
+from age_new.domain.ids import ConversationId, PageId, WorkspaceId
+from age_new.agent_runtime import AgentRuntime
 from age_new.domain.graph import ScopeRef, ScopeType
 
 
@@ -148,6 +149,49 @@ class BrowserObservationIngressTests(unittest.TestCase):
                 unit.connection.execute("SELECT COUNT(*) FROM graph_projection_receipts").fetchone()[0],
                 1,
             )
+
+    def test_explicit_conversation_reference_creates_scoped_conversation_and_primary_tab_agent(self):
+        payload = dict(self.payload)
+        payload["conversation_ref"] = "thread-123"
+        observation = self.accept(payload)
+        self.assertIsNotNone(observation.conversation_id)
+        self.assertTrue(str(observation.conversation_id).startswith("web-"))
+        self.assertNotEqual(str(observation.conversation_id), "thread-123")
+
+        agents = AgentRuntime(self.database).list_agents(
+            WorkspaceId("workspace-test"),
+            observation.tab_id,
+            observation.conversation_id,
+        )
+        self.assertEqual(len(agents), 1)
+        self.assertTrue(agents[0].agent.contract.is_primary)
+        self.assertEqual(agents[0].agent.contract.conversation_id, observation.conversation_id)
+
+        with self.database.transaction() as unit:
+            event = unit.connection.execute(
+                "SELECT conversation_id, payload_json FROM events WHERE event_type = ?",
+                ("browser.observation_received",),
+            ).fetchone()
+            self.assertEqual(event["conversation_id"], str(observation.conversation_id))
+            self.assertNotIn("thread-123", event["payload_json"])
+            nodes = unit.graph.list_nodes(
+                unit.connection,
+                ScopeRef(ScopeType.WORKSPACE, WorkspaceId("workspace-test")),
+            )
+            self.assertEqual(
+                sum(node.node_type.value == "Conversation" for node in nodes), 1,
+            )
+
+    def test_missing_explicit_conversation_identity_does_not_create_tab_agent(self):
+        observation = self.accept()
+        self.assertIsNone(observation.conversation_id)
+        self.assertEqual(
+            AgentRuntime(self.database).list_agents(
+                WorkspaceId("workspace-test"), observation.tab_id,
+                ConversationId("unavailable"),
+            ),
+            (),
+        )
 
     def test_subsequent_observations_reuse_lifecycle_nodes_and_append_new_observation_nodes(self):
         self.accept()
