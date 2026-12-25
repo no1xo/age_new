@@ -324,6 +324,7 @@ class BrowserActionRequest:
     deadline: datetime
     risk_level: BrowserRiskLevel
     confirmation_ref: str | None = None
+    sensitive_argument_keys: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         expected = {
@@ -350,8 +351,8 @@ class BrowserActionRequest:
             ("task_fencing_token", self.task_fencing_token),
             ("resource_fencing_token", self.resource_fencing_token),
         ):
-            if isinstance(value, bool) or not isinstance(value, int) or value < 1:
-                raise ValueError(f"{name} must be a positive integer")
+            if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= 2**53 - 1:
+                raise ValueError(f"{name} must be a positive safe integer")
         if not _HASH.fullmatch(self.expected_snapshot_hash):
             raise ValueError("expected_snapshot_hash must be a lowercase SHA-256 digest")
         if not isinstance(self.target_ref, str) or not _SLOT_REF.fullmatch(self.target_ref):
@@ -376,6 +377,14 @@ class BrowserActionRequest:
         encoded = json.dumps(copied, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         if len(encoded) > 16_384:
             raise ValueError("Browser action arguments exceed 16 KiB")
+        sensitive_keys = tuple(self.sensitive_argument_keys)
+        if len(sensitive_keys) != len(set(sensitive_keys)):
+            raise ValueError("sensitive_argument_keys must be unique")
+        if any(not isinstance(key, str) or key not in copied for key in sensitive_keys):
+            raise ValueError("sensitive_argument_keys must reference supplied argument keys")
+        if any(_SENSITIVE_LABEL.search(key) and key not in sensitive_keys for key in copied):
+            raise ValueError("sensitive argument names must be explicitly marked for redaction")
+        object.__setattr__(self, "sensitive_argument_keys", sensitive_keys)
         object.__setattr__(self, "arguments", _freeze_json(copied))
 
 
@@ -391,6 +400,7 @@ class BrowserActionResult:
     resulting_snapshot_hash: str | None = None
     evidence_ref: str | None = None
     error_code: str | None = None
+    verified: bool = False
 
     def __post_init__(self) -> None:
         if not isinstance(self.action_id, BrowserActionId):
@@ -410,9 +420,18 @@ class BrowserActionResult:
             raise ValueError("resulting_revision must be a positive integer")
         if self.resulting_snapshot_hash is not None and not _HASH.fullmatch(self.resulting_snapshot_hash):
             raise ValueError("resulting_snapshot_hash must be a lowercase SHA-256 digest")
+        if not isinstance(self.verified, bool):
+            raise TypeError("verified must be bool")
+        if (self.resulting_revision is None) != (self.resulting_snapshot_hash is None):
+            raise ValueError("resulting_revision and resulting_snapshot_hash must be supplied together")
+        if self.evidence_ref is not None and (
+            not isinstance(self.evidence_ref, str) or not self.evidence_ref.strip()
+        ):
+            raise ValueError("evidence_ref must be non-empty when supplied")
         if self.status is BrowserActionStatus.SUCCEEDED:
             if (
-                self.resulting_revision is None
+                not self.verified
+                or self.resulting_revision is None
                 or self.resulting_revision <= self.expected_revision
                 or self.resulting_snapshot_hash is None
                 or not isinstance(self.evidence_ref, str)
@@ -422,13 +441,11 @@ class BrowserActionResult:
                 raise ValueError(
                     "successful Browser action requires a newer verified observation and evidence reference"
                 )
-        elif self.status is BrowserActionStatus.OUTCOME_UNKNOWN:
+        else:
+            if self.verified:
+                raise ValueError("non-success Browser action cannot be marked verified")
             if not isinstance(self.error_code, str) or not self.error_code.strip():
-                raise ValueError("unknown Browser action outcome requires an error code")
-        elif self.error_code is not None and (
-            not isinstance(self.error_code, str) or not self.error_code.strip()
-        ):
-            raise ValueError("error_code must be non-empty when supplied")
+                raise ValueError("non-success Browser action requires a stable error code")
 
 
 def _validate_json(value: object, *, depth: int = 0) -> None:
@@ -508,7 +525,7 @@ class BrowserSessionState:
         self._last_sequence = observation.sequence
         return observation
 
-    def validate_action(
+    def validate_action_freshness(
         self,
         request: BrowserActionRequest,
         *,
@@ -535,8 +552,16 @@ class BrowserSessionState:
             raise ValueError("action validation time must be timezone-aware")
         if timestamp.astimezone(timezone.utc) >= request.deadline:
             raise StaleBrowserAction("Browser action deadline has expired")
-        if request.target_ref not in {slot.slot_ref for slot in current.slots}:
+        target = next(
+            (slot for slot in current.slots if slot.slot_ref == request.target_ref),
+            None,
+        )
+        if target is None:
             raise StaleBrowserAction("Browser action target is not present in the latest observation")
+        if target.sensitive and set(request.arguments) - set(request.sensitive_argument_keys):
+            raise BrowserBridgeError(
+                "all arguments targeting a sensitive Browser slot must be marked for redaction"
+            )
         return current
 
     def close(self) -> None:
