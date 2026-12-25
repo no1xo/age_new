@@ -7,7 +7,7 @@ from pathlib import Path
 import sqlite3
 from typing import Iterator
 
-from age_new.domain.agents import Agent, AgentTransitionCause
+from age_new.domain.agents import Agent, AgentState, AgentTransitionCause
 from age_new.domain.events import DomainEvent
 from age_new.domain.ids import AgentId, CheckpointId, ConversationId, EventId, OperationId, TabId, TaskId, WorkspaceId
 from age_new.domain.tasks import Task, TaskState
