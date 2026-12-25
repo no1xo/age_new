@@ -18,7 +18,7 @@ from .artifact_backup_pins import (
 from .artifact_retention import (
     ArtifactRetentionDecision, ArtifactRetentionError, ArtifactRetentionEvaluator,
 )
-from .artifact_maintenance import ArtifactMaintenanceError, ArtifactMaintenanceLock
+from .artifact_maintenance import ArtifactMaintenanceDatabase, ArtifactMaintenanceError, ArtifactMaintenanceLock
 from .artifact_purge import (
     ArtifactPurgeError, ArtifactPurgeFailure, ArtifactPurgeRun, ArtifactPurgeWorker,
 )
@@ -84,6 +84,8 @@ __all__ = [
     "ArtifactRetentionDecision",
     "ArtifactRetentionError",
     "ArtifactRetentionEvaluator",
+    "ArtifactMaintenanceDatabase",
+    "ArtifactMaintenanceDatabase",
     "ArtifactMaintenanceError",
     "ArtifactMaintenanceLock",
     "ArtifactPurgeError",

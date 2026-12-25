@@ -505,12 +505,18 @@ def restore_sqlite_backup(
     artifact_target: ArtifactStorage | None = None,
     artifact_pin_store: ArtifactBackupPinStore | None = None,
     maintenance_database=None,
+    maintenance_catalog_database=None,
     maintenance_owner_id: str | None = None,
 ) -> SQLiteBackupMetadata:
     """Restore a snapshot under the active DB lock; caller may hold it through cutover."""
-    if artifact_target is not None and maintenance_database is None:
+    if maintenance_database is not None and maintenance_catalog_database is None:
+        raise BackupError("maintenance_catalog_database is required with maintenance_database")
+    if maintenance_database is not None and maintenance_catalog_database is not None:
+        if maintenance_database.path.resolve() == maintenance_catalog_database.path.resolve():
+            raise BackupError("maintenance control DB must be separate from artifact catalog DB")
+    if artifact_target is not None and (maintenance_database is None or maintenance_catalog_database is None):
         raise BackupError(
-            "artifact restore requires maintenance_database to coordinate with physical purge"
+            "artifact restore requires separate maintenance_database and maintenance_catalog_database"
         )
     if maintenance_owner_id is not None:
         if maintenance_database is None:
@@ -527,7 +533,7 @@ def restore_sqlite_backup(
             artifact_backup=artifact_backup, artifact_target=artifact_target,
             artifact_pin_store=artifact_pin_store,
         )
-    with ArtifactMaintenanceLock(maintenance_database).held():
+    with ArtifactMaintenanceLock(maintenance_database).held(catalog_database=maintenance_catalog_database):
         return _restore_sqlite_backup_unlocked(
             backup_path, destination, metadata_path=metadata_path,
             artifact_backup=artifact_backup, artifact_target=artifact_target,
@@ -631,12 +637,13 @@ def _restore_sqlite_backup_with_tombstone_entries(
     artifact_target: ArtifactStorage | None = None,
     artifact_pin_store: ArtifactBackupPinStore | None = None,
     maintenance_database=None,
+    maintenance_catalog_database=None,
     maintenance_owner_id: str | None = None,
 ) -> SQLiteBackupMetadata:
     """Hold the active-store gate through replay and publication, or reuse caller lock."""
-    if artifact_target is not None and maintenance_database is None:
+    if artifact_target is not None and (maintenance_database is None or maintenance_catalog_database is None):
         raise BackupError(
-            "artifact restore requires maintenance_database to coordinate with physical purge"
+            "artifact restore requires separate maintenance_database and maintenance_catalog_database"
         )
     if maintenance_owner_id is not None:
         if maintenance_database is None:
@@ -653,7 +660,7 @@ def _restore_sqlite_backup_with_tombstone_entries(
             metadata_path=metadata_path, artifact_backup=artifact_backup,
             artifact_target=artifact_target, artifact_pin_store=artifact_pin_store,
         )
-    with ArtifactMaintenanceLock(maintenance_database).held():
+    with ArtifactMaintenanceLock(maintenance_database).held(catalog_database=maintenance_catalog_database):
         return _restore_sqlite_backup_with_tombstone_entries_unlocked(
             backup_path, destination, tombstone_entries=tombstone_entries,
             metadata_path=metadata_path, artifact_backup=artifact_backup,
@@ -750,6 +757,7 @@ def restore_sqlite_backup_with_tombstone_replay(
     artifact_target: ArtifactStorage | None = None,
     artifact_pin_store: ArtifactBackupPinStore | None = None,
     maintenance_database=None,
+    maintenance_catalog_database=None,
     maintenance_owner_id: str | None = None,
 ) -> SQLiteBackupMetadata:
     """Publish after replay while holding journal and artifact maintenance gates."""
@@ -778,5 +786,6 @@ def restore_sqlite_backup_with_tombstone_replay(
             artifact_backup=artifact_backup, artifact_target=artifact_target,
             artifact_pin_store=artifact_pin_store,
             maintenance_database=maintenance_database,
+            maintenance_catalog_database=maintenance_catalog_database,
             maintenance_owner_id=maintenance_owner_id,
         )
