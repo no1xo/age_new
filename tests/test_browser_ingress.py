@@ -12,7 +12,7 @@ from age_new.browser_ingress import (
     create_browser_ingress_server,
 )
 from age_new.persistence import SQLiteDatabase
-from age_new.domain.ids import WorkspaceId
+from age_new.domain.ids import PageId, WorkspaceId
 from age_new.domain.graph import ScopeRef, ScopeType
 
 
@@ -97,7 +97,7 @@ class BrowserObservationIngressTests(unittest.TestCase):
             event_type="browser.observation_received",
             sequence=1,
             tab_id=TabId("browser-tab-7"),
-            page_id=__import__("age_new.domain.ids", fromlist=["PageId"]).PageId("document-legacy"),
+            page_id=PageId("document-legacy"),
             payload={"browser_session_id": "c" * 32},
         )
         with self.database.transaction() as unit:
