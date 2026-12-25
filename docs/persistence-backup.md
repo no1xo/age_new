@@ -44,6 +44,18 @@ The browser-ingress runtime performs recovery before binding its HTTP server: da
 
 The regression suite covers deletion-aware restore followed by graph rebuild and checks that the restored graph node, tombstone, Outbox row, and event receipts are consistent.
 
+## Reproducible recovery validation
+
+The repository-level recovery regression can be run independently of the full suite:
+
+```sh
+PYTHONPATH=src python -m unittest discover -s tests -p 'test_tombstone_journal.py' -v
+```
+
+In particular, `TombstoneJournalTests.test_restore_rebuilds_graph_from_event_store_after_tombstone_replay` exercises the local recovery sequence: create a SQLite snapshot, commit a deletion after that snapshot, restore with the independently stored tombstone journal, initialize the restored database, rebuild the Context Graph from the Event Store, and verify the resulting graph node, tombstone state, Outbox row, event count, and generation receipts. The test uses isolated temporary directories and does not alter deployment data.
+
+This is a deterministic software regression test, not a production disaster-recovery exercise. Its runtime is not an RTO measurement, and its local temporary storage does not validate cross-device durability, journal replication, backup age, or recovery after loss of a host or storage system. Record production recovery duration and the recoverable event watermark only during a deployment-specific exercise against the actual storage topology and agreed RPO/RTO targets.
+
 ## Explicit limitations
 
 This is not a complete deployment recovery controller. General-purpose CLI recovery orchestration for deployments outside the browser-ingress runtime, artifact-store verification and purge, bounded retention enforcement, journal replication policy, and RPO/RTO measurement remain unimplemented. Tombstones immediately deny normal memory reads; this implementation does not claim physical erasure from unexpired immutable backups or from external artifacts. A successful deletion-aware SQLite restore is not proof that projections or artifact cleanup have completed.
