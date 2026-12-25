@@ -219,3 +219,28 @@ class AgentRepository:
             for row in rows
             if (record := self.get(connection, AgentId(row["agent_id"]))) is not None
         )
+
+
+    def list_for_tab(
+        self,
+        connection: sqlite3.Connection,
+        workspace_id: WorkspaceId,
+        tab_id: TabId,
+    ) -> tuple[AgentRecord, ...]:
+        if not isinstance(workspace_id, WorkspaceId):
+            raise TypeError("workspace_id must be WorkspaceId")
+        if not isinstance(tab_id, TabId):
+            raise TypeError("tab_id must be TabId")
+        rows = connection.execute(
+            """
+            SELECT agent_id FROM agents
+            WHERE workspace_id = ? AND tab_id = ?
+            ORDER BY is_primary DESC, created_at, agent_id
+            """,
+            (str(workspace_id), str(tab_id)),
+        ).fetchall()
+        return tuple(
+            record
+            for row in rows
+            if (record := self.get(connection, AgentId(row["agent_id"]))) is not None
+        )

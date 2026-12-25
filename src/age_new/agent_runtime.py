@@ -259,6 +259,52 @@ class AgentRuntime:
                 outbox_destinations=outbox_destinations,
             )
 
+
+    def suspend_tab_agents_in_unit(
+        self,
+        unit_of_work,
+        workspace_id: WorkspaceId,
+        tab_id: TabId,
+        *,
+        outbox_destinations: tuple[str, ...] = (),
+    ) -> tuple[AgentRecord, ...]:
+        """Suspend every non-terminal logical Agent owned by one immutable tab scope."""
+        if not isinstance(tab_id, TabId):
+            raise TypeError("tab_id must be TabId")
+        records = unit_of_work.list_agents_for_tab(workspace_id, tab_id)
+        updated_records = []
+        for current in records:
+            if current.agent.state not in {
+                AgentState.DORMANT, AgentState.ACTIVE, AgentState.BLOCKED,
+            }:
+                continue
+            updated = current.agent.transition(
+                AgentState.SUSPENDED, cause=AgentTransitionCause.TAB_CLOSED,
+            )
+            event = self._event(
+                updated, "agent.state_changed",
+                cause=AgentTransitionCause.TAB_CLOSED,
+            )
+            updated_records.append(unit_of_work.update_agent(
+                updated, event, expected_version=current.version,
+                cause=AgentTransitionCause.TAB_CLOSED,
+                outbox_destinations=outbox_destinations,
+            ))
+        return tuple(updated_records)
+
+    def suspend_tab_agents(
+        self,
+        workspace_id: WorkspaceId,
+        tab_id: TabId,
+        *,
+        outbox_destinations: tuple[str, ...] = (),
+    ) -> tuple[AgentRecord, ...]:
+        with self.database.transaction() as unit_of_work:
+            return self.suspend_tab_agents_in_unit(
+                unit_of_work, workspace_id, tab_id,
+                outbox_destinations=outbox_destinations,
+            )
+
     def suspend_conversation_agents(
         self,
         workspace_id: WorkspaceId,

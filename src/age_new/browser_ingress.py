@@ -148,6 +148,75 @@ class BrowserObservationIngress:
             self._project_observation(unit, event, observation)
         return observation
 
+
+    def close_tab(
+        self,
+        payload: object,
+        *,
+        origin: str | None,
+        authorization: str | None,
+    ) -> int:
+        """Atomically persist a tab-close event and suspend Agents for its session."""
+        if not isinstance(origin, str) or origin != self._origin:
+            raise BrowserIngressError("untrusted_extension_origin")
+        expected = "Bearer " + self._token.decode("utf-8")
+        if not isinstance(authorization, str) or not hmac.compare_digest(
+            authorization, expected
+        ):
+            raise BrowserIngressError("invalid_pairing_credential")
+        if not isinstance(payload, dict) or set(payload) != {
+            "tab_id", "browser_session_id",
+        }:
+            raise BrowserIngressError("invalid_tab_close_schema")
+        raw_tab_id = payload.get("tab_id")
+        session_id = payload.get("browser_session_id")
+        if not isinstance(raw_tab_id, str) or not re.fullmatch(
+            r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", raw_tab_id
+        ):
+            raise BrowserIngressError("invalid_tab_id")
+        if not isinstance(session_id, str) or not _SESSION_ID.fullmatch(session_id):
+            raise BrowserIngressError("invalid_browser_session_id")
+        tab_id = TabId(raw_tab_id)
+
+        with self._database.transaction() as unit:
+            duplicate = unit.connection.execute(
+                """
+                SELECT 1 FROM events
+                WHERE event_type = 'browser.tab_closed' AND tab_id = ?
+                  AND workspace_id = ?
+                  AND json_extract(payload_json, '$.browser_session_id') = ?
+                LIMIT 1
+                """,
+                (str(tab_id), str(self._workspace_id), session_id),
+            ).fetchone()
+            if duplicate is not None:
+                return 0
+            latest = unit.connection.execute(
+                """
+                SELECT payload_json FROM events
+                WHERE event_type = ? AND tab_id = ? AND workspace_id = ?
+                ORDER BY rowid DESC LIMIT 1
+                """,
+                (_EVENT_TYPE, str(tab_id), str(self._workspace_id)),
+            ).fetchone()
+            if latest is None:
+                raise StaleBrowserObservation("tab close has no matching accepted observation")
+            latest_payload = json.loads(latest["payload_json"])
+            if latest_payload.get("browser_session_id") != session_id:
+                raise StaleBrowserObservation("tab close does not match the latest browser session")
+            suspended = AgentRuntime(self._database).suspend_tab_agents_in_unit(
+                unit, self._workspace_id, tab_id,
+            )
+            close_event = DomainEvent.now(
+                event_type="browser.tab_closed",
+                sequence=1,
+                tab_id=tab_id,
+                workspace_id=self._workspace_id,
+                payload={"browser_session_id": session_id, "suspended_agents": len(suspended)},
+            )
+            unit.append_event(close_event)
+            return len(suspended)
+
     @staticmethod
     def _graph_identifier(prefix: str, material: str, identifier_type):
         digest = sha256(material.encode("utf-8")).hexdigest()[:40]
@@ -400,7 +469,9 @@ def create_browser_ingress_server(
             if not self._trusted_transport():
                 self._json(403, {"error": "forbidden"})
                 return
-            if self.path != "/v1/browser/observations":
+            if self.path not in {
+                "/v1/browser/observations", "/v1/browser/tabs/closed",
+            }:
                 self._json(404, {"error": "not_found"})
                 return
             origin = self.headers.get("Origin")
@@ -423,6 +494,17 @@ def create_browser_ingress_server(
                     object_pairs_hook=_unique_object,
                     parse_constant=_reject_constant,
                 )
+                if self.path == "/v1/browser/tabs/closed":
+                    suspended_count = ingress.close_tab(
+                        payload,
+                        origin=origin,
+                        authorization=self.headers.get("Authorization"),
+                    )
+                    self._json(202, {
+                        "accepted": True,
+                        "suspended_agents": str(suspended_count),
+                    }, cors=True)
+                    return
                 observation = ingress.accept(
                     payload,
                     origin=origin,
@@ -431,6 +513,9 @@ def create_browser_ingress_server(
             except BrowserIngressError as error:
                 self._json(400 if str(error).startswith("invalid_") else 403,
                            {"error": str(error)}, cors=True)
+                return
+            except StaleBrowserObservation:
+                self._json(409, {"error": "stale_tab_close"}, cors=True)
                 return
             except AgentScopeConflict:
                 self._json(409, {"error": "conversation_agent_scope_conflict"}, cors=True)
