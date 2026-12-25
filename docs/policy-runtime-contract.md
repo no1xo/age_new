@@ -15,13 +15,15 @@
 ## Decision and execution contract
 
 1. Normalize and validate the action arguments before computing `arguments_sha256`; the same canonical representation must be used by the executor.
-2. Call `authorize(...)` using trusted principal/rules and a timezone-aware server timestamp.
+2. Call `authorize(...)` using trusted principal/rules and a timezone-aware server timestamp. The returned decision reference is authenticated with a process-local HMAC key; it cannot be caller-forged or extended by changing its expiry.
 3. Immediately before a side effect, call `revalidate(...)` with the unchanged request and a fresh snapshot of the active task/resource lease IDs and fencing tokens from their authoritative managers.
 4. Reject if the policy version, exact request digest, decision age, observation freshness, scope, origin, approval, or fencing facts no longer match.
 5. The adapter must still enforce lease/fencing at the durable operation commit boundary. A separate in-memory policy check cannot eliminate a race between revalidation and a remote side effect; the adapter's operation journal and target-side fencing/idempotency contract remain mandatory.
 6. Record the decision reference and execution outcome in the appropriate durable operation/audit records when those integrations exist. Event Store is not a substitute for a separately governed security audit log.
 
 ## Deliberate limitations
+
+Decision references are intentionally process-local and short-lived. A process restart invalidates outstanding decisions; callers must re-authorize rather than persist/replay them.
 
 This initial primitive does not implement:
 - Authentication, principal discovery, role/group inheritance, delegated grants, or policy persistence/distribution.
