@@ -66,15 +66,18 @@ The regression suite covers deletion-aware restore followed by graph rebuild and
 
 ## Reproducible recovery validation
 
-The repository-level recovery regression can be run independently of the full suite:
+The repository-level recovery regressions can be run independently of the full suite:
 
 ```sh
 PYTHONPATH=src python -m unittest discover -s tests -p 'test_tombstone_journal.py' -v
+PYTHONPATH=src python -m unittest tests.test_backup_restore_recovery_drill -v
 ```
+
+The dedicated `BackupRestoreRecoveryDrillTests.test_complete_artifact_tombstone_graph_restore_holds_stable_lock_through_validation` test is also an explicit GitHub-hosted CI step. It combines the SQLite snapshot and metadata sidecar, verified artifact byte copy, external journal replay, memory tombstone and artifact-reference revocation, Context Graph rebuild and complete event receipts. The stable maintenance-control lock remains owned through all validation and the simulated active-database cutover, and is released only afterwards. All data and storage paths are synthetic and isolated in a temporary directory.
 
 In particular, `TombstoneJournalTests.test_restore_rebuilds_graph_from_event_store_after_tombstone_replay` exercises the local recovery sequence: create a SQLite snapshot, commit a deletion after that snapshot, restore with the independently stored tombstone journal, initialize the restored database, rebuild the Context Graph from the Event Store, and verify the resulting graph node, tombstone state, Outbox row, event count, and generation receipts. The test uses isolated temporary directories and does not alter deployment data.
 
-This is a deterministic software regression test, not a production disaster-recovery exercise. Its runtime is not an RTO measurement, and its local temporary storage does not validate cross-device durability, journal replication, backup age, or recovery after loss of a host or storage system. Record production recovery duration and the recoverable event watermark only during a deployment-specific exercise against the actual storage topology and agreed RPO/RTO targets.
+This is a deterministic software regression test, not a production disaster-recovery exercise. The CI drill validates the recovery APIs and lock sequencing but does not replace a Compose volume, restart a physical host, retrieve off-host backup media, or perform a live deployment cutover. Its runtime is not an RTO measurement, and its local temporary storage does not validate cross-device durability, journal replication, backup age, or recovery after loss of a host or storage system. Record production recovery duration and the recoverable event watermark only during a deployment-specific exercise against the actual storage topology and agreed RPO/RTO targets.
 
 ## Explicit limitations
 
