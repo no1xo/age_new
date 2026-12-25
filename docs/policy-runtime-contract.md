@@ -19,7 +19,7 @@
 3. Immediately before a side effect, call `revalidate(...)` with the unchanged request and a fresh snapshot of the active task/resource lease IDs and fencing tokens from their authoritative managers.
 4. Reject if the policy version, exact request digest, decision age, observation freshness, scope, origin, approval, or fencing facts no longer match.
 5. The adapter must still enforce lease/fencing at the durable operation commit boundary. A separate in-memory policy check cannot eliminate a race between revalidation and a remote side effect; the adapter's operation journal and target-side fencing/idempotency contract remain mandatory.
-6. Record the decision reference and execution outcome in the appropriate durable operation/audit records when those integrations exist. Event Store is not a substitute for a separately governed security audit log.
+6. Persist the decision reference on the durable operation intent in the same transaction as `operation.prepared`. The operation journal retains the original authorization reference across idempotent duplicate submissions. The opaque reference is correlation metadata, not a durable proof that the process-local decision remains valid; every actual execution/reconciliation attempt must re-authorize and revalidate as appropriate. Event Store is not a substitute for a separately governed security audit log.
 
 ## Deliberate limitations
 
@@ -33,4 +33,4 @@ This initial primitive does not implement:
 - A general security audit pipeline or complete data-loss-prevention/secret-redaction engine.
 - Production integration into every execution adapter.
 
-Until those integrations exist, no production browser/remote/local action path may claim complete Policy Runtime enforcement. Missing or unverifiable policy evidence must fail closed.
+Until those integrations exist, no production browser/remote/local action path may claim complete Policy Runtime enforcement. Missing or unverifiable policy evidence must fail closed. The operation journal stores the initial policy decision reference, but does not itself provide an independently governed security audit trail or support durable verification of the process-local HMAC decision.
