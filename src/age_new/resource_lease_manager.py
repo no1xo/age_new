@@ -242,6 +242,13 @@ class ResourceLeaseManager:
 
             results: list[ResourceLeaseRecord] = []
             for request in ordered:
+                registered_kind = unit_of_work.resource_kind_for(
+                    task.contract.workspace_id, request.resource_id,
+                )
+                if registered_kind is not None and registered_kind is not request.resource_kind:
+                    raise ResourceLeaseConflict(
+                        "resource kind cannot change for an existing workspace resource ID"
+                    )
                 active = unit_of_work.active_resource_leases(
                     task.contract.workspace_id, request.resource_id,
                 )
@@ -393,14 +400,36 @@ class ResourceLeaseManager:
         ttl_seconds: int | float = 60,
     ) -> ResourceLeaseRecord:
         ttl = self._ttl(ttl_seconds)
-        current = self.validate(
-            lease_id, fencing_token, task_lease_id, task_fencing_token,
-        )
+        from age_new.domain.ids import LeaseId
+        if not isinstance(lease_id, ResourceLeaseId):
+            raise TypeError("lease_id must be ResourceLeaseId")
+        if not isinstance(task_lease_id, LeaseId):
+            raise TypeError("task_lease_id must be LeaseId")
         now = self._now()
         with self.database.transaction() as unit_of_work:
             latest = unit_of_work.get_resource_lease(lease_id)
-            if latest is None or latest.version != current.version:
-                raise StaleResourceLease("resource lease changed before heartbeat")
+            if latest is None:
+                raise StaleResourceLease("resource lease does not exist")
+            if latest.lease.status is not LeaseStatus.ACTIVE:
+                raise StaleResourceLease("resource lease is not active")
+            if latest.lease.fencing_token != fencing_token:
+                raise StaleResourceLease("resource lease fencing token is stale")
+            if now >= latest.lease.expires_at:
+                raise StaleResourceLease("resource lease has expired")
+            task_record = unit_of_work.get_task(latest.lease.task_id)
+            if task_record is None:
+                raise StaleResourceLease("resource lease owner Task no longer exists")
+            try:
+                task_lease = unit_of_work.validate_task_lease(
+                    task_record.task, task_lease_id, task_fencing_token, now=now,
+                ).lease
+            except ValueError as error:
+                raise StaleResourceLease("owning Task execution lease is no longer valid") from error
+            if not self._same_owner(
+                latest.lease, task_record.task.contract.task_id, task_lease.agent_id,
+                task_lease.attempt_id, task_lease.execution_session_id,
+            ):
+                raise StaleResourceLease("resource and Task lease ownership identities differ")
             renewed = latest.lease.heartbeat(at=now, expires_at=now + ttl)
             return unit_of_work.update_resource_lease(
                 renewed, expected_version=latest.version,
