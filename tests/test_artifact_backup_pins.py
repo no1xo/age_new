@@ -84,6 +84,47 @@ class ArtifactBackupPinTests(unittest.TestCase):
                     (digest,),
                 )
 
+    def test_building_snapshot_rejects_new_unpinned_references(self):
+        pinned = self.add_artifact(b"pinned-before-snapshot")
+        snapshot_id = "123e4567-e89b-12d3-a456-426614174005"
+        with self.database.transaction() as uow:
+            self.store.begin_snapshot(uow.connection, snapshot_id)
+
+        payload = b"new-object-during-backup"
+        digest = hashlib.sha256(payload).hexdigest()
+        timestamp = "2026-12-25T00:00:00+00:00"
+        with self.database.transaction() as uow:
+            uow.connection.execute(
+                """
+                INSERT INTO artifact_objects(
+                    sha256, byte_size, media_type, created_at, retention_class, state
+                ) VALUES (?, ?, 'application/octet-stream', ?, 'test', 'available')
+                """,
+                (digest, len(payload), timestamp),
+            )
+            with self.assertRaisesRegex(Exception, "not covered"):
+                uow.connection.execute(
+                    """
+                    INSERT INTO artifact_references(
+                        reference_id, sha256, owner_type, owner_id, purpose,
+                        scope_type, scope_id, created_at
+                    ) VALUES (?, ?, 'event', ?, 'event_payload', 'task', ?, ?)
+                    """,
+                    ("new-" + digest[:16], digest, "owner-" + digest[:12],
+                     "task-" + digest[:12], timestamp),
+                )
+            # References to already-pinned bytes remain safe during the snapshot.
+            uow.connection.execute(
+                """
+                INSERT INTO artifact_references(
+                    reference_id, sha256, owner_type, owner_id, purpose,
+                    scope_type, scope_id, created_at
+                ) VALUES (?, ?, 'event', ?, 'event_payload', 'task', ?, ?)
+                """,
+                ("same-" + pinned[:16], pinned, "second-" + pinned[:12],
+                 "task-" + pinned[:12], timestamp),
+            )
+
     def test_retirement_releases_purge_protection_without_deleting_pin_history(self):
         digest = self.add_artifact(b"retire")
         snapshot_id = "123e4567-e89b-12d3-a456-426614174002"
