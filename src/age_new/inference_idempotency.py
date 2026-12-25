@@ -242,14 +242,15 @@ class InferenceIdempotencyDispatcher:
         self,
         request: InferenceRequest,
         reservations: tuple[QuotaReservation, ...],
+        task_scope_ref: str,
     ) -> str:
         descriptor = self._model_registry().get(request.model_id)
+        if not isinstance(task_scope_ref, str) or not task_scope_ref.strip():
+            raise ValueError("task_scope_ref must be non-empty")
         payload = {
             "request_ref": request.request_ref,
-            "model_id": request.model_id,
-            "provider_ref": descriptor.provider_ref,
-            "provider_model_ref": descriptor.provider_model_ref,
-            "tokenizer_id": descriptor.tokenizer_id,
+            "task_scope_ref": task_scope_ref,
+            "model_descriptor": descriptor,
             "context": request.context,
             "max_output_tokens": request.max_output_tokens,
             "required_capabilities": request.required_capabilities,
@@ -273,6 +274,8 @@ class InferenceIdempotencyDispatcher:
         self,
         request: InferenceRequest,
         reservations: tuple[QuotaReservation, ...],
+        *,
+        task_scope_ref: str,
     ) -> IdempotentInferenceResult:
         if not isinstance(request, InferenceRequest):
             raise TypeError("request must be InferenceRequest")
@@ -281,7 +284,7 @@ class InferenceIdempotencyDispatcher:
             raise ValueError("one or more typed quota reservations are required")
         # A cancelled/expired request must not consume an idempotency slot or replay a result.
         self._check_liveness(request)
-        digest = self._payload_digest(request, reservations)
+        digest = self._payload_digest(request, reservations, task_scope_ref)
         disposition, prior = self.store.reserve(request.request_ref, digest)
         if disposition == "replay":
             self._check_liveness(request)
