@@ -130,7 +130,7 @@ class SQLitePersistenceTests(unittest.TestCase):
                 "SELECT MAX(version) AS version FROM schema_migrations"
             ).fetchone()["version"]
         self.assertIn("agents", tables)
-        self.assertEqual(version, 9)
+        self.assertEqual(version, 10)
 
     def test_task_lease_migration_upgrades_existing_v9_database(self):
         legacy_path = Path(self.temp_dir.name) / "legacy-v9.sqlite3"
