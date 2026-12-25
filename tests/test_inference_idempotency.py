@@ -155,6 +155,35 @@ class InferenceIdempotencyTests(unittest.TestCase):
         self.assertEqual(self.provider.calls, 1)
         self.assertEqual(self.telemetry.snapshot()[-1].kind, TelemetryKind.IDEMPOTENCY_OUTCOME_UNKNOWN)
 
+    def test_unknown_outcome_survives_ttl_and_requires_explicit_reconciliation(self):
+        self.provider.error = RuntimeError("connection lost after submit")
+        with self.assertRaises(RuntimeError):
+            self.dispatch()
+        self.clock.advance(10_000)
+        with self.assertRaises(InferenceOutcomeUnknown):
+            self.dispatch()
+        self.assertEqual(self.provider.calls, 1)
+        with self.assertRaises(InferenceOutcomeUnknown):
+            self.store.invalidate("request-1")
+        with self.assertRaises(RuntimeError):
+            self.store.clear()
+        self.assertTrue(self.store.invalidate("request-1", outcome_reconciled=True))
+        self.provider.error = None
+        result = self.dispatch()
+        self.assertFalse(result.replayed)
+        self.assertEqual(self.provider.calls, 2)
+
+    def test_unknown_outcomes_are_not_evicted_under_capacity_pressure(self):
+        store = InferenceIdempotencyStore(max_entries=1, clock=self.clock)
+        store.reserve("unknown", "a" * 64)
+        store.mark_outcome_unknown("unknown")
+        self.clock.advance(100_000)
+        with self.assertRaises(InferenceOutcomeUnknown):
+            store.reserve("unknown", "a" * 64)
+        with self.assertRaises(IdempotencyCapacityExceeded):
+            store.reserve("other", "b" * 64)
+        self.assertEqual(len(store), 1)
+
     def test_provider_explicitly_safe_retry_releases_reservation(self):
         class SafeRetryError(RuntimeError):
             retry_safe = True
