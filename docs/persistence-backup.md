@@ -10,6 +10,10 @@ The persistence package exposes a SQLite-only restore primitive and a deletion-a
 - Validates SQLite `PRAGMA integrity_check` and the complete migration ID/checksum catalog before publication.
 - The current repository has no external artifact store; consequently the default artifact manifest is empty. This implementation does not back up external artifacts.
 
+## Artifact Store contract
+
+The normative minimum object, reference, deletion, backup-manifest, and restore requirements are specified in [Artifact Store — Minimal Contract](./artifact-store-contract.md). The current backup implementation remains SQLite-only: it does not copy or restore external artifact bytes, and its default artifact manifest is empty. The contract document is a specification, not evidence that an Artifact Store exists.
+
 ## Durable memory deletion
 
 - A deployment provisions a `TombstoneJournal` in a persistent directory separate from both the live SQLite database directory and the SQLite backup directory.
