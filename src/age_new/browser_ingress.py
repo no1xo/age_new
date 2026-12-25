@@ -529,14 +529,16 @@ def create_browser_ingress_server(
                 self._json(400 if str(error).startswith("invalid_") else 403,
                            {"error": str(error)}, cors=True)
                 return
-            except StaleBrowserObservation:
-                self._json(409, {"error": "stale_tab_close"}, cors=True)
-                return
             except AgentScopeConflict:
                 self._json(409, {"error": "conversation_agent_scope_conflict"}, cors=True)
                 return
             except StaleBrowserObservation:
-                self._json(409, {"error": "stale_observation"}, cors=True)
+                error_code = (
+                    "stale_tab_close"
+                    if self.path == "/v1/browser/tabs/closed"
+                    else "stale_observation"
+                )
+                self._json(409, {"error": error_code}, cors=True)
                 return
             except (UnicodeDecodeError, json.JSONDecodeError, ValueError):
                 self._json(400, {"error": "invalid_json_or_payload"}, cors=True)
