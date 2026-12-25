@@ -15,6 +15,9 @@ from .artifact_access import ArtifactAccessDenied, ArtifactReadService
 from .artifact_backup_pins import (
     ArtifactBackupPinError, ArtifactBackupPinSet, ArtifactBackupPinStore,
 )
+from .artifact_retention import (
+    ArtifactRetentionDecision, ArtifactRetentionError, ArtifactRetentionEvaluator,
+)
 from .artifact_catalog import (
     ArtifactCatalog, ArtifactCatalogConflict, ArtifactCatalogError,
     ArtifactObjectRecord, ArtifactObjectState, ArtifactReferenceRecord,
@@ -74,6 +77,9 @@ __all__ = [
     "ArtifactBackupPinError",
     "ArtifactBackupPinSet",
     "ArtifactBackupPinStore",
+    "ArtifactRetentionDecision",
+    "ArtifactRetentionError",
+    "ArtifactRetentionEvaluator",
     "ArtifactReadService",
     "ArtifactCatalog",
     "ArtifactCatalogConflict",
