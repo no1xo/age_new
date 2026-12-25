@@ -179,6 +179,7 @@ class TaskSupervisorTests(unittest.TestCase):
         transport = TaskSupervisorTransport(self.supervisor)
         event = DomainEvent.now(
             event_type="task.created", sequence=1,
+            payload={},
             task_id=TaskId("transport-task"),
             workspace_id=self.workspace_id,
         )
