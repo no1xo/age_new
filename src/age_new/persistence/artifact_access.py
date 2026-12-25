@@ -13,6 +13,7 @@ from typing import BinaryIO, Iterator
 
 from age_new.artifacts import ArtifactStorage
 from age_new.domain.graph import ScopeRef, ScopeType
+from age_new.domain.ids import ArtifactReferenceId
 
 from .artifact_catalog import ArtifactCatalog, ArtifactObjectState
 
@@ -36,7 +37,7 @@ class ArtifactReadService:
     def open_verified(
         self,
         connection: sqlite3.Connection,
-        reference_id,
+        reference_id: ArtifactReferenceId,
         *,
         principal_scope: ScopeRef,
     ) -> Iterator[BinaryIO]:
