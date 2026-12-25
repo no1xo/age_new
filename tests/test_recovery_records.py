@@ -478,6 +478,51 @@ class DurableRecoveryRecordTests(unittest.TestCase):
             ).fetchone()["count"]
             self.assertEqual(count, 0)
 
+    def test_idempotent_operation_completion_does_not_reactivate_purged_result(self):
+        task, _ = self.create_task(self.make_task())
+        intent = self.make_intent(task)
+        with self.database.transaction() as unit:
+            unit.prepare_operation(
+                intent, self.event_for(task, "operation.prepared", 2),
+            )
+        artifact_bytes = b"purgeable operation result"
+        artifact_ref = ArtifactRef(hashlib.sha256(artifact_bytes).hexdigest(), len(artifact_bytes))
+        with self.database.transaction() as unit:
+            unit.artifacts.register_object(
+                unit.connection, artifact_ref,
+                media_type="application/octet-stream", retention_class="test",
+            )
+            unit.complete_operation(
+                intent.operation_id, OperationStatus.SUCCEEDED,
+                self.event_for(task, "operation.succeeded", 3),
+                result_ref=artifact_ref.uri,
+            )
+        with self.database.transaction() as unit:
+            unit.artifacts.revoke_references_for_owner(
+                unit.connection, owner_type="operation",
+                owner_id=str(intent.operation_id),
+            )
+            unit.connection.execute(
+                "UPDATE artifact_objects SET state = 'purge_pending' WHERE sha256 = ?",
+                (artifact_ref.sha256,),
+            )
+            unit.connection.execute(
+                "UPDATE artifact_objects SET state = 'purged' WHERE sha256 = ?",
+                (artifact_ref.sha256,),
+            )
+            record, changed = unit.complete_operation(
+                intent.operation_id, OperationStatus.SUCCEEDED,
+                self.event_for(task, "operation.succeeded", 3),
+                result_ref=artifact_ref.uri,
+            )
+            active = unit.artifacts.list_references_for_object(
+                unit.connection, artifact_ref,
+            )
+
+        self.assertFalse(changed)
+        self.assertEqual(record.result_ref, artifact_ref.uri)
+        self.assertEqual(active, ())
+
 
 if __name__ == "__main__":
     unittest.main()
