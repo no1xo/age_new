@@ -625,7 +625,7 @@ MIGRATIONS = (
             )
             """,
             "CREATE INDEX graph_generation_receipts_event_idx ON graph_generation_receipts(generation_id, event_id)",
-            "INSERT INTO graph_projection_generations (generation_id, state, projection_name, projection_version, started_at, activated_at, source_event_count) VALUES ('legacy-v1', 'active', 'context-graph', 1, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), (SELECT COUNT(*) FROM events))",
+            "INSERT INTO graph_projection_generations (generation_id, state, projection_name, projection_version, started_at, activated_at, source_event_count, source_high_watermark) VALUES ('legacy-v1', 'active', 'context-graph', 1, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), (SELECT COUNT(*) FROM events), COALESCE((SELECT MAX(rowid) FROM events), 0))",
             "INSERT INTO graph_projection_active (singleton, generation_id) VALUES (1, 'legacy-v1')",
             """
             INSERT INTO graph_generation_nodes (
