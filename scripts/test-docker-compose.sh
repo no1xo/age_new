@@ -22,6 +22,7 @@ sed -i \
   -e 's/AGE_NEW_BROWSER_BRIDGE_PORT=8766/AGE_NEW_BROWSER_BRIDGE_PORT=18766/' \
   -e 's/^AGE_NEW_EXTENSION_ID=.*/AGE_NEW_EXTENSION_ID=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/' \
   -e 's/^AGE_NEW_WORKSPACE_ID=.*/AGE_NEW_WORKSPACE_ID=compose-smoke-workspace/' \
+  -e 's/^AGE_NEW_BROWSER_BRIDGE_TOKEN=.*/AGE_NEW_BROWSER_BRIDGE_TOKEN=compose-smoke-pairing-token-0123456789abcdef0123456789abcdef/' \
   .env
 
 compose config --quiet
@@ -79,7 +80,91 @@ else:
 
 assert_runtime
 
+# Exercise the authenticated HTTP ingress through the container's loopback listener.
+compose exec -T age-new python -c '
+import json
+from datetime import datetime, timezone
+from urllib.request import Request, urlopen
+
+extension_id = "a" * 32
+token = "compose-smoke-pairing-token-0123456789abcdef0123456789abcdef"
+payload = {
+    "browser_session_id": "c" * 32,
+    "tab_id": "compose-smoke-tab",
+    "page_id": "compose-smoke-page",
+    "origin": "https://example.com",
+    "page_url": "https://example.com/chat",
+    "sequence": 1,
+    "revision": 1,
+    "reason": "output_change",
+    "observed_at": datetime.now(timezone.utc).isoformat(),
+    "slots": [
+        {"slot_ref": "slot-1", "kind": "output", "role": "output",
+         "label": "Assistant response", "text": "compose smoke test", "sensitive": False}
+    ],
+}
+request = Request(
+    "http://127.0.0.1:18766/v1/browser/observations",
+    data=json.dumps(payload).encode(),
+    headers={
+        "Content-Type": "application/json",
+        "Origin": "chrome-extension://" + extension_id,
+        "Authorization": "Bearer " + token,
+    },
+    method="POST",
+)
+with urlopen(request, timeout=5) as response:
+    assert response.status == 202
+    assert json.loads(response.read())["accepted"] is True
+'
+
+assert_event_persisted() {
+  compose exec -T age-new python -c '
+import sqlite3
+from pathlib import Path
+
+database_path = Path("/var/lib/age-new/data/age-new.sqlite3")
+with sqlite3.connect(f"file:{database_path}?mode=ro", uri=True) as connection:
+    event_count = connection.execute(
+        "SELECT COUNT(*) FROM events WHERE event_type = ?",
+        ("browser.observation_received",),
+    ).fetchone()[0]
+    assert event_count == 1, event_count
+    generation = connection.execute(
+        "SELECT generation_id FROM graph_projection_generations WHERE state = ?",
+        ("active",),
+    ).fetchone()
+    assert generation is not None
+    receipt_count = connection.execute(
+        "SELECT COUNT(*) FROM graph_generation_event_receipts WHERE generation_id = ?",
+        (generation[0],),
+    ).fetchone()[0]
+    assert receipt_count == 1, receipt_count
+'
+}
+
+assert_event_persisted
+
 # Restart must reuse the same DB and journal volumes and recover before listening.
+compose restart age-new
+for attempt in $(seq 1 45); do
+  container_id="$(compose ps -q age-new)"
+  health="$(docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{else}}missing{{end}}' "$container_id")"
+  if [[ "$health" == "healthy" ]]; then
+    break
+  fi
+  if [[ "$attempt" == "45" ]]; then
+    compose logs age-new
+    echo "service did not become healthy after restart (health=$health)" >&2
+    exit 1
+  fi
+  sleep 2
+done
+
+assert_runtime
+assert_event_persisted
+echo "Docker Compose runtime and authenticated-ingress E2E smoke test passed."
+ the same DB and journal volumes and recover before listening.
 compose restart age-new
 for attempt in $(seq 1 45); do
   container_id="$(compose ps -q age-new)"
