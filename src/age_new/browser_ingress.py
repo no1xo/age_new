@@ -1,0 +1,357 @@
+"""Authenticated loopback ingress for sanitized browser observations.
+
+The browser is an untrusted observation source. This module accepts observations
+only; it deliberately exposes no browser-action execution endpoint.
+"""
+from __future__ import annotations
+
+from collections.abc import Mapping
+from datetime import datetime, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import hmac
+import os
+import json
+import re
+from pathlib import Path
+from typing import Any
+
+from age_new.browser_bridge import (
+    BrowserObservation,
+    BrowserObservationReason,
+    BrowserOrigin,
+    BrowserSessionId,
+    BrowserSlot,
+    BrowserSlotKind,
+    BrowserSessionState,
+    StaleBrowserObservation,
+)
+from age_new.domain.events import DomainEvent
+from age_new.domain.ids import PageId, TabId
+from age_new.persistence import SQLiteDatabase
+
+_EXTENSION_ID = re.compile(r"^[a-p]{32}$")
+_SESSION_ID = re.compile(r"^[a-f0-9]{32}$")
+_MAX_BODY_BYTES = 64 * 1024
+_EVENT_TYPE = "browser.observation_received"
+
+
+class BrowserIngressError(ValueError):
+    """A browser ingress request failed authentication or schema validation."""
+
+
+def _reject_constant(value: str) -> None:
+    raise ValueError(f"invalid JSON constant: {value}")
+
+
+def _unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate JSON object key")
+        result[key] = value
+    return result
+
+
+class BrowserObservationIngress:
+    """Authenticate, validate, freshness-check, and durably append observations."""
+
+    def __init__(
+        self,
+        database: SQLiteDatabase,
+        *,
+        extension_id: str,
+        pairing_token: str,
+    ) -> None:
+        if not isinstance(database, SQLiteDatabase):
+            raise TypeError("database must be SQLiteDatabase")
+        if not isinstance(extension_id, str) or not _EXTENSION_ID.fullmatch(extension_id):
+            raise ValueError("extension_id must be a 32-character Chrome extension ID")
+        if not isinstance(pairing_token, str) or len(pairing_token) < 32:
+            raise ValueError("pairing_token must contain at least 32 characters")
+        self._database = database
+        self._origin = f"chrome-extension://{extension_id}"
+        self._token = pairing_token.encode("utf-8")
+
+    def accept(
+        self,
+        payload: object,
+        *,
+        origin: str | None,
+        authorization: str | None,
+    ) -> BrowserObservation:
+        if not isinstance(origin, str) or origin != self._origin:
+            raise BrowserIngressError("untrusted_extension_origin")
+        expected = "Bearer " + self._token.decode("utf-8")
+        if not isinstance(authorization, str) or not hmac.compare_digest(
+            authorization, expected
+        ):
+            raise BrowserIngressError("invalid_pairing_credential")
+        observation = self._parse_observation(payload)
+
+        # Rebuild the freshness cursor from the append-only event log inside the
+        # same write transaction. This survives process restarts and prevents a
+        # second ingress process from trusting a stale in-memory cursor.
+        with self._database.transaction() as unit:
+            rows = unit.connection.execute(
+                """
+                SELECT * FROM events
+                WHERE event_type = ? AND tab_id = ?
+                ORDER BY sequence ASC, event_id ASC
+                """,
+                (_EVENT_TYPE, str(observation.tab_id)),
+            ).fetchall()
+            state = BrowserSessionState(
+                observation.browser_session_id, observation.tab_id
+            )
+            for row in rows:
+                event = unit.events._from_row(row)
+                prior = event.payload
+                if not prior or prior.get("browser_session_id") != str(
+                    observation.browser_session_id
+                ):
+                    continue
+                state.accept_observation(self._observation_from_event(event))
+            state.accept_observation(observation)
+            event = DomainEvent.now(
+                event_type=_EVENT_TYPE,
+                sequence=observation.sequence,
+                tab_id=observation.tab_id,
+                page_id=observation.page_id,
+                payload=self._event_payload(observation),
+            )
+            unit.append_event(event)
+        return observation
+
+    @staticmethod
+    def _parse_observation(payload: object) -> BrowserObservation:
+        expected_keys = {
+            "browser_session_id", "tab_id", "page_id", "origin", "page_url",
+            "sequence", "revision", "reason", "observed_at", "slots",
+        }
+        if not isinstance(payload, dict) or set(payload) != expected_keys:
+            raise BrowserIngressError("invalid_observation_schema")
+        if not isinstance(payload["browser_session_id"], str) or not _SESSION_ID.fullmatch(
+            payload["browser_session_id"]
+        ):
+            raise BrowserIngressError("invalid_browser_session_id")
+        if not isinstance(payload["sequence"], int) or isinstance(payload["sequence"], bool):
+            raise BrowserIngressError("invalid_sequence")
+        if not isinstance(payload["revision"], int) or isinstance(payload["revision"], bool):
+            raise BrowserIngressError("invalid_revision")
+        try:
+            observed_at = datetime.fromisoformat(payload["observed_at"])
+            if observed_at.tzinfo is None or observed_at.utcoffset() is None:
+                raise ValueError("observed_at must be timezone-aware")
+            raw_slots = payload["slots"]
+            if not isinstance(raw_slots, (list, tuple)):
+                raise ValueError("slots must be a list")
+            slots = []
+            for raw in raw_slots:
+                if not isinstance(raw, Mapping) or set(raw) != {
+                    "slot_ref", "kind", "role", "label", "text", "sensitive"
+                }:
+                    raise ValueError("invalid_slot_schema")
+                slots.append(BrowserSlot(
+                    slot_ref=raw["slot_ref"],
+                    kind=BrowserSlotKind(raw["kind"]),
+                    role=raw["role"],
+                    label=raw["label"],
+                    text=raw["text"],
+                    sensitive=raw["sensitive"],
+                ))
+            return BrowserObservation(
+                browser_session_id=BrowserSessionId(payload["browser_session_id"]),
+                tab_id=TabId(payload["tab_id"]),
+                page_id=PageId(payload["page_id"]),
+                origin=BrowserOrigin(payload["origin"]),
+                page_url=payload["page_url"],
+                sequence=payload["sequence"],
+                revision=payload["revision"],
+                reason=BrowserObservationReason(payload["reason"]),
+                observed_at=observed_at,
+                slots=tuple(slots),
+            )
+        except (KeyError, TypeError, ValueError) as error:
+            raise BrowserIngressError("invalid_observation_payload") from error
+
+    @staticmethod
+    def _event_payload(observation: BrowserObservation) -> dict[str, Any]:
+        return {
+            "browser_session_id": str(observation.browser_session_id),
+            "tab_id": str(observation.tab_id),
+            "page_id": str(observation.page_id),
+            "origin": observation.origin.value,
+            "page_url": observation.page_url,
+            "sequence": observation.sequence,
+            "revision": observation.revision,
+            "reason": observation.reason.value,
+            "observed_at": observation.observed_at.isoformat(),
+            "snapshot_hash": observation.snapshot_hash,
+            "slots": [
+                {
+                    "slot_ref": slot.slot_ref,
+                    "kind": slot.kind.value,
+                    "role": slot.role,
+                    "label": slot.label,
+                    "text": slot.text,
+                    "sensitive": slot.sensitive,
+                }
+                for slot in observation.slots
+            ],
+        }
+
+    @classmethod
+    def _observation_from_event(cls, event: DomainEvent) -> BrowserObservation:
+        if event.payload is None:
+            raise BrowserIngressError("stored_observation_payload_missing")
+        payload = dict(event.payload)
+        stored_hash = payload.pop("snapshot_hash", None)
+        observation = cls._parse_observation(payload)
+        if event.tab_id != observation.tab_id or event.page_id != observation.page_id:
+            raise BrowserIngressError("stored_observation_identity_mismatch")
+        if stored_hash != observation.snapshot_hash:
+            raise BrowserIngressError("stored_observation_integrity_failure")
+        return observation
+
+
+def create_browser_ingress_server(
+    database: SQLiteDatabase,
+    *,
+    extension_id: str,
+    pairing_token: str,
+    port: int = 8765,
+) -> ThreadingHTTPServer:
+    """Create a loopback-only HTTP server; caller owns its lifecycle."""
+    if isinstance(port, bool) or not isinstance(port, int) or not 0 <= port <= 65535:
+        raise ValueError("port must be between 0 and 65535")
+    ingress = BrowserObservationIngress(
+        database, extension_id=extension_id, pairing_token=pairing_token
+    )
+    allowed_host = ""
+
+    class Handler(BaseHTTPRequestHandler):
+        server_version = "AgeNewBrowserIngress/1"
+
+        def log_message(self, format: str, *args: object) -> None:
+            # Request bodies, query strings, and credentials must never enter logs.
+            return
+
+        def _headers(self, status: int, *, cors: bool = False) -> None:
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            if cors:
+                self.send_header("Access-Control-Allow-Origin", ingress._origin)
+                self.send_header("Vary", "Origin")
+            self.end_headers()
+
+        def _json(self, status: int, body: dict[str, str], *, cors: bool = False) -> None:
+            encoded = json.dumps(body, separators=(",", ":")).encode("utf-8")
+            self._headers(status, cors=cors)
+            self.wfile.write(encoded)
+
+        def _trusted_transport(self) -> bool:
+            return (
+                self.client_address[0] in {"127.0.0.1", "::1"}
+                and self.headers.get("Host") == allowed_host
+            )
+
+        def do_OPTIONS(self) -> None:
+            if not self._trusted_transport() or self.headers.get("Origin") != ingress._origin:
+                self._json(403, {"error": "forbidden"})
+                return
+            self.send_response(204)
+            self.send_header("Access-Control-Allow-Origin", ingress._origin)
+            self.send_header("Access-Control-Allow-Methods", "POST, OPTIONS")
+            self.send_header("Access-Control-Allow-Headers", "Authorization, Content-Type")
+            self.send_header("Access-Control-Max-Age", "300")
+            self.send_header("Vary", "Origin")
+            self.end_headers()
+
+        def do_POST(self) -> None:
+            if not self._trusted_transport():
+                self._json(403, {"error": "forbidden"})
+                return
+            if self.path != "/v1/browser/observations":
+                self._json(404, {"error": "not_found"})
+                return
+            origin = self.headers.get("Origin")
+            if origin != ingress._origin:
+                self._json(403, {"error": "untrusted_extension_origin"})
+                return
+            if self.headers.get_content_type() != "application/json":
+                self._json(415, {"error": "application_json_required"}, cors=True)
+                return
+            length = self.headers.get("Content-Length")
+            if not length or not length.isdigit() or int(length) > _MAX_BODY_BYTES:
+                self._json(413, {"error": "invalid_content_length"}, cors=True)
+                return
+            try:
+                raw = self.rfile.read(int(length))
+                if len(raw) != int(length):
+                    raise ValueError("truncated request body")
+                payload = json.loads(
+                    raw.decode("utf-8"),
+                    object_pairs_hook=_unique_object,
+                    parse_constant=_reject_constant,
+                )
+                observation = ingress.accept(
+                    payload,
+                    origin=origin,
+                    authorization=self.headers.get("Authorization"),
+                )
+            except BrowserIngressError as error:
+                self._json(400 if str(error).startswith("invalid_") else 403,
+                           {"error": str(error)}, cors=True)
+                return
+            except StaleBrowserObservation:
+                self._json(409, {"error": "stale_observation"}, cors=True)
+                return
+            except (UnicodeDecodeError, json.JSONDecodeError, ValueError):
+                self._json(400, {"error": "invalid_json_or_payload"}, cors=True)
+                return
+            self._json(202, {
+                "accepted": "true",
+                "sequence": str(observation.sequence),
+                "revision": str(observation.revision),
+                "snapshot_hash": observation.snapshot_hash,
+            }, cors=True)
+
+    server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    allowed_host = f"127.0.0.1:{server.server_address[1]}"
+    return server
+
+
+def main() -> None:
+    """Run the standalone loopback ingress using explicit environment configuration."""
+    database_path = os.environ.get("AGE_NEW_DB_PATH")
+    extension_id = os.environ.get("AGE_NEW_EXTENSION_ID")
+    pairing_token = os.environ.get("AGE_NEW_BROWSER_BRIDGE_TOKEN")
+    if not database_path or not extension_id or not pairing_token:
+        raise SystemExit(
+            "AGE_NEW_DB_PATH, AGE_NEW_EXTENSION_ID, and "
+            "AGE_NEW_BROWSER_BRIDGE_TOKEN must be configured"
+        )
+    try:
+        port = int(os.environ.get("AGE_NEW_BROWSER_BRIDGE_PORT", "8765"))
+    except ValueError as error:
+        raise SystemExit("AGE_NEW_BROWSER_BRIDGE_PORT must be an integer") from error
+    database = SQLiteDatabase(Path(database_path))
+    database.initialize()
+    server = create_browser_ingress_server(
+        database,
+        extension_id=extension_id,
+        pairing_token=pairing_token,
+        port=port,
+    )
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+
+
+if __name__ == "__main__":
+    main()
