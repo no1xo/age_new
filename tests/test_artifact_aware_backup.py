@@ -183,7 +183,8 @@ class ArtifactAwareBackupTests(unittest.TestCase):
                 restored_path,
                 artifact_backup=self.backup_store,
                 artifact_target=self.target_store,
-                maintenance_database=self.database,
+                maintenance_database=self.maintenance_database,
+                maintenance_catalog_database=self.database,
             )
         self.assertFalse(restored_path.exists())
 
@@ -207,7 +208,8 @@ class ArtifactAwareBackupTests(unittest.TestCase):
                 restored_path,
                 artifact_backup=empty_backup_store,
                 artifact_target=self.target_store,
-                maintenance_database=self.database,
+                maintenance_database=self.maintenance_database,
+                maintenance_catalog_database=self.database,
             )
         self.assertFalse(restored_path.exists())
 
@@ -281,7 +283,8 @@ class ArtifactAwareBackupTests(unittest.TestCase):
             restore_sqlite_backup(
                 backup_path, restored_path,
                 artifact_backup=self.backup_store, artifact_target=self.target_store,
-                maintenance_database=self.database, maintenance_owner_id=owner,
+                maintenance_database=self.maintenance_database,
+                maintenance_catalog_database=self.database, maintenance_owner_id=owner,
             )
             self.assertEqual(lock.current_owner()[0], owner)
             with self.database.transaction() as unit:
