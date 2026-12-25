@@ -218,7 +218,7 @@ class ResourceLeaseManagerTests(unittest.TestCase):
             old_record = unit_of_work.get_resource_lease(old.lease.lease_id)
         self.assertEqual(old_record.lease.status.value, "expired")
 
-    def test_task_lease_loss_invalidates_and_lazily_revokes_resource_lease(self):
+    def test_task_lease_loss_immediately_revokes_dependent_resource_lease(self):
         first = self.assigned_task("owner-lost")
         second = self.assigned_task("new-owner")
         resource = self.request("session-1", ResourceAccessMode.EXCLUSIVE, ResourceKind.EXECUTION_SESSION)
@@ -229,6 +229,9 @@ class ResourceLeaseManagerTests(unittest.TestCase):
         task_lease_manager.release(
             first.lease.lease.lease_id, first.lease.lease.fencing_token,
         )
+        with self.database.transaction() as unit_of_work:
+            immediately_revoked = unit_of_work.get_resource_lease(old.lease.lease_id)
+        self.assertEqual(immediately_revoked.lease.status.value, "revoked")
         with self.assertRaises(StaleResourceLease):
             self.manager.validate(
                 old.lease.lease_id, old.lease.fencing_token,
@@ -239,6 +242,54 @@ class ResourceLeaseManagerTests(unittest.TestCase):
         with self.database.transaction() as unit_of_work:
             old_record = unit_of_work.get_resource_lease(old.lease.lease_id)
         self.assertEqual(old_record.lease.status.value, "revoked")
+
+
+    def test_task_waiting_transition_atomically_revokes_resource_leases(self):
+        assignment = self.assigned_task("waiting-owner")
+        resource = self.acquire(
+            assignment, self.request("waiting-file", ResourceAccessMode.EXCLUSIVE),
+        )
+        task_id = assignment.task.task.contract.task_id
+        lease = assignment.lease.lease
+        for state, offset in ((TaskState.RUNNING, 2), (TaskState.WAITING_USER, 3)):
+            at = self.now + timedelta(seconds=offset)
+            with self.database.transaction() as unit_of_work:
+                current = unit_of_work.get_task(task_id)
+                updated = current.task.transition(state, at=at)
+                event = DomainEvent.now(
+                    event_type="task.state_changed",
+                    sequence=unit_of_work.next_task_event_sequence(task_id),
+                    payload={"state": updated.state.value},
+                    task_id=task_id,
+                    workspace_id=self.workspace_id,
+                )
+                unit_of_work.update_task(
+                    updated,
+                    event,
+                    expected_version=current.version,
+                    lease_id=lease.lease_id,
+                    fencing_token=lease.fencing_token,
+                    lease_now=at,
+                )
+        with self.database.transaction() as unit_of_work:
+            revoked = unit_of_work.get_resource_lease(resource.lease.lease_id)
+        self.assertEqual(revoked.lease.status.value, "revoked")
+        self.assertEqual(revoked.lease.fencing_token, resource.lease.fencing_token)
+
+    def test_task_lease_expiry_scheduler_revokes_resource_leases(self):
+        assignment = self.assigned_task("expiry-owner")
+        resource = self.acquire(
+            assignment, self.request("expiry-owned-file", ResourceAccessMode.EXCLUSIVE),
+        )
+        self.now += timedelta(seconds=100)
+        task_lease_manager = TaskLeaseManager(
+            self.database, clock=lambda: self.now,
+        )
+        expired = task_lease_manager.expire_due(limit=10)
+        self.assertEqual(len(expired), 1)
+        with self.database.transaction() as unit_of_work:
+            revoked = unit_of_work.get_resource_lease(resource.lease.lease_id)
+        self.assertEqual(revoked.lease.status.value, "revoked")
 
     def test_resource_kind_is_immutable_for_a_workspace_resource_id(self):
         first = self.assigned_task("kind-1")

@@ -223,6 +223,47 @@ class SQLiteUnitOfWork:
             self.connection, now=now, limit=limit,
         )
 
+    def revoke_resource_leases_for_task(
+        self,
+        task_id: TaskId,
+        *,
+        at: datetime,
+        reason: str,
+        outbox_destinations: tuple[str, ...] = (),
+    ):
+        if not isinstance(task_id, TaskId):
+            raise TypeError("task_id must be TaskId")
+        if not isinstance(at, datetime) or at.tzinfo is None or at.utcoffset() is None:
+            raise ValueError("resource lease revocation time must be timezone-aware")
+        if not isinstance(reason, str) or not reason.strip():
+            raise ValueError("resource lease revocation reason must be non-empty")
+        revoked = []
+        for current in self._resource_leases.active_for_task(self.connection, task_id):
+            closed = current.lease.close(LeaseStatus.REVOKED, at=at)
+            updated = self._resource_leases.update(
+                self.connection, closed, expected_version=current.version,
+            )
+            event = DomainEvent.now(
+                event_type="resource.lease_revoked",
+                sequence=self.next_task_event_sequence(task_id),
+                payload={
+                    "lease_id": str(closed.lease_id),
+                    "resource_id": str(closed.resource_id),
+                    "resource_kind": closed.resource_kind.value,
+                    "access_mode": closed.access_mode.value,
+                    "fencing_token": closed.fencing_token,
+                    "status": closed.status.value,
+                    "reason": reason,
+                },
+                workspace_id=closed.workspace_id,
+                task_id=closed.task_id,
+                agent_id=closed.agent_id,
+                execution_session_id=closed.execution_session_id,
+            )
+            self.append_event(event, outbox_destinations=outbox_destinations)
+            revoked.append(updated)
+        return tuple(revoked)
+
     def get_supervisor_decision(self, event_id: EventId):
         return self.supervisor_inbox.get(self.connection, event_id)
 
@@ -512,9 +553,14 @@ class SQLiteUnitOfWork:
         )
 
     def revoke_task_lease(self, task_id: TaskId, *, at: datetime):
-        return self._task_leases.revoke_active_for_task(
+        record = self._task_leases.revoke_active_for_task(
             self.connection, task_id, at=at,
         )
+        if record is not None:
+            self.revoke_resource_leases_for_task(
+                task_id, at=at, reason="task_lease_revoked",
+            )
+        return record
 
     def validate_task_lease(
         self,
@@ -654,6 +700,12 @@ class SQLiteUnitOfWork:
                 task.contract.task_id, at=now,
                 outbox_destinations=outbox_destinations,
             )
+            self.revoke_resource_leases_for_task(
+                task.contract.task_id,
+                at=now,
+                reason="task_state_or_execution_owner_changed",
+                outbox_destinations=outbox_destinations,
+            )
         return record
 
     def update_task_after_expired_lease(
@@ -723,6 +775,12 @@ class SQLiteUnitOfWork:
         )
         self.events.append(self.connection, event)
         self._enqueue_destinations(event.event_id, outbox_destinations)
+        self.revoke_resource_leases_for_task(
+            task.contract.task_id,
+            at=now,
+            reason="task_recovery_started_or_prepared",
+            outbox_destinations=outbox_destinations,
+        )
         return record
 
     def get_task(self, task_id: TaskId) -> TaskRecord | None:
