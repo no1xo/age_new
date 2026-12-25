@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
 import fcntl
@@ -309,6 +310,20 @@ class TombstoneJournal:
             finally:
                 fcntl.flock(stream.fileno(), fcntl.LOCK_UN)
 
+    @contextmanager
+    def locked_entries(self):
+        """Hold an exclusive journal lock while a recovery snapshot is consumed."""
+        if not self.path.is_file():
+            raise TombstoneJournalError("required tombstone journal is missing")
+        with self.path.open("rb") as stream:
+            fcntl.flock(stream.fileno(), fcntl.LOCK_EX)
+            try:
+                entries = self._decode(stream.read())
+                self._validate_head(entries)
+                yield entries
+            finally:
+                fcntl.flock(stream.fileno(), fcntl.LOCK_UN)
+
     def append(
         self, tombstone: MemoryRecord, event: DomainEvent,
         *, outbox_destinations: tuple[str, ...] = (),
@@ -425,15 +440,7 @@ class TombstoneJournal:
 
 
 
-def replay_tombstone_journal(database, journal: TombstoneJournal) -> int:
-    """Idempotently restore tombstones, canonical events, and recorded outbox targets."""
-    from age_new.persistence.database import SQLiteDatabase
-
-    if not isinstance(database, SQLiteDatabase):
-        raise TypeError("database must be SQLiteDatabase")
-    if not isinstance(journal, TombstoneJournal):
-        raise TypeError("journal must be TombstoneJournal")
-    entries = journal.read_all()
+def _replay_tombstone_entries(database, entries: tuple[TombstoneJournalEntry, ...]) -> int:
     applied = 0
     for entry in entries:
         with database.transaction() as unit_of_work:
@@ -453,3 +460,15 @@ def replay_tombstone_journal(database, journal: TombstoneJournal) -> int:
                 )
         applied += 1
     return applied
+
+
+def replay_tombstone_journal(database, journal: TombstoneJournal) -> int:
+    """Idempotently restore tombstones, canonical events, and recorded outbox targets."""
+    from age_new.persistence.database import SQLiteDatabase
+
+    if not isinstance(database, SQLiteDatabase):
+        raise TypeError("database must be SQLiteDatabase")
+    if not isinstance(journal, TombstoneJournal):
+        raise TypeError("journal must be TombstoneJournal")
+    with journal.locked_entries() as entries:
+        return _replay_tombstone_entries(database, entries)
