@@ -126,11 +126,13 @@ class PolicyRuntime:
         now = self._utc(now)
         self._validate(principal, request, now)
         digest = _request_digest(request)
-        expires_at = min(
-            now + timedelta(seconds=self.rules.max_decision_age_seconds),
-            request.observed_at.astimezone(timezone.utc)
-            + timedelta(seconds=self.rules.max_observation_age_seconds),
-        )
+        expires_at = now + timedelta(seconds=self.rules.max_decision_age_seconds)
+        if request.observed_at is not None:
+            expires_at = min(
+                expires_at,
+                request.observed_at.astimezone(timezone.utc)
+                + timedelta(seconds=self.rules.max_observation_age_seconds),
+            )
         if expires_at <= now:
             raise PolicyDenied("policy decision would already be stale")
         decision_id = sha256(
