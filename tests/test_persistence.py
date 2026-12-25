@@ -1,9 +1,11 @@
 import sqlite3
 import tempfile
+from datetime import datetime, timedelta, timezone
 import unittest
 from pathlib import Path
 
 from age_new.domain import DomainEvent, TaskId, WorkspaceId
+from age_new.persistence.migrations import MIGRATIONS
 from age_new.persistence import (
     EventStore,
     MigrationIntegrityError,
@@ -40,10 +42,49 @@ class SQLitePersistenceTests(unittest.TestCase):
         with self.database.transaction() as unit_of_work:
             return unit_of_work.connection.execute(sql, parameters).fetchone()
 
+    def test_outbox_delivery_migration_upgrades_existing_v3_database(self):
+        legacy_path = Path(self.temp_dir.name) / "legacy-v3.sqlite3"
+        connection = sqlite3.connect(legacy_path, isolation_level=None)
+        try:
+            connection.execute(
+                """
+                CREATE TABLE schema_migrations (
+                    version INTEGER PRIMARY KEY,
+                    migration_id TEXT NOT NULL UNIQUE,
+                    checksum TEXT NOT NULL,
+                    applied_at TEXT NOT NULL
+                )
+                """
+            )
+            connection.execute("BEGIN IMMEDIATE")
+            for migration in MIGRATIONS[:3]:
+                for statement in migration.statements:
+                    connection.execute(statement)
+                connection.execute(
+                    "INSERT INTO schema_migrations(version, migration_id, checksum, applied_at) VALUES (?, ?, ?, ?)",
+                    (migration.version, migration.migration_id, migration.checksum, "2026-01-01T00:00:00+00:00"),
+                )
+            connection.commit()
+        finally:
+            connection.close()
+
+        upgraded = SQLiteDatabase(legacy_path)
+        upgraded.initialize()
+        with upgraded.transaction() as unit_of_work:
+            columns = {
+                row["name"]
+                for row in unit_of_work.connection.execute("PRAGMA table_info(outbox)")
+            }
+            versions = unit_of_work.connection.execute(
+                "SELECT COUNT(*) AS count FROM schema_migrations"
+            ).fetchone()["count"]
+        self.assertTrue({"lease_owner", "lease_token", "lease_until", "next_attempt_at"}.issubset(columns))
+        self.assertEqual(versions, 4)
+
     def test_migrations_are_idempotent(self):
         self.database.initialize()
         row = self.query_one("SELECT COUNT(*) AS count FROM schema_migrations")
-        self.assertEqual(row["count"], 3)
+        self.assertEqual(row["count"], 4)
 
     def test_domain_state_event_and_outbox_commit_together(self):
         task_id = TaskId.new()
@@ -63,14 +104,10 @@ class SQLitePersistenceTests(unittest.TestCase):
             "Running",
         )
         self.assertIsNotNone(
-            self.query_one(
-                "SELECT event_id FROM events WHERE event_id = ?", (str(event.event_id),)
-            )
+            self.query_one("SELECT event_id FROM events WHERE event_id = ?", (str(event.event_id),))
         )
         self.assertIsNotNone(
-            self.query_one(
-                "SELECT event_id FROM outbox WHERE event_id = ?", (str(event.event_id),)
-            )
+            self.query_one("SELECT event_id FROM outbox WHERE event_id = ?", (str(event.event_id),))
         )
 
     def test_domain_state_event_and_outbox_roll_back_together(self):
@@ -92,14 +129,10 @@ class SQLitePersistenceTests(unittest.TestCase):
             )
         )
         self.assertIsNone(
-            self.query_one(
-                "SELECT event_id FROM events WHERE event_id = ?", (str(event.event_id),)
-            )
+            self.query_one("SELECT event_id FROM events WHERE event_id = ?", (str(event.event_id),))
         )
         self.assertIsNone(
-            self.query_one(
-                "SELECT event_id FROM outbox WHERE event_id = ?", (str(event.event_id),)
-            )
+            self.query_one("SELECT event_id FROM outbox WHERE event_id = ?", (str(event.event_id),))
         )
 
     def test_event_round_trip_preserves_payload_and_identity(self):
@@ -161,9 +194,7 @@ class SQLitePersistenceTests(unittest.TestCase):
                 unit_of_work.append_event(event)
                 unit_of_work.append_event(event)
         self.assertIsNone(
-            self.query_one(
-                "SELECT event_id FROM events WHERE event_id = ?", (str(event.event_id),)
-            )
+            self.query_one("SELECT event_id FROM events WHERE event_id = ?", (str(event.event_id),))
         )
 
     def test_outbox_enqueue_is_idempotent_and_delivery_is_idempotent(self):
@@ -172,15 +203,34 @@ class SQLitePersistenceTests(unittest.TestCase):
             unit_of_work.append_event(event)
             self.assertTrue(unit_of_work.enqueue_outbox(event.event_id, "broker"))
             self.assertFalse(unit_of_work.enqueue_outbox(event.event_id, "broker"))
+        now = datetime.now(timezone.utc)
+        with self.database.transaction() as unit_of_work:
+            claimed = unit_of_work.outbox.claim_pending(
+                unit_of_work.connection,
+                worker_id="worker-a",
+                lease_duration=timedelta(seconds=30),
+                now=now,
+            )
+            self.assertEqual(len(claimed), 1)
         with self.database.transaction() as unit_of_work:
             self.assertTrue(
-                unit_of_work.outbox.mark_delivered(
-                    unit_of_work.connection, event.event_id, "broker"
+                unit_of_work.outbox.acknowledge(
+                    unit_of_work.connection,
+                    event.event_id,
+                    "broker",
+                    lease_token=claimed[0].lease_token,
+                    delivered_at=now,
+                    now=now,
                 )
             )
             self.assertFalse(
-                unit_of_work.outbox.mark_delivered(
-                    unit_of_work.connection, event.event_id, "broker"
+                unit_of_work.outbox.acknowledge(
+                    unit_of_work.connection,
+                    event.event_id,
+                    "broker",
+                    lease_token=claimed[0].lease_token,
+                    delivered_at=now,
+                    now=now,
                 )
             )
             self.assertEqual(unit_of_work.outbox.list_pending(unit_of_work.connection), ())
@@ -188,12 +238,9 @@ class SQLitePersistenceTests(unittest.TestCase):
     def test_outbox_requires_an_existing_event(self):
         with self.assertRaises(sqlite3.IntegrityError):
             with self.database.transaction() as unit_of_work:
-                unit_of_work.enqueue_outbox(
-                    DomainEvent.now(
-                        event_type="unpersisted", sequence=1, payload={}
-                    ).event_id,
-                    "broker",
-                )
+                unit_of_work.enqueue_outbox(DomainEvent.now(
+                    event_type="unpersisted", sequence=1, payload={}
+                ).event_id, "broker")
 
     def test_applied_migration_checksum_mismatch_fails_closed(self):
         connection = self.database._connect()

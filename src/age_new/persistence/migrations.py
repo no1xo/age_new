@@ -175,4 +175,15 @@ MIGRATIONS = (
             "CREATE INDEX operations_task_status_idx ON operations(task_id, status, created_at)",
         ),
     ),
+    Migration(
+        version=4,
+        migration_id="004_outbox_delivery_leases",
+        statements=(
+            "ALTER TABLE outbox ADD COLUMN lease_owner TEXT",
+            "ALTER TABLE outbox ADD COLUMN lease_token TEXT",
+            "ALTER TABLE outbox ADD COLUMN lease_until TEXT",
+            "ALTER TABLE outbox ADD COLUMN next_attempt_at TEXT",
+            "CREATE INDEX outbox_claim_idx ON outbox(status, next_attempt_at, lease_until, created_at)",
+        ),
+    ),
 )

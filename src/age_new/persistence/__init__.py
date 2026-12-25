@@ -7,7 +7,8 @@ from .database import (
     SQLiteDatabase,
     SQLiteUnitOfWork,
 )
-from .event_store import EventStore, OutboxRecord, OutboxRepository
+from .event_store import EventStore, OutboxLeaseConflict, OutboxRecord, OutboxRepository
+from .outbox_dispatcher import DispatchResult, EventTransport, OutboxDispatcher
 from .operation_journal import (
     IdempotencyConflict,
     OperationIntent,
@@ -23,7 +24,9 @@ __all__ = [
     "CheckpointIntegrityError",
     "CheckpointStore",
     "ConcurrencyConflict",
+    "DispatchResult",
     "EventStore",
+    "EventTransport",
     "IdempotencyConflict",
     "MigrationError",
     "MigrationIntegrityError",
@@ -32,6 +35,8 @@ __all__ = [
     "OperationRecord",
     "OperationStateConflict",
     "OperationStatus",
+    "OutboxDispatcher",
+    "OutboxLeaseConflict",
     "OutboxRecord",
     "OutboxRepository",
     "SQLiteDatabase",

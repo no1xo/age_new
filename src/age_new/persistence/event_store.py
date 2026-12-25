@@ -3,9 +3,10 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import json
 import sqlite3
+from uuid import uuid4
 from typing import Any
 
 from age_new.domain.events import DomainEvent, JSONValue
@@ -40,6 +41,10 @@ def _require_transaction(connection: sqlite3.Connection) -> None:
         raise RuntimeError("event and outbox writes require an active unit-of-work transaction")
 
 
+class OutboxLeaseConflict(RuntimeError):
+    """A worker attempted to acknowledge or release an expired/stale outbox lease."""
+
+
 @dataclass(frozen=True, slots=True)
 class OutboxRecord:
     event_id: EventId
@@ -49,6 +54,10 @@ class OutboxRecord:
     created_at: datetime
     delivered_at: datetime | None
     last_error: str | None
+    lease_owner: str | None = None
+    lease_token: str | None = None
+    lease_until: datetime | None = None
+    next_attempt_at: datetime | None = None
 
 
 class EventStore:
@@ -165,7 +174,29 @@ class EventStore:
 
 
 class OutboxRepository:
-    """Tracks external event delivery separately from the append-only Event Store."""
+    """Tracks external delivery with expiring claims and fencing tokens."""
+
+    @staticmethod
+    def _require_transaction(connection: sqlite3.Connection) -> None:
+        if not connection.in_transaction:
+            raise RuntimeError("outbox writes require an active unit-of-work transaction")
+
+    @staticmethod
+    def _aware(value: datetime, name: str) -> datetime:
+        if value.tzinfo is None or value.utcoffset() is None:
+            raise ValueError(f"{name} must be timezone-aware")
+        return value.astimezone(timezone.utc)
+
+    @staticmethod
+    def _validate_lease_key(
+        event_id: EventId, destination: str, lease_token: str
+    ) -> None:
+        if not isinstance(event_id, EventId):
+            raise TypeError("event_id must be EventId")
+        if not isinstance(destination, str) or not destination.strip():
+            raise ValueError("destination must be non-empty")
+        if not isinstance(lease_token, str) or not lease_token.strip():
+            raise ValueError("lease_token must be non-empty")
 
     def enqueue(
         self,
@@ -177,7 +208,7 @@ class OutboxRepository:
             raise TypeError("event_id must be EventId")
         if not isinstance(destination, str) or not destination.strip():
             raise ValueError("destination must be non-empty")
-        _require_transaction(connection)
+        self._require_transaction(connection)
         cursor = connection.execute(
             """
             INSERT INTO outbox (event_id, destination, created_at)
@@ -188,32 +219,128 @@ class OutboxRepository:
         )
         return cursor.rowcount == 1
 
-    def mark_delivered(
+    def claim_pending(
+        self,
+        connection: sqlite3.Connection,
+        *,
+        worker_id: str,
+        lease_duration: timedelta,
+        limit: int = 100,
+        now: datetime | None = None,
+    ) -> tuple[OutboxRecord, ...]:
+        self._require_transaction(connection)
+        if not isinstance(worker_id, str) or not worker_id.strip():
+            raise ValueError("worker_id must be non-empty")
+        if not isinstance(lease_duration, timedelta) or lease_duration <= timedelta(0):
+            raise ValueError("lease_duration must be a positive timedelta")
+        if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
+            raise ValueError("limit must be a positive integer")
+        current_time = self._aware(now or datetime.now(timezone.utc), "now")
+        current_iso = current_time.isoformat()
+        lease_until = (current_time + lease_duration).isoformat()
+        candidates = connection.execute(
+            """
+            SELECT event_id, destination FROM outbox
+            WHERE status = 'pending'
+              AND (next_attempt_at IS NULL OR next_attempt_at <= ?)
+              AND (lease_until IS NULL OR lease_until <= ?)
+            ORDER BY created_at ASC, event_id ASC, destination ASC
+            LIMIT ?
+            """,
+            (current_iso, current_iso, limit),
+        ).fetchall()
+
+        claimed = []
+        for candidate in candidates:
+            lease_token = str(uuid4())
+            cursor = connection.execute(
+                """
+                UPDATE outbox
+                SET lease_owner = ?, lease_token = ?, lease_until = ?, attempts = attempts + 1
+                WHERE event_id = ? AND destination = ? AND status = 'pending'
+                  AND (next_attempt_at IS NULL OR next_attempt_at <= ?)
+                  AND (lease_until IS NULL OR lease_until <= ?)
+                """,
+                (
+                    worker_id,
+                    lease_token,
+                    lease_until,
+                    candidate["event_id"],
+                    candidate["destination"],
+                    current_iso,
+                    current_iso,
+                ),
+            )
+            if cursor.rowcount == 1:
+                row = connection.execute(
+                    "SELECT * FROM outbox WHERE event_id = ? AND destination = ?",
+                    (candidate["event_id"], candidate["destination"]),
+                ).fetchone()
+                claimed.append(self._from_row(row))
+        return tuple(claimed)
+
+    def renew_lease(
         self,
         connection: sqlite3.Connection,
         event_id: EventId,
         destination: str,
         *,
+        lease_token: str,
+        lease_duration: timedelta,
+        now: datetime | None = None,
+    ) -> datetime:
+        self._require_transaction(connection)
+        self._validate_lease_key(event_id, destination, lease_token)
+        if not isinstance(lease_duration, timedelta) or lease_duration <= timedelta(0):
+            raise ValueError("lease_duration must be a positive timedelta")
+        current_time = self._aware(now or datetime.now(timezone.utc), "now")
+        new_expiry = current_time + lease_duration
+        cursor = connection.execute(
+            """
+            UPDATE outbox SET lease_until = ?
+            WHERE event_id = ? AND destination = ? AND status = 'pending'
+              AND lease_token = ? AND lease_until > ?
+            """,
+            (
+                new_expiry.isoformat(),
+                str(event_id),
+                destination,
+                lease_token,
+                current_time.isoformat(),
+            ),
+        )
+        if cursor.rowcount != 1:
+            raise OutboxLeaseConflict("outbox lease is missing, expired, or owned by another worker")
+        return new_expiry
+
+    def acknowledge(
+        self,
+        connection: sqlite3.Connection,
+        event_id: EventId,
+        destination: str,
+        *,
+        lease_token: str,
         delivered_at: datetime | None = None,
+        now: datetime | None = None,
     ) -> bool:
-        if not isinstance(event_id, EventId):
-            raise TypeError("event_id must be EventId")
-        if not isinstance(destination, str) or not destination.strip():
-            raise ValueError("destination must be non-empty")
-        _require_transaction(connection)
-        completed_at = delivered_at or datetime.now(timezone.utc)
-        if completed_at.tzinfo is None or completed_at.utcoffset() is None:
-            raise ValueError("delivered_at must be timezone-aware")
+        self._require_transaction(connection)
+        self._validate_lease_key(event_id, destination, lease_token)
+        current_time = self._aware(now or datetime.now(timezone.utc), "now")
+        completed_at = self._aware(delivered_at or current_time, "delivered_at")
         cursor = connection.execute(
             """
             UPDATE outbox
-            SET status = 'delivered', delivered_at = ?
+            SET status = 'delivered', delivered_at = ?,
+                lease_owner = NULL, lease_token = NULL, lease_until = NULL
             WHERE event_id = ? AND destination = ? AND status = 'pending'
+              AND lease_token = ? AND lease_until > ?
             """,
             (
-                completed_at.astimezone(timezone.utc).isoformat(),
+                completed_at.isoformat(),
                 str(event_id),
                 destination,
+                lease_token,
+                current_time.isoformat(),
             ),
         )
         if cursor.rowcount == 1:
@@ -224,7 +351,46 @@ class OutboxRepository:
         ).fetchone()
         if exists is None:
             raise KeyError("outbox delivery record does not exist")
-        return False
+        if exists["status"] == "delivered":
+            return False
+        raise OutboxLeaseConflict("outbox lease is missing, expired, or owned by another worker")
+
+    def release_for_retry(
+        self,
+        connection: sqlite3.Connection,
+        event_id: EventId,
+        destination: str,
+        *,
+        lease_token: str,
+        next_attempt_at: datetime,
+        error_code: str,
+        now: datetime | None = None,
+    ) -> None:
+        self._require_transaction(connection)
+        self._validate_lease_key(event_id, destination, lease_token)
+        current_time = self._aware(now or datetime.now(timezone.utc), "now")
+        retry_time = self._aware(next_attempt_at, "next_attempt_at")
+        if not isinstance(error_code, str) or not error_code.strip():
+            raise ValueError("error_code must be non-empty")
+        cursor = connection.execute(
+            """
+            UPDATE outbox
+            SET last_error = ?, next_attempt_at = ?,
+                lease_owner = NULL, lease_token = NULL, lease_until = NULL
+            WHERE event_id = ? AND destination = ? AND status = 'pending'
+              AND lease_token = ? AND lease_until > ?
+            """,
+            (
+                error_code,
+                retry_time.isoformat(),
+                str(event_id),
+                destination,
+                lease_token,
+                current_time.isoformat(),
+            ),
+        )
+        if cursor.rowcount != 1:
+            raise OutboxLeaseConflict("outbox lease is missing, expired, or owned by another worker")
 
     def list_pending(
         self, connection: sqlite3.Connection, *, limit: int = 100
@@ -240,19 +406,32 @@ class OutboxRepository:
             """,
             (limit,),
         ).fetchall()
-        return tuple(
-            OutboxRecord(
-                event_id=EventId(row["event_id"]),
-                destination=row["destination"],
-                status=row["status"],
-                attempts=row["attempts"],
-                created_at=datetime.fromisoformat(row["created_at"]),
-                delivered_at=(
-                    datetime.fromisoformat(row["delivered_at"])
-                    if row["delivered_at"] is not None
-                    else None
-                ),
-                last_error=row["last_error"],
-            )
-            for row in rows
+        return tuple(self._from_row(row) for row in rows)
+
+    @staticmethod
+    def _from_row(row: sqlite3.Row) -> OutboxRecord:
+        return OutboxRecord(
+            event_id=EventId(row["event_id"]),
+            destination=row["destination"],
+            status=row["status"],
+            attempts=row["attempts"],
+            created_at=datetime.fromisoformat(row["created_at"]),
+            delivered_at=(
+                datetime.fromisoformat(row["delivered_at"])
+                if row["delivered_at"] is not None
+                else None
+            ),
+            last_error=row["last_error"],
+            lease_owner=row["lease_owner"],
+            lease_token=row["lease_token"],
+            lease_until=(
+                datetime.fromisoformat(row["lease_until"])
+                if row["lease_until"] is not None
+                else None
+            ),
+            next_attempt_at=(
+                datetime.fromisoformat(row["next_attempt_at"])
+                if row["next_attempt_at"] is not None
+                else None
+            ),
         )
