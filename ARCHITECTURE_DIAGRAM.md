@@ -1,243 +1,381 @@
 # Age New — System Architecture Diagrams
 
-> Visual overview of the approved target architecture. These diagrams describe the design target, not implemented capabilities.
+> Visual overview of the approved target architecture. These diagrams describe logical contracts, not a claim that every target capability is implemented.
+>
+> **Implementation boundary:** See [Architecture alignment and implementation status](./docs/architecture-alignment-status.md). The diagrams are not a deployment or feature-completion checklist.
 
-## 1. System overview
+## 1. System overview and ownership boundaries
 
-```mermaid
+\`\`\`mermaid
 flowchart TB
-    U[User] --> UI[Browser / Application Chat UI]
-    UI --> TL[Tab & Conversation Lifecycle]
-    TL -->|No conversation| IDLE[Tab tracked lightly<br/>No Agent]
-    TL -->|Conversation started| AL[On-Demand Agent Lifecycle]
-    AL -->|No task yet| DORM[Logical Agent<br/>DORMANT]
-    AL -->|Explicit task| TR[Durable Task Runtime]
+    USER[User] --> UI[Browser / Application UI]
+    UI --> TAB[Tab and Page Lifecycle]
+    TAB --> CONV[Conversation Detection]
+    CONV -->|No conversation| OBS[Lightweight observation only]
+    CONV -->|Conversation starts| AGENT[Agent Runtime<br/>Logical Agent lifecycle]
+    AGENT -->|Explicit task intent| SUP[Supervisor<br/>Planning and coordination]
 
-    DORM -->|User gives task| TR
-    TR --> WF[Workflow / Task Graph<br/>Checkpoint · Retry · Recovery]
-    WF <--> SUP[Supervisor & Fair Scheduler]
-    SUP <--> AR[Agent Runtime<br/>Logical Agents + On-demand Workers]
+    SUP -->|Commands / assignment requests| TR[Durable Task Runtime<br/>Canonical task state · DAG · attempts · leases · checkpoints]
+    TR -->|State events / task facts| SUP
+    TR --> FQ[FairTaskScheduler<br/>Process-local ready admission]
+    FQ -->|Admission result| TR
+    TR --> XR[Execution Environment Runtime]
+    XR --> ADAPTERS[Execution adapters<br/>Browser · Remote Dev · Notebook · Local · Research · Media]
 
-    WF --> XR[Execution Environment Runtime]
-    XR --> BR[Browser Adapter]
-    XR --> DEV[Remote Development<br/>VS Code / Codespaces]
-    XR --> NB[Notebook / Compute<br/>Colab]
-    XR --> MAP[Maps / Research]
-    XR --> MED[Media / OCR / ASR]
-    XR --> LOCAL[Local Runtime]
-
-    AR <--> CTX[Context Engine / Context Graph]
-    WF <--> EVT[Event Runtime / Event Store]
-    CTX <--> P[(Persistence Layer)]
-    EVT <--> P
     CAP[Capability Registry] --> XR
-    POL[Policy Runtime<br/>Authorization & Safety] --> XR
+    POL[Policy Runtime<br/>Authorization · freshness · scope] -->|Decision and pre-execution recheck| XR
+    RG[Resource Governor<br/>CPU · RAM · VRAM · disk · network · sessions] -.->|Physical resource admission| TR
+    RG -.-> XR
+    RG -.-> AGENT
 
-    AR <--> HR[Hybrid Intelligence Runtime<br/>Model Registry + Inference Router]
-    HR --> LM[Local Models<br/>Classifier · Embedding · Reranker · Small LLM]
-    HR --> CM[Cloud / Hosted Models<br/>Advanced Reasoning]
-    HR <--> CE[Context & Token Economy]
+    AGENT --> CE[Context Engine / Context Compiler]
+    TR --> CE
+    EVT[(Event Store<br/>Canonical append-only history)] --> PROJ[Projection Builders]
+    PROJ --> GRAPH[Context Graph<br/>Rebuildable read projection]
+    PROJ --> RET[Retrieval / derived projections]
+    GRAPH --> CE
+    RET --> CE
+    CE --> INF[Context & Token Economy<br/>Token budget · provider quota · inference scheduling]
+    INF --> HR[Hybrid Intelligence Runtime<br/>Model Registry · Inference Router]
+    HR --> LOCAL[Local models]
+    HR --> CLOUD[Cloud / hosted models]
+    HR -->|Typed result + provenance| AGENT
 
-    RG[Resource Governor<br/>CPU · RAM · VRAM · Tokens · Quotas]
-    RG -. resource budgets .-> AR
-    RG -. resource budgets .-> XR
-    RG -. resource budgets .-> HR
-    RG -. backpressure / admission .-> SUP
-
-    classDef user fill:#e8f0fe,stroke:#4b78c2,color:#172b4d
-    classDef core fill:#e9f5ec,stroke:#4d9462,color:#173b24
-    classDef runtime fill:#fff3df,stroke:#c28a32,color:#4a3210
-    classDef store fill:#f1eafe,stroke:#8966b3,color:#302047
-    class U,UI user
-    class TR,WF,SUP,AR,AL,CTX,EVT,CAP,POL,CE,RG core
-    class XR,BR,DEV,NB,MAP,MED,LOCAL,HR,LM,CM runtime
-    class P store
-```
-
-## 2. Tab, Agent and Task lifecycle
-
-A tab does not automatically create an Agent. A conversation creates a primary logical Agent; the Supervisor may coordinate multiple subordinate Agents under the same tab/conversation. An explicit task activates execution. Task lifetime is independent of tab and Agent lifetime.
-
-```mermaid
-stateDiagram-v2
-    [*] --> TAB_IDLE
-    TAB_IDLE --> CONVERSATION_OPEN: User starts chat
-    CONVERSATION_OPEN --> AGENT_DORMANT: Create logical Agent
-    AGENT_DORMANT --> AGENT_ACTIVE: User assigns task
-    AGENT_ACTIVE --> TASK_RUNNING: Task admitted
-    TASK_RUNNING --> AGENT_DORMANT: Task complete / waiting
-    TASK_RUNNING --> TASK_WAITING: External or user wait
-    TASK_WAITING --> TASK_RUNNING: Event / user response
-    TASK_RUNNING --> TASK_RECOVERY: Worker or runtime failure
-    TASK_RECOVERY --> TASK_RUNNING: Checkpoint restored
-    TASK_RECOVERY --> TASK_FAILED: Recovery impossible
-    AGENT_DORMANT --> AGENT_TERMINATED: Conversation closed / retention policy
-    AGENT_ACTIVE --> AGENT_DORMANT: Worker released
-    TASK_RUNNING --> TASK_CANCELLED: User / policy cancellation
-    TASK_RUNNING --> TASK_SUCCEEDED: Acceptance criteria met
-```
-
-**Identity boundaries:** `tab_id`, `conversation_id`, `agent_id`, `task_id`, and `execution_session_id` are distinct. Closing a tab does not implicitly cancel an independent remote task. Task lifecycle state and verification outcome are separate: verification has criterion-level statuses (`not_started`, `pending`, `passed`, `failed`, `inconclusive`, `not_run`); `Succeeded` requires every mandatory criterion to be `passed` and all side effects reconciled.
-
-## 3. Long-running task execution
-
-```mermaid
-flowchart LR
-    REQ[User goal] --> PLAN[Plan + acceptance criteria]
-    PLAN --> ADMIT[Policy check + resource admission]
-    ADMIT --> QUEUE[Bounded task queue]
-    QUEUE --> ASSIGN[Assign worker / capability]
-    ASSIGN --> EXEC[Execute in selected environment]
-    EXEC --> OBS[Events + evidence + artifacts]
-    OBS --> CHECK{Step complete?}
-    CHECK -->|No| SAVE[Checkpoint durable state]
-    SAVE --> WAIT[Wait for event / bounded retry]
-    WAIT --> EXEC
-    CHECK -->|Yes| VALIDATE[Validate result against criteria]
-    VALIDATE -->|Pass| DONE[Persist result]
-    VALIDATE -->|Fail| PLAN
-    EXEC -->|Failure / disconnect| REC[Reconcile remote state]
-    REC --> RESTORE[Restore checkpoint / reassign]
-    RESTORE --> EXEC
-```
-
-Side-effecting actions require idempotency keys and remote-state reconciliation. Do not assume exactly-once execution.
-
-## 4. Hybrid intelligence and resource control
-
-```mermaid
-flowchart TB
-    TASK[Task / Agent request] --> COMP[Context Compiler<br/>Relevant memory + evidence + token budget]
-    COMP --> ROUTER[Inference Router]
-    REG[Model Registry<br/>Capabilities · Versions · License · Hardware] --> ROUTER
-    ROUTER --> RULES[Deterministic rules / policy]
-    ROUTER --> CLASS[Local classifier / intent model]
-    ROUTER --> EMB[Local embedding / reranker]
-    ROUTER --> SMALL[Local small LLM]
-    ROUTER --> LARGE[Cloud or capable local LLM]
-    CLASS --> RESULT[Typed result + provenance]
-    EMB --> RESULT
-    SMALL --> RESULT
-    LARGE --> RESULT
-    RULES --> RESULT
-
-    GOV[Resource Governor<br/>CPU · RAM · VRAM · RPM · TPM · Concurrency]
-    GOV -. admission / quotas .-> ROUTER
-    GOV -. model load / eviction .-> CLASS
-    GOV -. model load / eviction .-> EMB
-    GOV -. model load / eviction .-> SMALL
-    GOV -. budgets .-> LARGE
-    RESULT --> VALID[Validation / confidence / abstention]
-    VALID --> OUT[Agent / Task Runtime]
-```
-
-Policy authorization is deterministic and separate from model routing. Model confidence is not permission and is not a correctness guarantee.
-
-## 5. Shared reliability and data plane
-
-```mermaid
-flowchart LR
-    PRODUCERS[Tabs · Agents · Tasks · Adapters] --> INGEST[Event Ingestion]
-    INGEST --> ORDER[Sequence + Causality + Deduplication]
-    ORDER --> STORE[(Durable Event Store)]
-    ORDER --> SNAP[Snapshots / Checkpoints]
-    STORE --> GRAPH[Context Graph / Retrieval]
-    SNAP --> REC[Recovery / Reconciliation]
-    GRAPH --> COMP[Context Compiler]
-    REC --> TASK[Durable Task Runtime]
-    TASK --> PRODUCERS
-
-    GOV[Resource Governor] -. bounded queues / backpressure .-> INGEST
-    ISO[Bulkheads · Circuit Breakers · Fair Scheduling] -. isolation .-> TASK
-```
-
-Large DOM, media, notebook and workspace payloads are stored as artifacts; events carry references and provenance rather than embedding large payloads.
-
-## 6. One tab, multiple Agents, shared harness
-
-```mermaid
-flowchart TB
-    TAB[Single Browser Tab / Conversation] --> SUP[Supervisor]
-    SUP --> A1[Research Agent]
-    SUP --> A2[Coding Agent]
-    SUP --> A3[Test Agent]
-    SUP --> A4[Review Agent]
-
-    A1 --> T1[Task A]
-    A2 --> T2[Task B]
-    A3 --> T3[Task C]
-    A4 --> T4[Task D]
-
-    T1 --> TR[Durable Task Runtime<br/>Authoritative task state · attempts · leases]
-    T2 --> TR
-    T3 --> TR
-    T4 --> TR
-
-    TR --> GOV[Resource Governor<br/>Admission · reservations]
-    TR --> XR[Execution Runtime]
-    XR --> LOCK[Resource arbitration<br/>Workspace · files · terminal · tab · session]
-    POL[Policy Runtime<br/>Authorization + freshness recheck] --> XR
-    XR --> EVID[Execution evidence + artifacts]
-    EVID --> VERIFY[Independent verification]
-    VERIFY --> RESULT[Task result + provenance]
-    RESULT --> TR
-
-    classDef agent fill:#e9f5ec,stroke:#4d9462,color:#173b24
-    classDef runtime fill:#fff3df,stroke:#c28a32,color:#4a3210
-    classDef store fill:#f1eafe,stroke:#8966b3,color:#302047
-    class A1,A2,A3,A4 agent
-    class SUP,GOV,XR,LOCK,POL,VERIFY runtime
-    class TR,EVID,RESULT store
-```
-
-The tab is a user-interface and observation scope, not an Agent container with a fixed cardinality. Agents have separate identities, task scopes and private working memory. Parallel work is allowed only across independent tasks and safely partitioned resources. Conflicting writes and UI actions are serialized through leases/fencing. Agent assertions are not completion evidence; the harness requires acceptance-criteria verification.
-
-## 7. Data integrity, memory, observability and persistence
-
-```mermaid
-flowchart TB
-    DOMAIN[Canonical domain owners<br/>Task · Agent · Memory · Artifact] --> TX[Single transaction boundary<br/>Domain state + Event Store append + Outbox row]
-    HIST --> PROJ[Idempotent projection consumers]
-    HIST --> REPLAY[Registered event-to-projection builder]
-    PROJ --> ACTIVE[Active projection generation]
-    PROJ --> BUILD[Building generation · dual-write]
-    REPLAY --> BUILD
-    BUILD --> VALIDATE[Complete event receipts · watermark · digest]
-    VALIDATE --> SWITCH[Atomic active-generation pointer]
-    SWITCH --> ACTIVE
-    ACTIVE --> GRAPH[Context Graph<br/>Typed nodes/edges · provenance · temporal validity]
-    PROJ --> SEARCH[Retrieval / summaries / embeddings]
-    GRAPH --> CTX[Context Compiler]
-    SEARCH --> CTX
-    MEM[Versioned memory records<br/>Scope · evidence · conflict state] --> TX
-    MEM --> DEL[Deletion / retention tombstones]
-    DEL --> SEARCH
-    DEL --> GRAPH
-
-    TX --> DB[(Transactional persistence)]
-    MEM --> TX
-    DB --> HIST[Append-only Event Store history]
-    DB --> OUTBOX[Outbox delivery rows]
+    DOMAIN[Canonical domain owners] --> TX[Transactional persistence boundary]
+    TX --> DB[(Persistence Layer)]
+    TX --> EVT
+    TX -. optional external delivery .-> OUTBOX[(Transactional Outbox)]
     OUTBOX --> DISP[Outbox dispatcher]
-    DISP --> BUS[External event transport]
-    BUS --> PROJ
+    DISP --> BUS[External transport / subscribers]
 
-    ART[Immutable artifacts + hashes] --> DB
-    DB --> MIG[Versioned migrations<br/>Expand · backfill · validate · contract]
-    DB --> BACKUP[Verified backup / restore]
-    BACKUP --> DEL
+    classDef canonical fill:#e9f5ec,stroke:#4d9462,color:#173b24
+    classDef runtime fill:#fff3df,stroke:#c28a32,color:#4a3210
+    classDef storage fill:#f1eafe,stroke:#8966b3,color:#302047
+    class TR,EVT,DOMAIN,TX canonical
+    class SUP,AGENT,FQ,XR,ADAPTERS,CAP,POL,RG,CE,INF,HR runtime
+    class DB,OUTBOX,GRAPH,RET storage
+\`\`\`
 
-    TRACE[Trace context + correlation] -.-> OBS[Logs · metrics · traces]
-    TASK -.-> OBS
-    PROJ -.-> OBS
-    DB -.-> OBS
-    EXEC[Execution adapters] -.-> OBS
-```
+**Ownership rules**
 
-Canonical domain records remain authoritative; graph/search/summary/embedding are rebuildable projections. Context Graph rebuilds use an isolated generation: replay and live projection writes populate the candidate without changing active reads; activation occurs only after every Event Store record has a projection receipt. The source watermark and deterministic receipt digest are recorded with the generation. The active-generation pointer changes in one transaction, and the previous generation remains available for read-only inspection. Projection consumers use explicit event-to-graph builders; infrastructure does not infer event semantics. The domain state update, append-only Event Store record and (when external delivery is needed) outbox row commit in one database transaction. The outbox dispatcher delivers committed events at least once; consumers deduplicate. Event Store is the durable event history, while outbox rows track transport delivery and are not a second event store.
+- Durable Task Runtime is the sole owner of task/workflow state, attempts, leases, checkpoints and task transitions. Supervisor plans and coordinates through Task Runtime commands; it does not write task state directly.
+- FairTaskScheduler is bounded, process-local ready-task admission. It is not a durable queue or a second task-state owner. Durable READY/QUEUED records are the recovery source.
+- Resource Governor owns physical/remote resource admission and reservations (CPU, RAM, VRAM, disk, network, browser/session and remote compute capacity). It does not authorize actions or schedule provider tokens.
+- Context & Token Economy owns inference-request context budgets, provider/model quotas, rate limits and bounded inference concurrency. It does not own workflow/task scheduling or physical resource admission.
+- Policy Runtime decides whether an action is authorized. Resource availability, model confidence and scheduler admission are not authorization.
+- Event Store is canonical event history. Context Graph, retrieval, summaries and embeddings are derived projections. Projection builders consume canonical events; agents do not mutate graph state directly.
+- Domain state, Event Store append and any required Outbox row share one database transaction. Outbox tracks external delivery; it is not a second event store.
 
-Memory corrections append versions, unresolved conflicts remain explicit, and deletion tombstones immediately deny reads while asynchronous projection/artifact cleanup completes. Backup retention is bounded by deployment policy; restore replays tombstones and completes deletion reconciliation before read/write access is enabled. A tombstone alone does not claim physical erasure from an unexpired immutable backup. Database and artifact storage are not assumed to share an atomic transaction. Observability is separate from security audit and does not become a source of domain truth.
+## 2. Independent lifecycle models
+
+Tab, Page, Conversation, Agent, Task and Execution Session have distinct identities and lifecycles. The diagrams below deliberately do not combine them into one state machine.
+
+### 2.1 Tab, Page and Conversation boundary
+
+\`\`\`mermaid
+flowchart LR
+    TAB[Tab identity: tab_id<br/>OPEN / CLOSED] --> PAGE[Page identity: page_id<br/>navigation/document lifecycle]
+    PAGE --> DETECT[Conversation detection]
+    DETECT -->|No conversation| LIGHT[Lightweight observation<br/>No Agent required]
+    DETECT -->|Conversation begins| CONV[Conversation identity: conversation_id]
+    CONV --> AGENT[Create or attach logical Agent]
+    TAB -. tab close does not imply task cancellation .-> TASK[Independent task_id]
+\`\`\`
+
+A model/provider change alone does not create a new conversation or context identity. A tab is an interface/observation scope, not a task container. Closing a tab does not implicitly cancel an independently running task.
+
+### 2.2 Agent lifecycle
+
+\`\`\`mermaid
+stateDiagram-v2
+    [*] --> DORMANT: Logical Agent created for conversation
+    DORMANT --> ACTIVE: Task assigned / work required
+    ACTIVE --> DORMANT: Worker released / no active work
+    ACTIVE --> BLOCKED: Agent-level dependency or capability block
+    BLOCKED --> ACTIVE: Block resolved
+    DORMANT --> SUSPENDED: Conversation or retention policy
+    ACTIVE --> SUSPENDED: Safe suspension
+    BLOCKED --> SUSPENDED: Safe suspension
+    SUSPENDED --> DORMANT: Resume
+    DORMANT --> TERMINATED: Retention / explicit lifecycle decision
+    SUSPENDED --> TERMINATED: Retention / explicit lifecycle decision
+\`\`\`
+
+Agent identity, private working memory and lifecycle belong to Agent Runtime. Physical worker process/thread lifetime is separate; a dormant logical Agent does not require a continuously running process. Agent-to-agent coordination uses typed messages/events or Supervisor; one Agent cannot directly mutate another Agent's private state.
+
+### 2.3 Durable Task lifecycle — normative transition graph
+
+\`\`\`mermaid
+stateDiagram-v2
+    [*] --> Created
+    Created --> Planned
+    Created --> Cancelled
+    Planned --> Ready
+    Planned --> Blocked
+    Planned --> Cancelled
+    Ready --> Queued
+    Ready --> Blocked
+    Ready --> Cancelled
+    Ready --> TimedOut
+    Queued --> Assigned
+    Queued --> Blocked
+    Queued --> Cancelled
+    Queued --> TimedOut
+    Assigned --> Running
+    Assigned --> Queued
+    Assigned --> Blocked
+    Assigned --> Cancelled
+    Assigned --> TimedOut
+    Running --> WaitingExternal
+    Running --> WaitingUser
+    Running --> Blocked
+    Running --> Checkpointing
+    Running --> Recovering
+    Running --> Succeeded
+    Running --> Failed
+    Running --> Cancelled
+    Running --> TimedOut
+    WaitingExternal --> Ready
+    WaitingExternal --> Running
+    WaitingExternal --> Blocked
+    WaitingExternal --> Cancelled
+    WaitingExternal --> TimedOut
+    WaitingUser --> Ready
+    WaitingUser --> Running
+    WaitingUser --> Blocked
+    WaitingUser --> Cancelled
+    WaitingUser --> TimedOut
+    Blocked --> Ready
+    Blocked --> Failed
+    Blocked --> Cancelled
+    Blocked --> TimedOut
+    Checkpointing --> Running
+    Checkpointing --> Recovering
+    Checkpointing --> Failed
+    Checkpointing --> Cancelled
+    Checkpointing --> TimedOut
+    Recovering --> Ready
+    Recovering --> Running
+    Recovering --> Blocked
+    Recovering --> Failed
+    Recovering --> Cancelled
+    Recovering --> TimedOut
+    Succeeded --> [*]
+    Failed --> [*]
+    Cancelled --> [*]
+    TimedOut --> [*]
+\`\`\`
+
+The graph reproduces the normative transition table in [ARCHITECTURE.md §7.1.1](./ARCHITECTURE.md). Task Runtime validates current state, attempt/lease/fencing token, deadline, dependencies and policy preconditions before committing each transition. Terminal states are immutable; a new execution after termination is a new related task, not a reopened terminal task.
+
+### 2.4 Verification outcome — independent of Task state
+
+\`\`\`mermaid
+flowchart TD
+    CRIT[Acceptance criterion] --> NS[not_started]
+    NS --> P[pending]
+    P -->|Evidence checked and criterion passes| PASS[passed]
+    P -->|Executed check fails| FAIL[failed]
+    P -->|Evidence ambiguous / insufficient| INC[inconclusive]
+    NS --> NR[not_run<br/>Reason required]
+    P --> NR
+    PASS --> AGG[Task-level aggregate]
+    FAIL --> AGG
+    INC --> AGG
+    NR --> AGG
+    AGG -->|All mandatory criteria passed| ELIGIBLE[Verification aggregate passed]
+    AGG -->|Any failed / inconclusive / not_run| NOTPASS[Not verified as successful]
+\`\`\`
+
+Verification records are criterion-level and independent of Task state. Blocked is a Task state, never a verification outcome. Succeeded requires every mandatory criterion to be passed, all required evidence to be present, and every side effect to be reconciled. Agent assertions alone are not verification evidence.
+
+## 3. Long-running task execution and side-effect safety
+
+\`\`\`mermaid
+flowchart TD
+    GOAL[User goal + scope + acceptance criteria] --> PLAN[Supervisor proposes plan]
+    PLAN --> DURABLE[Task Runtime validates and persists task graph]
+    DURABLE --> ADMIT{Independent admission gates}
+    ADMIT --> POLICY[Policy Runtime: authorization / approval]
+    ADMIT --> RESOURCE[Resource Governor: physical capacity]
+    ADMIT --> DEP[Task Runtime: dependencies / lease / deadline]
+    POLICY --> READY{All required gates pass?}
+    RESOURCE --> READY
+    DEP --> READY
+    READY -->|No| WAIT[Blocked / WaitingUser / WaitingExternal]
+    WAIT -->|Relevant event or user response| DURABLE
+    READY -->|Yes| QUEUE[FairTaskScheduler<br/>bounded process-local admission]
+    QUEUE --> ASSIGN[Task Runtime commits attempt + lease + fencing token]
+    ASSIGN --> WORKER[Agent Runtime supplies scoped worker]
+    WORKER --> PRECHECK[Executor rechecks policy decision,<br/>scope, freshness and fencing]
+    PRECHECK -->|Stale / denied| REJECT[Reject action; refresh / re-authorize]
+    PRECHECK -->|Valid| EXEC[Execution adapter operation]
+    EXEC --> JOURNAL[Operation ID + idempotency key<br/>operation journal]
+    JOURNAL --> EVIDENCE[Persist events, evidence and artifact refs]
+    EVIDENCE --> VERIFY[Independent criterion verification]
+    VERIFY -->|All mandatory criteria passed<br/>and effects reconciled| SUCCEED[Task Runtime commits Succeeded]
+    VERIFY -->|Failed criterion| REPLAN[Fail / bounded replan by policy]
+    EXEC -->|Disconnect / ambiguous result| UNKNOWN[outcome_unknown]
+    UNKNOWN --> RECON[Reconcile remote state]
+    RECON -->|Known applied| EVIDENCE
+    RECON -->|Known not applied and retry safe| RETRY[New safe attempt]
+    RECON -->|Still ambiguous / unsafe| BLOCK[Blocked / user escalation]
+    RETRY --> ASSIGN
+    REPLAN --> DURABLE
+\`\`\`
+
+Exactly-once external side effects are not assumed. Side-effecting operations require idempotency metadata and remote-state reconciliation. outcome_unknown is not a success or retry instruction: a non-idempotent operation must not be blindly repeated. A late result from a stale worker cannot overwrite state owned by a newer fencing token.
+
+## 4. Hybrid intelligence, inference scheduling and resource governance
+
+\`\`\`mermaid
+flowchart TB
+    REQUEST[Agent / Task inference request] --> COMP[Context Compiler<br/>Relevant evidence + scope + token budget]
+    COMP --> BUDGET[Context & Token Economy<br/>Token counting · truncation · provider quotas]
+    BUDGET --> SCHED[Inference Scheduler<br/>RPM / TPM / concurrency · deadlines · retry]
+    REG[Model Registry<br/>Capability · version · modality · license · hardware] --> ROUTER[Model / Inference Router]
+    SCHED --> ROUTER
+    ROUTER --> RULE[Deterministic rules]
+    ROUTER --> LOCAL[Local classifier / embedding / reranker / small LLM]
+    ROUTER --> HOSTED[Hosted or capable local model]
+    RULE --> VALID[Schema / provenance / confidence validation]
+    LOCAL --> VALID
+    HOSTED --> VALID
+    VALID --> RESULT[Typed result + provenance + uncertainty]
+    RESULT --> AGENT[Agent / Task Runtime]
+
+    RG[Resource Governor<br/>CPU · RAM · VRAM · disk · network · runtime sessions]
+    RG -. physical capacity and model-load admission .-> ROUTER
+    RG -. resource reservations .-> SCHED
+    POLICY[Policy Runtime] --> ACTION[Controlled action executor]
+    AGENT -->|Proposed action / tool request| ACTION
+    RESULT -. model confidence is not permission .-> POLICY
+\`\`\`
+
+Resource Governor manages physical/remote resource capacity. Context & Token Economy manages inference budgets, provider limits and inference concurrency. Policy authorization is deterministic and enforced at the execution boundary; model confidence, routing choice or resource admission never grants permission.
+
+## 5. Event, transaction and projection plane
+
+\`\`\`mermaid
+flowchart TB
+    OWNER[Canonical domain owner<br/>Task · Agent · Memory · Artifact metadata] --> TX[One database transaction]
+    TX --> STATE[(Canonical domain state)]
+    TX --> EVENT[(Append-only Event Store)]
+    TX -->|Only when external delivery is required| OUTBOX[(Transactional Outbox)]
+
+    EVENT --> REPLAY[Versioned event-to-projection builders]
+    EVENT --> LIVE[Idempotent live projection consumers]
+    REPLAY --> CANDIDATE[Candidate projection generation]
+    LIVE --> CANDIDATE
+    CANDIDATE --> RECEIPTS[Per-event receipts<br/>watermark · deterministic digest]
+    RECEIPTS --> COMPLETE{Complete source-event coverage?}
+    COMPLETE -->|No| KEEP[Keep current active generation]
+    COMPLETE -->|Yes| SWITCH[Atomic active-generation pointer switch]
+    SWITCH --> GRAPH[Context Graph]
+    SWITCH --> DERIVED[Retrieval · summaries · embeddings]
+    GRAPH --> CONTEXT[Context Compiler]
+    DERIVED --> CONTEXT
+
+    OUTBOX --> DISPATCH[Outbox dispatcher]
+    DISPATCH --> TRANSPORT[External transport]
+    TRANSPORT --> CONSUMERS[External consumers<br/>deduplicate deliveries]
+
+    TOMBSTONE[Durable tombstone journal] --> REPLAYDEL[Deletion replay / reference revocation]
+    STATE --> REPLAYDEL
+    REPLAYDEL --> GRAPH
+    REPLAYDEL --> DERIVED
+    REPLAYDEL --> ARTREF[Artifact reference revocation]
+\`\`\`
+
+The Event Store is canonical event history and the projection-rebuild source. Outbox rows exist only for required external delivery and are committed atomically with domain state and the event; dispatch is at-least-once and consumers deduplicate. The Outbox is not replayed as the canonical domain event stream. Context Graph and all derived retrieval products are rebuildable projections, never canonical owners. Candidate projection activation requires complete event receipts, a source watermark and deterministic digest; the active pointer changes atomically only after validation.
+
+Memory deletion immediately denies normal reads and revokes references. Projection cleanup and physical artifact purge are separate asynchronous/operational steps; a tombstone does not prove physical erasure from retained immutable backups.
+
+## 6. Multi-agent shared harness and ownership
+
+\`\`\`mermaid
+flowchart TB
+    TAB[Tab / Conversation scope] --> SUP[Supervisor]
+    SUP -->|Typed task assignment| TR[Durable Task Runtime]
+    SUP <-->|Typed messages / events| AGENTS[Agent Runtime]
+    AGENTS --> A1[Research Agent]
+    AGENTS --> A2[Build Agent]
+    AGENTS --> A3[Test Agent]
+    AGENTS --> A4[Review Agent]
+    TR --> T1[Task A · attempt / lease]
+    TR --> T2[Task B · attempt / lease]
+    TR --> T3[Task C · attempt / lease]
+    TR --> T4[Task D · attempt / lease]
+    A1 -->|Own assigned scope| T1
+    A2 -->|Own assigned scope| T2
+    A3 -->|Own assigned scope| T3
+    A4 -->|Own assigned scope| T4
+    TR --> GOV[Resource Governor]
+    TR --> XR[Execution Runtime]
+    XR --> LOCK[Workspace / file / terminal / tab / session arbitration]
+    POLICY[Policy Runtime] -->|Authorize + freshness + fencing recheck| XR
+    XR --> EVID[Evidence + artifact references]
+    EVID --> VERIFY[Independent verification]
+    VERIFY -->|Criterion results| TR
+\`\`\`
+
+Agents have distinct identities, private working memory, capabilities and task scopes. They coordinate through Supervisor or typed messages/events; they do not mutate another Agent's private state. The tab is an observation/UI scope, not an Agent container. Parallel execution is allowed only for independent tasks with safely partitioned resources; conflicting writes and UI actions are serialized by ownership/lease/fencing.
+
+## 7. Backup, restore, deletion and deployment recovery
+
+\`\`\`mermaid
+flowchart TD
+    subgraph BACKUP[Verified backup publication]
+      PIN[Create durable backup pins] --> SNAP[SQLite online snapshot]
+      SNAP --> MANIFEST[Derive exact artifact manifest from snapshot]
+      MANIFEST --> COPY[Verify and publish immutable artifact bytes]
+      COPY --> PUB[Publish snapshot + metadata sidecar]
+      PUB --> COMPLETE[Mark backup pin set complete]
+      JOURNAL[Tombstone journal + head anchor] --> RETAIN[Independent durable backup]
+    end
+
+    subgraph RESTORE[Isolated restore and cutover]
+      QUIESCE[Quiesce writers and purge orchestration] --> LOCK[Acquire stable maintenance-control DB lock]
+      LOCK --> CHECK[Validate snapshot, metadata, schema and manifest]
+      CHECK --> STAGE[Stage and verify required artifact bytes]
+      STAGE --> DBRESTORE[Restore DB and replay tombstone journal]
+      DBRESTORE --> RECON[Reconcile deletion and artifact references]
+      RECON --> GRAPH[Rebuild all required derived projections]
+      GRAPH --> VALIDATE[Deployment-specific recovery validation]
+      VALIDATE --> CUTOVER[Switch active DB / object-store pointers]
+      CUTOVER --> RELEASE[Release same lock owner]
+      RELEASE --> TRAFFIC[Enable application traffic]
+    end
+
+    subgraph DELETE[Deletion and physical purge]
+      DEL[Authorized logical deletion] --> TOMBSTONE[Durable tombstone + immediate read denial]
+      TOMBSTONE --> REVOKE[Revoke owned artifact references]
+      REVOKE --> CLEAN[Reconcile derived projections]
+      CLEAN --> ELIGIBLE{No active refs, retention obligation,<br/>backup pin or restore requirement?}
+      ELIGIBLE -->|No| RETAINOBJ[Retain bytes; retry after obligations expire]
+      ELIGIBLE -->|Yes| PURGE[Explicit bounded purge worker<br/>stable maintenance lock]
+      PURGE --> ERASED[Verified physical deletion + catalog completion]
+    end
+\`\`\`
+
+The maintenance-control SQLite database is a stable coordination file separate from the artifact catalog and restored application database. It must not be replaced during restore; every purge worker and restore coordinator for the object store must use the same file. The lock is held through validation and external cutover, then released by the same owner. It is non-expiring and fail-closed after a crash. Purge remains explicit and on-demand; no scheduler is implied.
+
+A successful SQLite restore alone is not ready-to-serve recovery. Required artifact bytes must be verified and staged before database publication; tombstones must be replayed; deletion/reference state and all required projections must be reconciled; deployment checks must pass before traffic is enabled. Backup retention is deployment policy. A tombstone does not claim physical erasure from an unexpired immutable backup.
+
+## 8. Observability and security audit boundaries
+
+\`\`\`mermaid
+flowchart LR
+    RUNTIME[Runtime components] -. traces / metrics / operational logs .-> OBS[Operational observability]
+    POLICY[Policy decisions] --> AUDIT[Security audit records]
+    AUTH[Authentication / authorization events] --> AUDIT
+    EXEC[Privileged execution / approval events] --> AUDIT
+    OBS -. correlation IDs only; not source of truth .-> DIAG[Diagnostics]
+    AUDIT --> RETAIN[Restricted audit retention / review]
+\`\`\`
+
+Operational logs, metrics and traces are not canonical domain state and are not a substitute for security audit records. Neither observability nor audit telemetry may silently become the source of task, memory or event truth.
 
 ---
 
-**Reading order:** Start with the system overview, then lifecycle, long-running execution, model routing, shared reliability/data plane, and the single-tab multi-agent harness.
+**Reading order:** System ownership → independent lifecycles → execution safety → inference/resource separation → event/projection plane → multi-agent harness → backup/recovery/deletion → observability/audit.
