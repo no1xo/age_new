@@ -44,8 +44,21 @@ class CircuitBreakerDispatchTests(unittest.TestCase):
             (ModelModality.TEXT,), (ModelModality.TEXT,),
         )
         context = CompiledContext(
-            "hello", ("runtime",), (), (), (), (), (), 1, 80, 10, 10,
-            "tokenizer-v1", True, True, None,
+            text="hello",
+            included_segment_ids=("runtime",),
+            omitted_segment_ids=(),
+            included_evidence_ids=(),
+            omitted_evidence_ids=(),
+            included_source_refs=(),
+            omitted_source_refs=(),
+            input_tokens=1,
+            available_input_tokens=80,
+            reserved_output_tokens=10,
+            safety_margin_tokens=10,
+            tokenizer_id="tokenizer-v1",
+            token_count_exact=True,
+            complete=True,
+            incomplete_reason=None,
         )
         self.request = InferenceRequest("request-circuit", model.model_id, context, 10)
         usage = TokenUsageRecord(
