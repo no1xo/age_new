@@ -144,6 +144,54 @@ class EventStore:
         ).fetchall()
         return tuple(self._from_row(row) for row in rows)
 
+    def list_for_tab(
+        self,
+        connection: sqlite3.Connection,
+        tab_id: TabId,
+        *,
+        after_sequence: int = 0,
+        limit: int = 100,
+    ) -> tuple[DomainEvent, ...]:
+        if not isinstance(tab_id, TabId):
+            raise TypeError("tab_id must be TabId")
+        if (
+            isinstance(after_sequence, bool) or not isinstance(after_sequence, int)
+            or isinstance(limit, bool) or not isinstance(limit, int)
+            or after_sequence < 0 or limit < 1
+        ):
+            raise ValueError("after_sequence must be >= 0 and limit must be positive")
+        rows = connection.execute(
+            """
+            SELECT * FROM events
+            WHERE tab_id = ?
+              AND event_type = 'browser.observation_received'
+              AND task_id IS NULL
+              AND sequence > ?
+            ORDER BY sequence ASC, event_id ASC
+            LIMIT ?
+            """,
+            (str(tab_id), after_sequence, limit),
+        ).fetchall()
+        return tuple(self._from_row(row) for row in rows)
+
+    def latest_browser_observation_for_tab(
+        self, connection: sqlite3.Connection, tab_id: TabId,
+    ) -> DomainEvent | None:
+        if not isinstance(tab_id, TabId):
+            raise TypeError("tab_id must be TabId")
+        row = connection.execute(
+            """
+            SELECT * FROM events
+            WHERE tab_id = ?
+              AND event_type = 'browser.observation_received'
+              AND task_id IS NULL
+            ORDER BY sequence DESC, event_id DESC
+            LIMIT 1
+            """,
+            (str(tab_id),),
+        ).fetchone()
+        return self._from_row(row) if row is not None else None
+
     @staticmethod
     def _from_row(row: sqlite3.Row) -> DomainEvent:
         payload: Mapping[str, JSONValue] | None = None
