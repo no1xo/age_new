@@ -1,5 +1,5 @@
 import unittest
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from age_new.context_compiler import CompiledContext
 from age_new.domain.ids import ModelId
@@ -30,6 +30,11 @@ class ModelRegistryTests(unittest.TestCase):
             max_output_tokens=30, tokenizer_id="test-tokenizer-v1",
             capabilities=(ModelCapability.TEXT_GENERATION, ModelCapability.TOOL_CALLING),
             input_modalities=(ModelModality.TEXT,), output_modalities=(ModelModality.TEXT,),
+        )
+        self.response = InferenceResponse(
+            request_ref="request-1", model_id=self.model.model_id,
+            provider_request_ref="provider-request-1", output_text="answer",
+            finish_reason="stop", usage=self.usage(), received_at=self.now,
         )
 
     def context(self, **overrides):
