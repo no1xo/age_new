@@ -363,6 +363,10 @@ class SQLiteUnitOfWork:
                 for item in entries
             ):
                 raise TombstoneJournalError("existing database tombstone has no durable journal entry")
+            self.artifacts.revoke_references_for_owner(
+                self.connection, owner_type="memory", owner_id=str(memory_id),
+                revoked_at=latest.created_at,
+            )
             return latest
 
         version = latest.record_version + 1
@@ -402,6 +406,10 @@ class SQLiteUnitOfWork:
             raise
         self._tombstone_journal_pending = True
         self.memories.append(self.connection, tombstone)
+        self.artifacts.revoke_references_for_owner(
+            self.connection, owner_type="memory", owner_id=str(memory_id),
+            revoked_at=at,
+        )
         self.events.append(self.connection, event)
         self._enqueue_destinations(event.event_id, outbox_destinations)
         self._tombstone_journal_complete = True
