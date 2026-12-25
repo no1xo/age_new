@@ -4,6 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
+from age_new.domain.agents import AgentState, AgentTransitionCause
 from age_new.domain.events import DomainEvent
 from age_new.domain.ids import EventId, TaskId
 from age_new.domain.tasks import TaskState
@@ -118,6 +119,7 @@ class TaskSupervisor:
                 unit_of_work.get_active_task_lease(task.contract.task_id),
                 now,
             )
+            self._reconcile_agent(unit_of_work, task_record, now)
             decision = SupervisorDecision(
                 event_id=event.event_id,
                 task_id=task.contract.task_id,
@@ -131,6 +133,66 @@ class TaskSupervisor:
             )
             stored = unit_of_work.record_supervisor_decision(decision)
             return SupervisorResult(stored.decision, duplicate=False)
+
+
+    @staticmethod
+    def _reconcile_agent(unit_of_work, task_record, now: datetime) -> None:
+        task = task_record.task
+        agent_id = task.assigned_agent_id
+        if agent_id is None:
+            return
+        agent_record = unit_of_work.get_agent(agent_id)
+        if agent_record is None:
+            raise SupervisorError("assigned Task references a missing Agent")
+        agent = agent_record.agent
+        if agent.contract.workspace_id != task.contract.workspace_id:
+            raise SupervisorError("assigned Agent and Task workspace scopes do not match")
+
+        target = None
+        cause = None
+        if task.state is TaskState.BLOCKED and agent.state is AgentState.ACTIVE:
+            target = AgentState.BLOCKED
+            cause = AgentTransitionCause.TASK_BLOCKED
+        elif task.state in {TaskState.WAITING_USER, TaskState.WAITING_EXTERNAL} and agent.state in {
+            AgentState.ACTIVE, AgentState.BLOCKED,
+        }:
+            target = AgentState.DORMANT
+            cause = AgentTransitionCause.TASK_WAITING
+        elif task.state in TaskSupervisor._TERMINAL_STATES and agent.state in {
+            AgentState.ACTIVE, AgentState.BLOCKED,
+        }:
+            target = AgentState.DORMANT
+            cause = AgentTransitionCause.TASK_FINISHED
+        elif task.state in {TaskState.READY, TaskState.QUEUED} and agent.state is AgentState.BLOCKED:
+            target = AgentState.DORMANT
+            cause = AgentTransitionCause.TASK_UNBLOCKED
+
+        if target is None or cause is None:
+            return
+        updated = agent.transition(
+            target, cause=cause, at=now, task_id=task.contract.task_id,
+        )
+        event = DomainEvent.now(
+            event_type="agent.state_changed",
+            sequence=unit_of_work.next_task_event_sequence(task.contract.task_id),
+            payload={
+                "state": updated.state.value,
+                "version": updated.version,
+                "cause": cause.value,
+            },
+            workspace_id=agent.contract.workspace_id,
+            tab_id=agent.contract.tab_id,
+            conversation_id=agent.contract.conversation_id,
+            task_id=task.contract.task_id,
+            agent_id=agent.contract.agent_id,
+        )
+        unit_of_work.update_agent(
+            updated,
+            event,
+            expected_version=agent_record.version,
+            cause=cause,
+            task_id=task.contract.task_id,
+        )
 
     @classmethod
     def _decide(
