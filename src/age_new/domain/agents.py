@@ -52,9 +52,11 @@ _ALLOWED_TRANSITIONS: dict[
     (AgentState.ACTIVE, AgentState.BLOCKED): frozenset(
         {AgentTransitionCause.TASK_BLOCKED}
     ),
-    (AgentState.BLOCKED, AgentState.DORMANT): frozenset(
-        {AgentTransitionCause.TASK_UNBLOCKED, AgentTransitionCause.TASK_WAITING}
-    ),
+    (AgentState.BLOCKED, AgentState.DORMANT): frozenset({
+        AgentTransitionCause.TASK_UNBLOCKED,
+        AgentTransitionCause.TASK_WAITING,
+        AgentTransitionCause.TASK_FINISHED,
+    }),
     (AgentState.DORMANT, AgentState.SUSPENDED): frozenset(
         {AgentTransitionCause.TAB_CLOSED}
     ),
