@@ -7,6 +7,7 @@ from pathlib import Path
 import unittest
 
 from age_new.artifacts import ArtifactRef
+from age_new.domain.events import DomainEvent
 from age_new.domain.graph import ScopeRef, ScopeType
 from age_new.domain.ids import WorkspaceId
 from age_new.persistence import (
@@ -50,9 +51,23 @@ class ArtifactCatalogTests(unittest.TestCase):
         )
 
     def test_register_object_and_create_scoped_reference_in_one_uow(self):
+        event = DomainEvent.now(
+            event_type="artifact.payload_created",
+            sequence=1,
+            payload_ref=self.artifact.uri,
+            workspace_id=WorkspaceId("workspace-1"),
+        )
         with self.database.transaction() as unit:
             obj = self.register(unit)
-            reference = self.create_reference(unit)
+            unit.append_event(event)
+            reference = unit.artifacts.create_reference(
+                unit.connection,
+                self.artifact,
+                owner_type="event",
+                owner_id=str(event.event_id),
+                scope=self.scope,
+                created_at=self.now,
+            )
 
             self.assertEqual(obj.state, ArtifactObjectState.AVAILABLE)
             self.assertEqual(obj.reference, self.artifact)
@@ -135,13 +150,24 @@ class ArtifactCatalogTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "abort transaction"):
             with self.database.transaction() as unit:
                 self.register(unit)
-                self.create_reference(unit)
+                event = DomainEvent.now(
+                    event_type="artifact.payload_created",
+                    sequence=1,
+                    payload_ref=self.artifact.uri,
+                    workspace_id=WorkspaceId("workspace-1"),
+                )
+                unit.append_event(event)
+                self.create_reference(unit, owner_id=str(event.event_id))
                 raise RuntimeError("abort transaction")
 
         with self.database.transaction() as unit:
             self.assertIsNone(unit.artifacts.get_object(unit.connection, self.artifact.sha256))
             rows = unit.artifacts.list_references_for_object(unit.connection, self.artifact)
+            events = unit.connection.execute(
+                "SELECT COUNT(*) AS count FROM events"
+            ).fetchone()["count"]
         self.assertEqual(rows, ())
+        self.assertEqual(events, 0)
 
     def test_reference_requires_available_registered_object_and_known_owner(self):
         with self.database.transaction() as unit:
