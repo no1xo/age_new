@@ -33,6 +33,18 @@ class ArtifactMaintenanceLock:
         if row["owner_id"] is not None:
             raise ArtifactMaintenanceError("artifact restore maintenance lock is held")
 
+    def current_owner(self) -> tuple[str, str] | None:
+        """Return the durable lock owner and acquisition timestamp, if held."""
+        with self.database.transaction() as unit:
+            row = unit.connection.execute(
+                "SELECT owner_id, acquired_at FROM artifact_maintenance_lock WHERE singleton = 1"
+            ).fetchone()
+        if row is None:
+            raise ArtifactMaintenanceError("artifact maintenance lock row is missing")
+        if row["owner_id"] is None:
+            return None
+        return row["owner_id"], row["acquired_at"]
+
     def acquire(self, *, now: datetime | None = None) -> str:
         acquired_at = now or datetime.now(timezone.utc)
         if not isinstance(acquired_at, datetime) or acquired_at.tzinfo is None or acquired_at.utcoffset() is None:
