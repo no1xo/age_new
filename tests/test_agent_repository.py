@@ -129,7 +129,7 @@ class DurableAgentRepositoryTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "assign the Task to this Agent"):
             with self.database.transaction() as unit_of_work:
                 unit_of_work.update_agent(
-                    active, self.event(active, "agent.state_changed", task_id=task_id, sequence=6),
+                    active, self.event(active, "agent.state_changed", task_id=task_id, sequence=7),
                     expected_version=1, cause=AgentTransitionCause.TASK_ASSIGNED,
                     task_id=task_id,
                 )
