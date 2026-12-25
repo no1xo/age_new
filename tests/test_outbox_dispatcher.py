@@ -1,0 +1,178 @@
+import tempfile
+import unittest
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+from age_new.domain import DomainEvent, TaskId, WorkspaceId
+from age_new.persistence import (
+    OutboxDispatcher,
+    OutboxLeaseConflict,
+    SQLiteDatabase,
+)
+
+
+class FakeTransport:
+    def __init__(self, *, fail_first=False, accept_then_fail=False):
+        self.event_ids = []
+        self.fail_first = fail_first
+        self.accept_then_fail = accept_then_fail
+        self.calls = 0
+
+    def publish(self, destination, event):
+        self.calls += 1
+        self.event_ids.append(event.event_id)
+        if self.fail_first and self.calls == 1:
+            if self.accept_then_fail:
+                raise ConnectionError("acknowledgement lost after acceptance")
+            raise ConnectionError("transport unavailable")
+
+
+class OutboxDispatcherTests(unittest.TestCase):
+    def setUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.database = SQLiteDatabase(Path(self.temp_dir.name) / "outbox.sqlite3")
+        self.database.initialize()
+        self.event = DomainEvent.now(
+            event_type="projection.updated",
+            sequence=1,
+            payload={"projection": "context-graph"},
+            task_id=TaskId.new(),
+            workspace_id=WorkspaceId.new(),
+        )
+        with self.database.transaction() as unit_of_work:
+            unit_of_work.append_event(self.event)
+            unit_of_work.enqueue_outbox(self.event.event_id, "projection-worker")
+        self.now = datetime(2026, 12, 25, 12, 0, tzinfo=timezone.utc)
+
+    def tearDown(self):
+        self.temp_dir.cleanup()
+
+    def dispatcher(self, transport, worker_id="worker-a"):
+        return OutboxDispatcher(
+            self.database,
+            transport,
+            worker_id=worker_id,
+            lease_duration=timedelta(seconds=10),
+            base_retry_delay=timedelta(seconds=2),
+            max_retry_delay=timedelta(seconds=8),
+            clock=lambda: self.now,
+        )
+
+    def test_dispatch_publishes_then_acknowledges(self):
+        transport = FakeTransport()
+        dispatcher = self.dispatcher(transport)
+        result = dispatcher.dispatch_once()
+        self.assertEqual((result.claimed, result.delivered, result.deferred), (1, 1, 0))
+        self.assertEqual(transport.event_ids, [self.event.event_id])
+        with self.database.transaction() as unit_of_work:
+            self.assertEqual(unit_of_work.outbox.list_pending(unit_of_work.connection), ())
+        self.assertEqual(dispatcher.dispatch_once().claimed, 0)
+
+    def test_failed_publish_is_deferred_with_bounded_backoff(self):
+        transport = FakeTransport(fail_first=True)
+        dispatcher = self.dispatcher(transport)
+        first = dispatcher.dispatch_once()
+        self.assertEqual((first.deferred, first.delivered), (1, 0))
+        self.assertEqual(dispatcher.dispatch_once().claimed, 0)
+        self.now += timedelta(seconds=2)
+        second = dispatcher.dispatch_once()
+        self.assertEqual((second.claimed, second.delivered), (1, 1))
+        self.assertEqual(transport.calls, 2)
+
+    def test_delivery_may_repeat_after_acceptance_before_ack(self):
+        transport = FakeTransport(fail_first=True, accept_then_fail=True)
+        dispatcher = self.dispatcher(transport)
+        first = dispatcher.dispatch_once()
+        self.assertEqual(first.deferred, 1)
+        self.now += timedelta(seconds=2)
+        second = dispatcher.dispatch_once()
+        self.assertEqual(second.delivered, 1)
+        self.assertEqual(transport.event_ids, [self.event.event_id, self.event.event_id])
+
+    def test_expired_claim_is_fenced_from_acknowledging(self):
+        with self.database.transaction() as unit_of_work:
+            first_claim = unit_of_work.outbox.claim_pending(
+                unit_of_work.connection,
+                worker_id="worker-a",
+                lease_duration=timedelta(seconds=5),
+                now=self.now,
+            )[0]
+        self.now += timedelta(seconds=6)
+        with self.database.transaction() as unit_of_work:
+            second_claim = unit_of_work.outbox.claim_pending(
+                unit_of_work.connection,
+                worker_id="worker-b",
+                lease_duration=timedelta(seconds=5),
+                now=self.now,
+            )[0]
+        self.assertNotEqual(first_claim.lease_token, second_claim.lease_token)
+        with self.assertRaises(OutboxLeaseConflict):
+            with self.database.transaction() as unit_of_work:
+                unit_of_work.outbox.acknowledge(
+                    unit_of_work.connection,
+                    self.event.event_id,
+                    "projection-worker",
+                    lease_token=first_claim.lease_token,
+                    now=self.now,
+                )
+        with self.database.transaction() as unit_of_work:
+            self.assertTrue(
+                unit_of_work.outbox.acknowledge(
+                    unit_of_work.connection,
+                    self.event.event_id,
+                    "projection-worker",
+                    lease_token=second_claim.lease_token,
+                    now=self.now,
+                )
+            )
+
+    def test_active_lease_can_be_renewed_without_changing_its_token(self):
+        with self.database.transaction() as unit_of_work:
+            claim = unit_of_work.outbox.claim_pending(
+                unit_of_work.connection,
+                worker_id="worker-a",
+                lease_duration=timedelta(seconds=5),
+                now=self.now,
+            )[0]
+        with self.database.transaction() as unit_of_work:
+            renewed_until = unit_of_work.outbox.renew_lease(
+                unit_of_work.connection,
+                self.event.event_id,
+                "projection-worker",
+                lease_token=claim.lease_token,
+                lease_duration=timedelta(seconds=10),
+                now=self.now + timedelta(seconds=3),
+            )
+        self.assertEqual(renewed_until, self.now + timedelta(seconds=13))
+        with self.database.transaction() as unit_of_work:
+            self.assertTrue(
+                unit_of_work.outbox.acknowledge(
+                    unit_of_work.connection,
+                    self.event.event_id,
+                    "projection-worker",
+                    lease_token=claim.lease_token,
+                    now=self.now + timedelta(seconds=6),
+                )
+            )
+
+    def test_active_claim_cannot_be_claimed_by_another_worker(self):
+        with self.database.transaction() as unit_of_work:
+            first = unit_of_work.outbox.claim_pending(
+                unit_of_work.connection,
+                worker_id="worker-a",
+                lease_duration=timedelta(seconds=10),
+                now=self.now,
+            )
+        with self.database.transaction() as unit_of_work:
+            second = unit_of_work.outbox.claim_pending(
+                unit_of_work.connection,
+                worker_id="worker-b",
+                lease_duration=timedelta(seconds=10),
+                now=self.now + timedelta(seconds=1),
+            )
+        self.assertEqual(len(first), 1)
+        self.assertEqual(second, ())
+
+
+if __name__ == "__main__":
+    unittest.main()
