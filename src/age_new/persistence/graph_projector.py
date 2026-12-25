@@ -140,11 +140,8 @@ class GraphProjector:
             ).fetchone()
             if generation is None or generation["state"] not in {"active", "building"}:
                 raise ValueError("target projection generation is missing or not writable")
-            if (
-                generation["projection_name"] != batch.projection_name
-                or generation["projection_version"] != batch.projection_version
-            ):
-                raise ValueError("projection batch does not match target generation contract")
+            if generation["projection_name"] != batch.projection_name:
+                raise ValueError("projection batch name does not match target generation contract")
 
             existing = connection.execute(
                 """SELECT content_hash FROM graph_generation_receipts
