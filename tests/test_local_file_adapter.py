@@ -37,7 +37,7 @@ class LocalWorkspaceFileAdapterTests(unittest.TestCase):
     def test_write_is_atomic_no_replace_and_idempotent_for_identical_bytes(self):
         with LocalWorkspaceFileAdapter(self.root, max_file_bytes=1024) as adapter:
             first = self.write(adapter, "docs/result.bin", b"expected")
-            duplicate = adapter.write_file("docs/result.bin", b"expected", before_publish=self.gate())
+            duplicate = self.write(adapter, "docs/result.bin", b"expected")
             restored = adapter.read_verified(
                 "docs/result.bin",
                 expected_sha256=hashlib.sha256(b"expected").hexdigest(),
