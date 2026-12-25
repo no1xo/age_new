@@ -55,8 +55,11 @@ class LocalWorkspaceFileAdapter:
             raise ValueError("workspace root must be provisioned before adapter startup") from exc
         if not stat.S_ISDIR(root_stat.st_mode) or stat.S_ISLNK(root_stat.st_mode):
             raise ValueError("workspace root must be a real directory, not a symlink")
+        if root_stat.st_uid != os.geteuid() or root_stat.st_mode & 0o022:
+            raise ValueError("workspace root must be owned by the service user and not group/world writable")
         flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
         self._root_fd = os.open(self.root, flags)
+        self._validate_directory_fd(self._root_fd)
         self.max_file_bytes = max_file_bytes
         self._closed = False
 
@@ -206,6 +209,7 @@ class LocalWorkspaceFileAdapter:
                     if exc.errno in {getattr(os, "ELOOP", 40), getattr(os, "ENOTDIR", 20)}:
                         raise WorkspacePathError("parent path contains a symlink or non-directory") from exc
                     raise
+                self._validate_directory_fd(next_fd)
                 os.close(current_fd)
                 current_fd = next_fd
             return current_fd, parts[-1]
@@ -260,6 +264,18 @@ class LocalWorkspaceFileAdapter:
             os.close(descriptor)
             raise WorkspacePathError("workspace target changed to an unsafe filesystem object")
         return descriptor
+
+    @staticmethod
+    def _validate_directory_fd(descriptor: int) -> None:
+        metadata = os.fstat(descriptor)
+        if (
+            not stat.S_ISDIR(metadata.st_mode)
+            or metadata.st_uid != os.geteuid()
+            or metadata.st_mode & 0o022
+        ):
+            raise WorkspacePathError(
+                "workspace directories must be owned by the service user and not group/world writable"
+            )
 
     def _ensure_open(self) -> None:
         if self._closed:
