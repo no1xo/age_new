@@ -219,6 +219,7 @@ class TaskSupervisor:
             conversation_id=agent.contract.conversation_id,
             task_id=task.contract.task_id,
             agent_id=agent.contract.agent_id,
+            causation_id=event.event_id,
         )
         unit_of_work.update_agent(
             updated,
