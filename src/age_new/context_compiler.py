@@ -6,9 +6,11 @@ from enum import IntEnum
 import json
 import re
 from typing import Protocol
+import time
 
 from age_new.domain.contexts import ContextAssembly
 from age_new.domain.ids import EvidenceId
+from age_new.telemetry import (TelemetryEvent, TelemetryKind, TelemetrySink, record_telemetry, utc_now)
 
 
 class ContextLayer(IntEnum):
@@ -189,7 +191,7 @@ class ContextCompiler:
             chunks.append(f"[[{segment.layer.name}:{segment.segment_id}]]\n{segment.content}")
         return "\n\n".join(chunks)
 
-    def compile(
+    def _compile(
         self,
         request: ContextCompilationRequest,
         token_counter: TokenCounter,
@@ -294,3 +296,50 @@ class ContextCompiler:
             complete=complete,
             incomplete_reason=reason,
         )
+
+
+    def compile(
+        self,
+        request: ContextCompilationRequest,
+        token_counter: TokenCounter,
+        *,
+        telemetry: TelemetrySink | None = None,
+        request_ref: str | None = None,
+    ) -> CompiledContext:
+        if telemetry is not None and not callable(getattr(telemetry, "record", None)):
+            raise TypeError("telemetry must implement record(event)")
+        if request_ref is not None and (not isinstance(request_ref, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", request_ref)):
+            raise ValueError("request_ref must contain 1-128 safe characters")
+        started = time.monotonic()
+        try:
+            result = self._compile(request, token_counter)
+        except Exception as error:
+            segment_count = 0
+            source_count = 0
+            if isinstance(request, ContextCompilationRequest):
+                segment_count = len(request.segments) + len(request.assembly.facts)
+                source_count = len({source for segment in request.segments for source in segment.source_refs})
+            record_telemetry(telemetry, TelemetryEvent(
+                kind=TelemetryKind.CONTEXT_COMPILATION_FAILED, observed_at=utc_now(),
+                request_ref=request_ref, duration_ms=max(0, int((time.monotonic() - started) * 1000)),
+                context_segment_count=segment_count, context_source_count=source_count,
+                budget_overrun=isinstance(error, ContextBudgetExceeded), error_code=type(error).__name__,
+            ))
+            raise
+        all_segments = (*request.segments, *(self._fact_segment(fact, index) for index, fact in enumerate(request.assembly.facts)))
+        included = set(result.included_segment_ids)
+        layer_counts = {}
+        for segment in all_segments:
+            if segment.segment_id in included:
+                key = segment.layer.name.lower()
+                layer_counts[key] = layer_counts.get(key, 0) + 1
+        record_telemetry(telemetry, TelemetryEvent(
+            kind=TelemetryKind.CONTEXT_COMPILED, observed_at=utc_now(), request_ref=request_ref,
+            duration_ms=max(0, int((time.monotonic() - started) * 1000)),
+            estimated_input_tokens=result.input_tokens, context_segment_count=len(result.included_segment_ids),
+            context_source_count=len(result.included_source_refs), omitted_segment_count=len(result.omitted_segment_ids),
+            context_token_count=result.input_tokens, tokenizer_id=result.tokenizer_id,
+            token_count_exact=result.token_count_exact, context_complete=result.complete,
+            context_layer_segment_counts=tuple(sorted(layer_counts.items())), budget_overrun=False,
+        ))
+        return result
