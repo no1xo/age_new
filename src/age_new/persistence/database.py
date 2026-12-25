@@ -19,7 +19,8 @@ from age_new.domain.graph import GraphEdge, GraphNode, ScopeType
 from age_new.domain.memory import MemoryRecord, MemoryStatus
 
 from .artifact_catalog import ArtifactCatalog
-from .checkpoint_store import Checkpoint, CheckpointStore\nfrom .migrations import MIGRATIONS, Migration
+from .checkpoint_store import Checkpoint, CheckpointStore
+from .migrations import MIGRATIONS, Migration
 from .operation_journal import (
     OperationIntent,
     OperationJournal,
