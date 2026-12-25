@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import tempfile
 from typing import Any
 
 from age_new.domain.evidence import EvidenceGrade, EvidenceRef
@@ -201,8 +202,51 @@ class TombstoneJournal:
         if not self.path.parent.is_dir():
             raise FileNotFoundError("tombstone journal parent directory must exist")
 
+    @property
+    def head_path(self) -> Path:
+        return self.path.with_name(self.path.name + ".head")
+
+    @staticmethod
+    def _head_payload(sequence: int, record_hash: str) -> dict[str, Any]:
+        core = {"sequence": sequence, "record_hash": record_hash}
+        return core | {"checksum": hashlib.sha256(_canonical(core)).hexdigest()}
+
+    def _validate_head(self, entries: tuple[TombstoneJournalEntry, ...]) -> None:
+        if not self.head_path.is_file():
+            raise TombstoneJournalError("tombstone journal head anchor is missing")
+        try:
+            raw_bytes = self.head_path.read_bytes()
+            raw = json.loads(raw_bytes)
+            expected = self._head_payload(
+                len(entries), entries[-1].record_hash if entries else _GENESIS_HASH,
+            )
+            if raw != expected or _canonical(raw) + b"\\n" != raw_bytes:
+                raise ValueError("journal head anchor does not match the journal")
+        except (OSError, UnicodeError, json.JSONDecodeError, TypeError, ValueError) as exc:
+            raise TombstoneJournalError("tombstone journal head anchor is invalid") from exc
+
+    def _publish_head(self, sequence: int, record_hash: str) -> None:
+        payload = _canonical(self._head_payload(sequence, record_hash)) + b"\\n"
+        descriptor, name = tempfile.mkstemp(
+            prefix=".tombstone-head-", dir=self.path.parent,
+        )
+        temporary = Path(name)
+        try:
+            with os.fdopen(descriptor, "wb") as stream:
+                stream.write(payload)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(temporary, self.head_path)
+            directory_fd = os.open(self.path.parent, os.O_RDONLY)
+            try:
+                os.fsync(directory_fd)
+            finally:
+                os.close(directory_fd)
+        finally:
+            temporary.unlink(missing_ok=True)
+
     def initialize(self) -> None:
-        """Create the explicit journal genesis marker; never replace existing data."""
+        """Create the explicit journal genesis marker and independent head anchor."""
         try:
             descriptor = os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
         except FileExistsError:
@@ -213,13 +257,21 @@ class TombstoneJournal:
                 stream.write(_HEADER)
                 stream.flush()
                 os.fsync(stream.fileno())
+            head_descriptor = os.open(
+                self.head_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600,
+            )
+            with os.fdopen(head_descriptor, "wb") as stream:
+                stream.write(_canonical(self._head_payload(0, _GENESIS_HASH)) + b"\\n")
+                stream.flush()
+                os.fsync(stream.fileno())
             directory_fd = os.open(self.path.parent, os.O_RDONLY)
             try:
                 os.fsync(directory_fd)
             finally:
                 os.close(directory_fd)
         except BaseException:
-            self.path.unlink(missing_ok=True)
+            # Leave any partially initialized state in place: subsequent startup
+            # must fail closed rather than silently recreate a possibly lost journal.
             raise
 
     def read_all(self) -> tuple[TombstoneJournalEntry, ...]:
@@ -231,7 +283,9 @@ class TombstoneJournal:
                 data = stream.read()
             finally:
                 fcntl.flock(stream.fileno(), fcntl.LOCK_UN)
-        return self._decode(data)
+        entries = self._decode(data)
+        self._validate_head(entries)
+        return entries
 
     def append(
         self, tombstone: MemoryRecord, event: DomainEvent,
@@ -263,6 +317,7 @@ class TombstoneJournal:
             try:
                 data = stream.read()
                 entries = self._decode(data)
+                self._validate_head(entries)
                 if any(item.event.event_id == event.event_id for item in entries):
                     existing = next(item for item in entries if item.event.event_id == event.event_id)
                     if (existing.tombstone != tombstone or existing.event != event
@@ -278,6 +333,7 @@ class TombstoneJournal:
                 stream.write(line)
                 stream.flush()
                 os.fsync(stream.fileno())
+                self._publish_head(sequence, record_hash)
                 return TombstoneJournalEntry(
                     sequence, previous_hash, record_hash, tombstone, event,
                     outbox_destinations,
