@@ -194,6 +194,18 @@ done
 assert_runtime
 assert_recovered_graph
 
+# Recreate (rather than merely restart) the service container. Named volumes
+# must preserve the canonical Event Store, tombstone journal and projection
+# recovery evidence across container replacement.
+previous_container_id="$(compose ps -q age-new)"
+test -n "$previous_container_id"
+compose up -d --force-recreate --wait --wait-timeout 90 age-new
+recreated_container_id="$(compose ps -q age-new)"
+test -n "$recreated_container_id"
+test "$recreated_container_id" != "$previous_container_id"
+assert_runtime
+assert_recovered_graph
+
 # A missing journal head anchor is a recovery incident, never an invitation
 # for ordinary startup to silently create a new empty deletion history.
 compose stop age-new
