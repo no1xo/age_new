@@ -116,10 +116,49 @@ class TaskAssignmentService:
             if task_record is None:
                 raise TaskNotAdmissible("Task does not exist")
             task = task_record.task
-            if task.state is not TaskState.READY:
-                raise TaskNotAdmissible("only a READY Task can be assigned")
             if task.contract.deadline is not None and now >= task.contract.deadline:
                 raise TaskAssignmentDeadlineExpired("Task deadline has elapsed")
+
+            execution_states = {
+                TaskState.ASSIGNED, TaskState.RUNNING,
+                TaskState.CHECKPOINTING, TaskState.RECOVERING,
+            }
+            same_assignment = (
+                task.assigned_agent_id == agent_id
+                and task.attempt_id == attempt_id
+                and task.execution_session_id == execution_session_id
+            )
+            if task.state in execution_states:
+                if not same_assignment:
+                    raise TaskAlreadyOwned(
+                        "Task is already assigned to a different Agent or execution attempt"
+                    )
+                agent_record = unit_of_work.get_agent(agent_id)
+                if agent_record is None or agent_record.agent.state is not AgentState.ACTIVE:
+                    raise AgentUnavailable("existing assignment Agent is not ACTIVE")
+                active_lease = unit_of_work.get_active_task_lease(task_id)
+                if active_lease is None:
+                    raise TaskAlreadyOwned("existing assignment has no active execution lease")
+                lease = active_lease.lease
+                if (
+                    lease.agent_id != agent_id
+                    or lease.attempt_id != attempt_id
+                    or lease.execution_session_id != execution_session_id
+                    or now >= lease.expires_at
+                ):
+                    raise TaskAlreadyOwned("existing assignment lease is stale or expired")
+                validated_lease = unit_of_work.validate_task_lease(
+                    task, lease.lease_id, lease.fencing_token, now=now,
+                )
+                return TaskAssignmentResult(
+                    task=task_record,
+                    agent=agent_record,
+                    lease=validated_lease,
+                )
+            if task.state is not TaskState.READY:
+                if task.assigned_agent_id is not None:
+                    raise TaskAlreadyOwned("Task retains a prior Agent assignment")
+                raise TaskNotAdmissible("only a READY Task can be assigned")
             if task.attempt_id == attempt_id:
                 raise TaskNotAdmissible("each assignment requires a new AttemptId")
             if task.execution_session_id == execution_session_id:
