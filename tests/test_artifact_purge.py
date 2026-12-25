@@ -1,4 +1,3 @@
-import hashlib
 import io
 import tempfile
 import unittest
@@ -6,7 +5,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
 
-from age_new.artifacts import ArtifactRef, LocalFilesystemArtifactStorage
+from age_new.artifacts import LocalFilesystemArtifactStorage
 from age_new.domain.graph import ScopeRef, ScopeType
 from age_new.domain.ids import WorkspaceId
 from age_new.persistence import (
@@ -66,7 +65,7 @@ class ArtifactPurgeWorkerTests(unittest.TestCase):
         with self.database.transaction() as unit:
             obj = unit.artifacts.get_object(unit.connection, artifact.sha256)
             job = unit.connection.execute(
-                "SELECT state FROM artifact_purge_jobs WHERE sha256 = ?",
+                "SELECT state FROM artifact_purge_jobs WHERE sha256 = ? ORDER BY created_at DESC LIMIT 1",
                 (artifact.sha256,),
             ).fetchone()
         return obj.state, (job["state"] if job else None)
@@ -183,6 +182,29 @@ class ArtifactPurgeWorkerTests(unittest.TestCase):
         self.assertEqual(result.pending_without_job, (artifact.sha256,))
         self.assertTrue(self.object_path(artifact).is_file())
         self.assertEqual(self.state(artifact), (ArtifactObjectState.PURGE_PENDING, None))
+
+    def test_reuploaded_purged_digest_can_be_purged_again_with_new_job(self):
+        artifact = self.register(b"same digest lifecycle")
+        first = self.worker.run_once(now=self.now)
+        self.assertEqual(first.purged, 1)
+
+        self.storage.put(io.BytesIO(b"same digest lifecycle"))
+        with self.database.transaction() as unit:
+            unit.artifacts.register_object(
+                unit.connection,
+                artifact,
+                media_type="application/octet-stream",
+                retention_class="standard",
+                created_at=self.now,
+            )
+        second = self.worker.run_once(now=self.now + timedelta(days=1))
+        self.assertEqual(second.purged, 1)
+        with self.database.transaction() as unit:
+            jobs = unit.connection.execute(
+                "SELECT state FROM artifact_purge_jobs WHERE sha256 = ? ORDER BY created_at",
+                (artifact.sha256,),
+            ).fetchall()
+        self.assertEqual([row["state"] for row in jobs], ["completed", "completed"])
 
     def test_invalid_batch_and_naive_clock_are_rejected(self):
         with self.assertRaises(ValueError):
