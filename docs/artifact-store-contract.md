@@ -8,7 +8,7 @@
 
 The Artifact Store owns immutable binary/object bytes that are too large or unsuitable for embedding in SQLite rows or Event payloads. SQLite remains the owner of domain records, event history, artifact metadata, and artifact-reference lifecycle. The object backend stores bytes; it is not a second domain database.
 
-The first implementation must use the existing provider-neutral storage boundary and may select a local filesystem adapter. This contract does not select a cloud vendor, introduce a network service, or require a new dependency.
+The implementation must expose a provider-neutral storage contract; a local filesystem adapter is a permissible first implementation. This document does not select a cloud vendor, introduce a network service, or require a new dependency.
 
 Non-goals:
 - Mutable object versions, collaborative editing, or general file-management APIs.
