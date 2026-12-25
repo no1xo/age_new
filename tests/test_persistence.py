@@ -89,12 +89,53 @@ class SQLitePersistenceTests(unittest.TestCase):
         self.assertIn("event_sequence", checkpoint_columns)
         self.assertIn("last_event_sequence", operation_columns)
         self.assertIsNotNone(sequence_index)
-        self.assertEqual(versions, 8)
+        self.assertEqual(versions, 9)
+
+    def test_agent_migration_upgrades_existing_v8_database(self):
+        legacy_path = Path(self.temp_dir.name) / "legacy-v8.sqlite3"
+        connection = sqlite3.connect(legacy_path, isolation_level=None)
+        try:
+            connection.execute(
+                """
+                CREATE TABLE schema_migrations (
+                    version INTEGER PRIMARY KEY,
+                    migration_id TEXT NOT NULL UNIQUE,
+                    checksum TEXT NOT NULL,
+                    applied_at TEXT NOT NULL
+                )
+                """
+            )
+            connection.execute("BEGIN IMMEDIATE")
+            for migration in MIGRATIONS[:8]:
+                for statement in migration.statements:
+                    connection.execute(statement)
+                connection.execute(
+                    "INSERT INTO schema_migrations(version, migration_id, checksum, applied_at) VALUES (?, ?, ?, ?)",
+                    (migration.version, migration.migration_id, migration.checksum, "2026-01-01T00:00:00+00:00"),
+                )
+            connection.commit()
+        finally:
+            connection.close()
+
+        upgraded = SQLiteDatabase(legacy_path)
+        upgraded.initialize()
+        with upgraded.transaction() as unit_of_work:
+            tables = {
+                row["name"]
+                for row in unit_of_work.connection.execute(
+                    "SELECT name FROM sqlite_master WHERE type = 'table'"
+                )
+            }
+            version = unit_of_work.connection.execute(
+                "SELECT MAX(version) AS version FROM schema_migrations"
+            ).fetchone()["version"]
+        self.assertIn("agents", tables)
+        self.assertEqual(version, 9)
 
     def test_migrations_are_idempotent(self):
         self.database.initialize()
         row = self.query_one("SELECT COUNT(*) AS count FROM schema_migrations")
-        self.assertEqual(row["count"], 8)
+        self.assertEqual(row["count"], 9)
 
     def test_domain_state_event_and_outbox_commit_together(self):
         task_id = TaskId.new()

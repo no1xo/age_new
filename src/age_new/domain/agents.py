@@ -28,6 +28,16 @@ class AgentTransitionCause(StrEnum):
     AGENT_TERMINATED = "agent_terminated"
 
 
+_TASK_TRANSITION_CAUSES = frozenset({
+    AgentTransitionCause.TASK_ASSIGNED,
+    AgentTransitionCause.TASK_FINISHED,
+    AgentTransitionCause.TASK_WAITING,
+    AgentTransitionCause.TASK_DETACHED,
+    AgentTransitionCause.TASK_BLOCKED,
+    AgentTransitionCause.TASK_UNBLOCKED,
+})
+
+
 _ALLOWED_TRANSITIONS: dict[
     tuple[AgentState, AgentState], frozenset[AgentTransitionCause]
 ] = {
@@ -153,10 +163,10 @@ class Agent:
         allowed_causes = _ALLOWED_TRANSITIONS.get((self.state, target))
         if allowed_causes is None or cause not in allowed_causes:
             raise ValueError(f"invalid Agent transition: {self.state.value} -> {target.value} ({cause.value})")
-        if target is AgentState.ACTIVE and task_id is None:
-            raise ValueError("Agent activation requires an explicit TaskId")
-        if target is not AgentState.ACTIVE and task_id is not None:
-            raise ValueError("task_id is only valid when activating an Agent")
+        if cause in _TASK_TRANSITION_CAUSES and task_id is None:
+            raise ValueError("task-related Agent transitions require an explicit TaskId")
+        if cause not in _TASK_TRANSITION_CAUSES and task_id is not None:
+            raise ValueError("task_id is only valid for task-related Agent transitions")
         if target is AgentState.TERMINATED and not task_ownership_reconciled:
             raise ValueError("Agent termination requires Task Runtime ownership reconciliation")
         if target is not AgentState.TERMINATED and task_ownership_reconciled:

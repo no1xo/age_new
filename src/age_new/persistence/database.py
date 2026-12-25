@@ -7,9 +7,10 @@ from pathlib import Path
 import sqlite3
 from typing import Iterator
 
+from age_new.domain.agents import Agent, AgentState, AgentTransitionCause
 from age_new.domain.events import DomainEvent
-from age_new.domain.ids import CheckpointId, EventId, OperationId, TaskId
-from age_new.domain.tasks import Task
+from age_new.domain.ids import AgentId, CheckpointId, ConversationId, EventId, OperationId, TabId, TaskId, WorkspaceId
+from age_new.domain.tasks import Task, TaskState
 from age_new.domain.graph import GraphEdge, GraphNode
 from age_new.domain.memory import MemoryRecord
 
@@ -22,6 +23,7 @@ from .operation_journal import (
     OperationStatus,
 )
 from .task_repository import TaskRecord
+from .agent_repository import AgentRecord
 
 
 class MigrationError(RuntimeError):
@@ -164,6 +166,7 @@ class SQLiteUnitOfWork:
         from .memory_repository import MemoryRepository
         from .context_retrieval import ContextRetrievalEngine
         from .task_repository import TaskRepository
+        from .agent_repository import AgentRepository
 
         self.connection = connection
         self.events = EventStore()
@@ -175,6 +178,7 @@ class SQLiteUnitOfWork:
         self.checkpoints = CheckpointStore()
         self.operations = OperationJournal()
         self._tasks = TaskRepository()
+        self._agents = AgentRepository()
 
     def append_event(self, event: DomainEvent) -> EventId:
         return self.events.append(self.connection, event)
@@ -206,6 +210,133 @@ class SQLiteUnitOfWork:
             raise TypeError("outbox_destinations must be a sequence of destination strings")
         for destination in destinations:
             self.outbox.enqueue(self.connection, event_id, destination)
+
+    @staticmethod
+    def _validate_agent_event(
+        agent: Agent,
+        event: DomainEvent,
+        *,
+        expected_event_type: str,
+        task_id: TaskId | None = None,
+    ) -> None:
+        if not isinstance(agent, Agent):
+            raise TypeError("agent must be Agent")
+        if not isinstance(event, DomainEvent):
+            raise TypeError("event must be DomainEvent")
+        contract = agent.contract
+        if (
+            event.agent_id != contract.agent_id
+            or event.workspace_id != contract.workspace_id
+            or event.tab_id != contract.tab_id
+            or event.conversation_id != contract.conversation_id
+        ):
+            raise ValueError("Agent event identity and scope must match the persisted Agent")
+        if event.sequence != agent.version:
+            raise ValueError("Agent event sequence must equal the Agent version")
+        if event.event_type != expected_event_type:
+            raise ValueError(f"Agent event type must be {expected_event_type}")
+        if event.task_id != task_id:
+            raise ValueError("Agent event task_id must match the lifecycle transition")
+
+    def create_agent(
+        self,
+        agent: Agent,
+        event: DomainEvent,
+        *,
+        outbox_destinations: tuple[str, ...] = (),
+    ) -> AgentRecord:
+        self._validate_agent_event(
+            agent, event, expected_event_type="agent.created",
+        )
+        if event.task_id is not None:
+            raise ValueError("agent.created event cannot reference a task")
+        record = self._agents.create(self.connection, agent)
+        self.events.append(self.connection, event)
+        self._enqueue_destinations(event.event_id, outbox_destinations)
+        return record
+
+    def update_agent(
+        self,
+        agent: Agent,
+        event: DomainEvent,
+        *,
+        expected_version: int,
+        cause: AgentTransitionCause,
+        task_id: TaskId | None = None,
+        task_ownership_reconciled: bool = False,
+        outbox_destinations: tuple[str, ...] = (),
+    ) -> AgentRecord:
+        self._validate_agent_event(
+            agent, event, expected_event_type="agent.state_changed", task_id=task_id,
+        )
+        task_causes = {
+            AgentTransitionCause.TASK_ASSIGNED,
+            AgentTransitionCause.TASK_FINISHED,
+            AgentTransitionCause.TASK_WAITING,
+            AgentTransitionCause.TASK_DETACHED,
+            AgentTransitionCause.TASK_BLOCKED,
+            AgentTransitionCause.TASK_UNBLOCKED,
+        }
+        if cause in task_causes:
+            if task_id is None:
+                raise ValueError("task-related Agent transitions require TaskId")
+            task_record = self.get_task(task_id)
+            if task_record is None:
+                raise ValueError("Agent task transition requires an existing durable Task")
+            if task_record.task.contract.workspace_id != agent.contract.workspace_id:
+                raise ValueError("Agent and Task must share workspace scope")
+            if cause in {
+                AgentTransitionCause.TASK_ASSIGNED,
+                AgentTransitionCause.TASK_BLOCKED,
+                AgentTransitionCause.TASK_UNBLOCKED,
+            } and task_record.task.assigned_agent_id != agent.contract.agent_id:
+                raise ValueError("Task Runtime must assign the Task to this Agent before the transition")
+            if (
+                cause is AgentTransitionCause.TASK_DETACHED
+                and task_record.task.assigned_agent_id == agent.contract.agent_id
+            ):
+                raise ValueError("Task Runtime must detach or reassign the Task before the Agent transition")
+        if agent.state is AgentState.TERMINATED:
+            active_tasks = self.connection.execute(
+                """
+                SELECT COUNT(*) AS count FROM tasks
+                WHERE assigned_agent_id = ?
+                  AND state NOT IN (?, ?, ?, ?)
+                """,
+                (
+                    str(agent.contract.agent_id),
+                    TaskState.SUCCEEDED.value,
+                    TaskState.FAILED.value,
+                    TaskState.CANCELLED.value,
+                    TaskState.TIMED_OUT.value,
+                ),
+            ).fetchone()["count"]
+            if active_tasks:
+                raise ValueError("Task Runtime must reconcile all non-terminal task ownership before Agent termination")
+        record = self._agents.update(
+            self.connection,
+            agent,
+            expected_version=expected_version,
+            cause=cause,
+            task_id=task_id,
+            task_ownership_reconciled=task_ownership_reconciled,
+        )
+        self.events.append(self.connection, event)
+        self._enqueue_destinations(event.event_id, outbox_destinations)
+        return record
+
+    def get_agent(self, agent_id: AgentId) -> AgentRecord | None:
+        return self._agents.get(self.connection, agent_id)
+
+    def list_agents_for_conversation(
+        self,
+        workspace_id: WorkspaceId,
+        tab_id: TabId,
+        conversation_id: ConversationId,
+    ) -> tuple[AgentRecord, ...]:
+        return self._agents.list_for_conversation(
+            self.connection, workspace_id, tab_id, conversation_id,
+        )
 
     def create_task(
         self,

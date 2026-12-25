@@ -371,4 +371,36 @@ MIGRATIONS = (
             """,
         ),
     ),
+
+    Migration(
+        version=9,
+        migration_id="009_durable_agent_lifecycle",
+        statements=(
+            """
+            CREATE TABLE agents (
+                agent_id TEXT PRIMARY KEY,
+                workspace_id TEXT NOT NULL,
+                tab_id TEXT NOT NULL,
+                conversation_id TEXT NOT NULL,
+                state TEXT NOT NULL CHECK (state IN (
+                    'dormant', 'active', 'blocked', 'suspended', 'terminated'
+                )),
+                capability_refs_json TEXT NOT NULL,
+                is_primary INTEGER NOT NULL CHECK (is_primary IN (0, 1)),
+                parent_agent_id TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                version INTEGER NOT NULL CHECK (version >= 1),
+                CHECK (
+                    (is_primary = 1 AND parent_agent_id IS NULL)
+                    OR (is_primary = 0 AND parent_agent_id IS NOT NULL)
+                ),
+                FOREIGN KEY (parent_agent_id) REFERENCES agents(agent_id) ON DELETE RESTRICT
+            )
+            """,
+            "CREATE UNIQUE INDEX agents_primary_conversation_idx ON agents(workspace_id, conversation_id) WHERE is_primary = 1 AND state <> 'terminated'",
+            "CREATE INDEX agents_conversation_idx ON agents(workspace_id, tab_id, conversation_id, state)",
+            "CREATE INDEX agents_parent_idx ON agents(parent_agent_id, state)",
+        ),
+    ),
 )
