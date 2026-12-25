@@ -1,6 +1,6 @@
 # SQLite backup and restore
 
-The persistence package exposes `create_sqlite_backup` and `restore_sqlite_backup`.
+The persistence package exposes a SQLite-only restore primitive and a deletion-aware restore path.
 
 ## Backup contract
 
@@ -10,12 +10,24 @@ The persistence package exposes `create_sqlite_backup` and `restore_sqlite_backu
 - Validates SQLite `PRAGMA integrity_check` and the complete migration ID/checksum catalog before publication.
 - The current repository has no external artifact store; consequently the default artifact manifest is empty. This implementation does not back up external artifacts.
 
+## Durable memory deletion
+
+- A deployment provisions a `TombstoneJournal` in a persistent directory separate from both the live SQLite database directory and the SQLite backup directory.
+- The journal must be explicitly initialized once with `TombstoneJournal.initialize()`. Missing, empty, truncated, malformed, or hash-chain-invalid journals fail closed.
+- Each journal record contains the complete immutable tombstone `MemoryRecord`, its stable `memory.tombstoned` event envelope, and the exact Outbox destinations.
+- Journal records use monotonically increasing sequence numbers, a previous-record SHA-256 chain, canonical JSON, and `fsync` before the SQLite transaction is allowed to commit.
+- Configure `SQLiteDatabase(..., tombstone_journal=journal)`; perform deletion through `SQLiteUnitOfWork.delete_memory(...)`. The method appends the journal record before writing the tombstone, Event Store event, and Outbox rows in the same SQLite transaction.
+- `replay_tombstone_journal(database, journal)` idempotently restores all three database records. The journal is a recovery source, not a replacement for Event Store history or Outbox delivery tracking.
+- The journal contains the complete tombstone record, including its evidence references and claim fields. Treat it as sensitive durable data and apply restrictive filesystem permissions and independent backup/replication controls.
+
 ## Restore contract
 
-- Requires both snapshot and metadata; verifies the snapshot hash, SQLite integrity, schema version, and migration checksums.
-- Restores through SQLite's backup API into an isolated staging file, validates it again, then atomically publishes a new destination.
-- Refuses to overwrite an existing destination. It does not initialize the restored database or enable application traffic.
+- `restore_sqlite_backup` is deliberately a SQLite-only primitive. It verifies the snapshot hash, SQLite integrity, schema version, and migration checksums, then publishes the database file. It does not replay deletions.
+- Use `restore_sqlite_backup_with_tombstone_replay` for deletion-aware recovery. It validates the journal before staging, restores into an isolated file, replays tombstones/events/Outbox rows, checkpoints SQLite, and only then atomically publishes the destination.
+- If journal verification or replay fails, the deletion-aware restore does not publish the destination.
+- Application startup must use the deletion-aware restore path whenever recovering from a SQLite backup. A raw SQLite-only restore is not a ready-to-serve recovery.
+- Journal and backup storage must be independently durable. A journal on a different directory of the same disk does not protect against total disk loss.
 
 ## Explicit limitations
 
-This is a database-level backup/restore primitive and a deterministic restore drill, not a complete deployment recovery controller. The repository does not yet implement artifact-store verification, memory deletion tombstone replay, projection rebuild/watermark checks, deployment retention enforcement, or RPO/RTO measurement. Do not treat a successful SQLite restore as proof of those controls or as authorization to expose restored data to application traffic. Those remain deployment/lifecycle validation requirements.
+This is not a complete deployment recovery controller. Projection rebuild/watermark checks, artifact-store verification and purge, bounded retention enforcement, journal replication policy, and RPO/RTO measurement remain unimplemented. Tombstones immediately deny normal memory reads; this implementation does not claim physical erasure from unexpired immutable backups or from external artifacts. A successful deletion-aware SQLite restore is not proof that projections or artifact cleanup have completed.
