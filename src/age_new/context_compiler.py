@@ -127,6 +127,8 @@ class CompiledContext:
     omitted_segment_ids: tuple[str, ...]
     included_evidence_ids: tuple[EvidenceId, ...]
     omitted_evidence_ids: tuple[EvidenceId, ...]
+    included_source_refs: tuple[str, ...]
+    omitted_source_refs: tuple[str, ...]
     input_tokens: int
     available_input_tokens: int
     reserved_output_tokens: int
@@ -209,6 +211,7 @@ class ContextCompiler:
             enumerate(segments),
             key=lambda pair: (int(pair[1].layer), -pair[1].priority, pair[0]),
         ))
+        order_index = {segment.segment_id: index for index, segment in ordered}
         required = tuple(segment for _, segment in ordered if segment.required)
         optional = tuple(segment for _, segment in ordered if not segment.required)
 
@@ -230,7 +233,7 @@ class ContextCompiler:
         for candidate in optional:
             trial = tuple(sorted(
                 (*selected, candidate),
-                key=lambda item: (int(item.layer), -item.priority, item.segment_id),
+                key=lambda item: (int(item.layer), -item.priority, order_index[item.segment_id]),
             ))
             measured = token_counter.count_tokens(self._render(trial))
             if not isinstance(measured, TokenCount):
@@ -249,10 +252,12 @@ class ContextCompiler:
 
         final_segments = tuple(sorted(
             selected,
-            key=lambda item: (int(item.layer), -item.priority, item.segment_id),
+            key=lambda item: (int(item.layer), -item.priority, order_index[item.segment_id]),
         ))
         final_text = self._render(final_segments)
         final_count = token_counter.count_tokens(final_text)
+        if final_count.tokenizer_id != required_count.tokenizer_id or final_count.exact != required_count.exact:
+            raise ValueError("tokenizer identity or precision changed during one compilation")
         if final_count.count > request.budget.available_input_tokens:
             raise RuntimeError("final context token count diverged from the accepted budget")
         included_evidence = {
@@ -261,9 +266,13 @@ class ContextCompiler:
         omitted_evidence = {
             item for segment in omitted for item in segment.evidence_ids
         }
+        included_sources = {item for segment in final_segments for item in segment.source_refs}
+        omitted_sources = {item for segment in omitted for item in segment.source_refs}
         reason = None
         complete = request.assembly.complete and not omitted
-        if omitted:
+        if omitted and not request.assembly.complete:
+            reason = f"source_incomplete:{request.assembly.incomplete_reason or 'unknown'};budget_omissions"
+        elif omitted:
             reason = "optional_segments_omitted_to_fit_token_budget"
         elif not request.assembly.complete:
             reason = request.assembly.incomplete_reason or "source_context_incomplete"
@@ -274,6 +283,8 @@ class ContextCompiler:
             omitted_segment_ids=tuple(item.segment_id for item in omitted),
             included_evidence_ids=tuple(sorted(included_evidence, key=lambda item: item.value)),
             omitted_evidence_ids=tuple(sorted(omitted_evidence, key=lambda item: item.value)),
+            included_source_refs=tuple(sorted(included_sources)),
+            omitted_source_refs=tuple(sorted(omitted_sources)),
             input_tokens=final_count.count,
             available_input_tokens=request.budget.available_input_tokens,
             reserved_output_tokens=request.budget.reserved_output_tokens,

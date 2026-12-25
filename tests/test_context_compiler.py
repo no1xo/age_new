@@ -56,7 +56,7 @@ class ContextCompilerTests(unittest.TestCase):
     def test_budget_reserves_output_and_safety_margin_before_context(self):
         segments = (ContextSegment("required", ContextLayer.RUNTIME, "one two three four five", required=True),)
         result = ContextCompiler().compile(
-            self.request(segments, ContextBudget(context_window_tokens=10, reserved_output_tokens=3, safety_margin_tokens=2)),
+            self.request(segments, ContextBudget(context_window_tokens=11, reserved_output_tokens=3, safety_margin_tokens=2)),
             WordCounter(),
         )
         self.assertEqual(result.available_input_tokens, 5)
@@ -67,7 +67,7 @@ class ContextCompilerTests(unittest.TestCase):
         segments = (ContextSegment("required", ContextLayer.RUNTIME, "too many mandatory tokens", required=True),)
         with self.assertRaises(ContextBudgetExceeded):
             ContextCompiler().compile(
-                self.request(segments, ContextBudget(8, 2, 1)),
+                self.request(segments, ContextBudget(7, 2, 1)),
                 WordCounter(),
             )
 
@@ -79,12 +79,13 @@ class ContextCompilerTests(unittest.TestCase):
         )
         required = ContextSegment("required", ContextLayer.RUNTIME, "runtime rules", required=True)
         result = ContextCompiler().compile(
-            self.request((required, optional), ContextBudget(12, 3, 1)),
+            self.request((required, optional), ContextBudget(6, 2, 1)),
             WordCounter(),
         )
         self.assertEqual(result.included_segment_ids, ("required",))
         self.assertEqual(result.omitted_segment_ids, ("optional-evidence",))
         self.assertEqual(result.omitted_evidence_ids, (EvidenceId("evidence-1"),))
+        self.assertEqual(result.omitted_source_refs, ("event:source-1",))
         self.assertFalse(result.complete)
 
     def test_approximate_counter_requires_explicit_safety_margin(self):
