@@ -47,6 +47,7 @@ class AgentRuntime:
         *,
         cause: AgentTransitionCause | None = None,
         task_id: TaskId | None = None,
+        sequence: int | None = None,
     ) -> DomainEvent:
         contract = agent.contract
         payload = {
@@ -57,7 +58,7 @@ class AgentRuntime:
             payload["cause"] = cause.value
         return DomainEvent.now(
             event_type=event_type,
-            sequence=agent.version,
+            sequence=sequence if sequence is not None else agent.version,
             payload=payload,
             workspace_id=contract.workspace_id,
             tab_id=contract.tab_id,
@@ -221,6 +222,7 @@ class AgentRuntime:
             )
             event = self._event(
                 updated, "agent.state_changed", cause=cause, task_id=task_id,
+                sequence=unit_of_work.next_task_event_sequence(task_id),
             )
             return unit_of_work.update_agent(
                 updated, event, expected_version=current.version,
