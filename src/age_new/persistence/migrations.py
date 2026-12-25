@@ -958,5 +958,78 @@ MIGRATIONS = (
             END
             """,
         ),
+    ),,
+
+    Migration(
+        version=16,
+        migration_id="016_artifact_purge_jobs",
+        statements=(
+            """
+            CREATE TABLE artifact_purge_jobs (
+                sha256 TEXT PRIMARY KEY,
+                state TEXT NOT NULL CHECK (state IN ('claimed', 'deleting', 'completed')),
+                created_at TEXT NOT NULL,
+                deletion_started_at TEXT,
+                completed_at TEXT,
+                CHECK (
+                    (state = 'claimed' AND deletion_started_at IS NULL AND completed_at IS NULL)
+                    OR (state = 'deleting' AND deletion_started_at IS NOT NULL AND completed_at IS NULL)
+                    OR (state = 'completed' AND deletion_started_at IS NOT NULL AND completed_at IS NOT NULL)
+                ),
+                FOREIGN KEY (sha256) REFERENCES artifact_objects(sha256) ON DELETE RESTRICT
+            )
+            """,
+            """
+            CREATE TRIGGER artifact_purge_jobs_require_pending_object
+            BEFORE INSERT ON artifact_purge_jobs
+            WHEN NOT EXISTS (
+                SELECT 1 FROM artifact_objects
+                WHERE sha256 = NEW.sha256 AND state = 'purge_pending'
+            )
+            BEGIN
+                SELECT RAISE(ABORT, 'purge job requires an object in purge_pending state');
+            END
+            """,
+            """
+            CREATE TRIGGER artifact_purge_jobs_state_transition
+            BEFORE UPDATE ON artifact_purge_jobs
+            WHEN OLD.sha256 <> NEW.sha256
+              OR OLD.created_at <> NEW.created_at
+              OR NOT (
+                  (OLD.state = NEW.state
+                    AND OLD.deletion_started_at IS NEW.deletion_started_at
+                    AND OLD.completed_at IS NEW.completed_at)
+                  OR (OLD.state = 'claimed' AND NEW.state = 'deleting'
+                    AND OLD.deletion_started_at IS NULL
+                    AND NEW.deletion_started_at IS NOT NULL
+                    AND NEW.completed_at IS NULL)
+                  OR (OLD.state = 'deleting' AND NEW.state = 'completed'
+                    AND OLD.deletion_started_at = NEW.deletion_started_at
+                    AND OLD.completed_at IS NULL
+                    AND NEW.completed_at IS NOT NULL)
+              )
+            BEGIN
+                SELECT RAISE(ABORT, 'artifact purge job state transition is invalid');
+            END
+            """,
+            """
+            CREATE TRIGGER artifact_purge_jobs_no_delete
+            BEFORE DELETE ON artifact_purge_jobs
+            BEGIN
+                SELECT RAISE(ABORT, 'artifact purge job history is retained');
+            END
+            """,
+            """
+            CREATE TRIGGER artifact_objects_purged_requires_completed_deletion
+            BEFORE UPDATE OF state ON artifact_objects
+            WHEN NEW.state = 'purged' AND NOT EXISTS (
+                SELECT 1 FROM artifact_purge_jobs j
+                WHERE j.sha256 = OLD.sha256 AND j.state = 'deleting'
+            )
+            BEGIN
+                SELECT RAISE(ABORT, 'artifact bytes must have a durable deletion intent before purged state');
+            END
+            """,
+        ),
     ),
 )
