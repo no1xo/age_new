@@ -31,7 +31,7 @@ from age_new.domain.evidence import EvidenceGrade
 from age_new.domain.graph import GraphEdge, GraphEdgeType, GraphNode, GraphNodeType, ScopeRef, ScopeType
 from age_new.domain.ids import ContextId, ConversationId, GraphEdgeId, GraphNodeId, ModelId, PageId, TabId, WorkspaceId
 from age_new.persistence import (
-    EventGraphProjectionBuilder, GraphProjectionBatch, GraphProjectionRebuilder,
+    GraphProjectionBatch, GraphProjectionRebuilder,
 )
 from age_new.agent_runtime import AgentRuntime, AgentScopeConflict
 from age_new.persistence import SQLiteDatabase, TombstoneJournal
@@ -380,14 +380,12 @@ class BrowserObservationProjectionBuilder:
 
     def __init__(self) -> None:
         self._stable_nodes: dict[GraphNodeId, GraphNode] = {}
-        self._event_graph_builder = EventGraphProjectionBuilder()
 
     def __call__(self, event: DomainEvent):
-        event_batch = self._event_graph_builder.build(event)
         if event.event_type != _EVENT_TYPE:
-            return (event_batch,)
+            return ()
         observation = BrowserObservationIngress._observation_from_event(event)
-        return (event_batch, self.build(event, observation))
+        return (self.build(event, observation),)
 
     def build(
         self, event: DomainEvent, observation: BrowserObservation, *,
