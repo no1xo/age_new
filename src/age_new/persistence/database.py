@@ -168,6 +168,7 @@ class SQLiteUnitOfWork:
         from .context_retrieval import ContextRetrievalEngine
         from .task_repository import TaskRepository
         from .agent_repository import AgentRepository
+        from .task_lease_repository import TaskLeaseRepository
 
         self.connection = connection
         self.events = EventStore()
@@ -180,6 +181,7 @@ class SQLiteUnitOfWork:
         self.operations = OperationJournal()
         self._tasks = TaskRepository()
         self._agents = AgentRepository()
+        self._task_leases = TaskLeaseRepository()
 
     def append_event(self, event: DomainEvent) -> EventId:
         return self.events.append(self.connection, event)
@@ -380,6 +382,40 @@ class SQLiteUnitOfWork:
     ) -> tuple[AgentRecord, ...]:
         return self._agents.list_for_conversation(
             self.connection, workspace_id, tab_id, conversation_id,
+        )
+
+    def create_task_lease(self, lease):
+        return self._task_leases.create(self.connection, lease)
+
+    def get_task_lease(self, lease_id):
+        return self._task_leases.get(self.connection, lease_id)
+
+    def get_active_task_lease(self, task_id):
+        return self._task_leases.active_for_task(self.connection, task_id)
+
+    def next_task_lease_fencing_token(self, task_id: TaskId) -> int:
+        return self._task_leases.next_fencing_token(self.connection, task_id)
+
+    def update_task_lease(self, lease, *, expected_version: int):
+        return self._task_leases.update(
+            self.connection, lease, expected_version=expected_version,
+        )
+
+    def revoke_task_lease(self, task_id: TaskId, *, at: datetime):
+        return self._task_leases.revoke_active_for_task(
+            self.connection, task_id, at=at,
+        )
+
+    def validate_task_lease(
+        self,
+        task: Task,
+        lease_id,
+        fencing_token: int,
+        *,
+        now: datetime,
+    ):
+        return self._task_leases.validate(
+            self.connection, task, lease_id, fencing_token, now=now,
         )
 
     def create_task(
