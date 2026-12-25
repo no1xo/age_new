@@ -45,7 +45,7 @@ The JSON object is strict and versioned by the typed Python contract. Required
 fields are `browser_session_id` (32 lowercase hex characters), `tab_id`,
 `page_id`, canonical `origin`, `page_url`, positive `sequence`,
 positive `revision`, `reason`, timezone-aware `observed_at`, and 1–40
-sanitized `slots`. Each slot contains `slot_ref`, `kind`, `role`,
+sanitized `slots`. An optional `conversation_ref` may carry a single stable identifier explicitly exposed by the page application; it is normalized into an origin-scoped opaque `ConversationId` before persistence. Each slot contains `slot_ref`, `kind`, `role`,
 `label`, `text`, and boolean `sensitive`.
 
 Sequence is strictly increasing within a Browser session. Revision starts at 1
