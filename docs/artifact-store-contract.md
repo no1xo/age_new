@@ -30,7 +30,7 @@ The canonical object identity is the SHA-256 digest of the exact raw byte sequen
 
 The backend key is deterministically derived from the digest, for example `sha256/ab/cd/<full-digest>`. Callers cannot provide backend paths. The adapter must enforce that resolved paths remain inside its configured root and must reject symlinks or path traversal that escape that root.
 
-Objects are immutable. A write must never replace bytes at an existing digest key. If the key already exists, the adapter must verify its bytes and size before treating the operation as an idempotent success. A mismatch is an integrity failure and must fail closed.
+Objects are immutable. A write must never replace bytes at an existing digest key. If the key already exists, the adapter must verify its bytes and size before treating the operation as an idempotent success. A mismatch is an integrity failure and must fail closed. If catalog metadata remains in `purged` state but a new authorized upload of the same digest arrives, the adapter may re-publish the exact bytes and transition the object back to `available` only after durable publication and verification. Previously revoked references remain revoked; re-upload never restores an old owner's access.
 
 ### Write protocol
 
@@ -132,7 +132,7 @@ The current `restore_sqlite_backup_with_tombstone_replay` path restores SQLite a
 ## 8. Acceptance criteria for a future implementation
 
 The first implementation is not complete until deterministic tests prove:
-1. Identical writes deduplicate without overwriting; concurrent same-digest writes converge safely.
+1. Identical writes deduplicate without overwriting; concurrent same-digest writes converge safely, including a verified re-upload after purge.
 2. Traversal, symlink escape, oversized input, malformed digest, and invalid metadata are rejected.
 3. A crash/failure between object publication and SQLite commit leaves only a recoverable orphan.
 4. A committed reference always resolves to bytes with matching digest and size; missing/corrupt bytes fail closed.
