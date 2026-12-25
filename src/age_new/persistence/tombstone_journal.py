@@ -24,9 +24,6 @@ from age_new.domain.memory import (
 )
 
 _GENESIS_HASH = "0" * 64
-_HEADER = _canonical({"format": "age-new-tombstone-journal", "version": 1, "genesis_hash": _GENESIS_HASH}) + b"\n"
-
-
 class TombstoneJournalError(RuntimeError):
     """The deletion journal is missing, malformed, or fails integrity checks."""
 
@@ -342,18 +339,17 @@ class TombstoneJournal:
                 fcntl.flock(stream.fileno(), fcntl.LOCK_UN)
 
     @staticmethod
-    def _decode(
-        data: bytes, *, allow_empty: bool = False,
-    ) -> tuple[TombstoneJournalEntry, ...]:
-        if not data:
-            if allow_empty:
-                return ()
-            raise TombstoneJournalError("tombstone journal is empty")
-        if not data.endswith(b"\n"):
+    def _decode(data: bytes) -> tuple[TombstoneJournalEntry, ...]:
+        if not data.startswith(_HEADER):
+            raise TombstoneJournalError("tombstone journal genesis header is missing or invalid")
+        body = data[len(_HEADER):]
+        if not body:
+            return ()
+        if not body.endswith(b"\n"):
             raise TombstoneJournalError("tombstone journal ends with a truncated record")
         entries = []
         previous_hash = _GENESIS_HASH
-        for expected_sequence, line in enumerate(data.splitlines(), start=1):
+        for expected_sequence, line in enumerate(body.splitlines(), start=1):
             try:
                 raw = json.loads(line)
                 if not isinstance(raw, dict) or set(raw) != {
