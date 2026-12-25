@@ -413,7 +413,7 @@ class BrowserObservationIngressTests(unittest.TestCase):
             })
             self.assertEqual(context_refs, {"context:context-continuity"})
             self.assertEqual(model_refs, {"model:model-continuity"})
-            self.assertTrue(GraphProjectionRebuilder(restarted).is_current())
+        self.assertTrue(GraphProjectionRebuilder(restarted).is_current())
 
     def test_missing_explicit_conversation_identity_does_not_create_tab_agent(self):
         observation = self.accept()
