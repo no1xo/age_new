@@ -852,7 +852,7 @@ MIGRATIONS = (
             END
             """,
         ),
-    ),,
+    ),
 
     Migration(
         version=15,
