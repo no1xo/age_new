@@ -220,13 +220,13 @@ class TombstoneJournal:
             expected = self._head_payload(
                 len(entries), entries[-1].record_hash if entries else _GENESIS_HASH,
             )
-            if raw != expected or _canonical(raw) + b"\\n" != raw_bytes:
+            if raw != expected or _canonical(raw) + b"\n" != raw_bytes:
                 raise ValueError("journal head anchor does not match the journal")
         except (OSError, UnicodeError, json.JSONDecodeError, TypeError, ValueError) as exc:
             raise TombstoneJournalError("tombstone journal head anchor is invalid") from exc
 
     def _publish_head(self, sequence: int, record_hash: str) -> None:
-        payload = _canonical(self._head_payload(sequence, record_hash)) + b"\\n"
+        payload = _canonical(self._head_payload(sequence, record_hash)) + b"\n"
         descriptor, name = tempfile.mkstemp(
             prefix=".tombstone-head-", dir=self.path.parent,
         )
@@ -261,7 +261,7 @@ class TombstoneJournal:
                 self.head_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600,
             )
             with os.fdopen(head_descriptor, "wb") as stream:
-                stream.write(_canonical(self._head_payload(0, _GENESIS_HASH)) + b"\\n")
+                stream.write(_canonical(self._head_payload(0, _GENESIS_HASH)) + b"\n")
                 stream.flush()
                 os.fsync(stream.fileno())
             directory_fd = os.open(self.path.parent, os.O_RDONLY)
