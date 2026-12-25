@@ -1,0 +1,92 @@
+# Architecture diagram alignment and implementation status
+
+**Review baseline:** main at b0a3e215d9fc9bb44629f36d01660ef97bbf3fb8  
+**Review date:** 2026-12-25  
+**Scope:** Documentation-only alignment of the approved architecture diagrams with the frozen architecture charter and capabilities verified through the baseline above.  
+**Change boundary:** This review does not authorize a new subsystem, product-scope expansion, runtime implementation, or change to frozen architecture contracts.
+
+## 1. Decision
+
+The approved architecture is directionally coherent. The principal issue was not a need to redesign Core; it was that the previous diagrams collapsed distinct ownership boundaries and omitted normative lifecycle states. The diagrams have been redrawn to reflect the existing charter more faithfully.
+
+The architecture remains frozen. These documentation changes clarify the approved design; they do not claim that all target components are implemented.
+
+## 2. Corrections made
+
+| Area | Previous ambiguity | Documentation correction |
+|---|---|---|
+| Task ownership | Supervisor and Fair Scheduler appeared as a combined owner | Durable Task Runtime owns task state; Supervisor coordinates through commands/events; FairTaskScheduler is process-local admission only |
+| Resource governance | Physical resources and inference quotas were mixed | Resource Governor owns physical/remote capacity; Context & Token Economy owns token/provider quotas and inference concurrency |
+| Policy | Authorization could be confused with routing/admission | Policy Runtime is a separate deterministic execution boundary with freshness, scope and fencing rechecks |
+| Context Graph | Bidirectional links could imply canonical write ownership | Event Store and canonical domain owners feed explicit projection builders; Context Graph is rebuildable derived state |
+| Lifecycle | Tab, Agent and Task were drawn as one lifecycle | Separate Tab/Page/Conversation, Agent and Task lifecycle views |
+| Task states | Several normative states and transitions were omitted | Task graph now represents the complete §7.1.1 transition table |
+| Verification | Verification could be mistaken for Task state | Criterion-level verification outcomes are shown independently |
+| External side effects | Disconnect/retry path did not distinguish unknown outcomes | Explicit outcome_unknown → remote reconciliation → safe retry or escalation |
+| Event Store / Outbox | Outbox could be mistaken for another event store or replay source | One transaction boundary; Event Store is canonical history; Outbox is only external delivery tracking |
+| Projection recovery | Candidate generation/receipt requirements were visually underrepresented | Explicit replay + live projection, receipts, watermark, digest and atomic activation |
+| Deletion and recovery | Tombstone, derived cleanup, artifact purge and restore gates were compressed | Separate logical deletion, reference revocation, projection cleanup, retention/pin checks and physical purge |
+| Observability | Operational telemetry and security audit could be conflated | Separate operational diagnostics from restricted security audit records |
+
+## 3. Implementation status at the review baseline
+
+The table distinguishes implemented/CI-verified slices from the frozen target architecture. “Implemented” below means the named bounded behavior exists and has regression/CI evidence; it does not mean the entire target subsystem is complete.
+
+### Implemented and verified slices
+
+- **Browser observation ingress:** authenticated, loopback-bound ingress with startup recovery before listener bind.
+- **Event persistence and Context Graph:** browser observation is persisted as an Event Store event and projected; restart recovery verifies/rebuilds the projection and event receipts.
+- **Projection integrity:** candidate generation, replay/live-write coverage, receipt validation and atomic activation protections are implemented and regression-tested.
+- **Artifact persistence:** immutable content-addressed filesystem adapter, SQLite catalog/reference lifecycle, scoped verified reads, tombstone-driven reference revocation, backup manifest/pins and artifact-aware restore APIs.
+- **Physical purge safety:** explicit bounded on-demand purge worker, durable deletion intent and retry semantics, stable maintenance-control database and restore/purge serialization.
+- **Recovery documentation:** operator-controlled backup/restore/cutover runbook, including tombstone replay and Context Graph rebuild ordering.
+- **Docker Compose target:** single-host Linux Compose configuration and CI smoke test covering image build, container startup, non-root/read-only properties, authenticated synthetic observation, Event Store persistence, graph projection/restart recovery and fail-closed missing journal head behavior.
+
+### Partial, not yet end-to-end proven
+
+- **Durable Task Runtime:** task domain states, transition contract and persistence primitives exist. The complete harness path—Supervisor plan, durable DAG, admission, assignment/lease/fencing, worker execution, checkpoint/recovery, operation reconciliation, independent verification and terminal commit—has not yet been demonstrated as one end-to-end production-capable flow.
+- **Fair scheduling:** bounded process-local ready-task admission exists. Cross-process fairness, durable queue ordering and distributed scheduling are not claimed.
+- **Artifact deletion:** logical tombstone/read denial and explicit physical purge are implemented. A universal deletion completion barrier across every future derived projection, cache, external adapter and immutable backup medium is not claimed.
+- **Restore:** APIs and deterministic regression coverage exist for artifact-aware restore, tombstone replay and graph rebuild. A dedicated CI recovery drill covering the complete deployed Compose topology and stable-lock cutover remains a follow-up validation task.
+- **Deployment:** Compose smoke tests run on GitHub-hosted Linux CI. No production host deployment, host reboot/power-loss test, off-host backup recovery, real extension pairing, or measured production RPO/RTO has been performed.
+
+### Target architecture not yet claimed as implemented
+
+- Complete Supervisor-driven multi-agent orchestration and typed agent-to-agent coordination.
+- General-purpose Execution Environment Runtime with independently validated Browser action, Remote Development, Notebook/Compute, Local Runtime, Research/Maps and Media adapters. The current browser ingress accepts observations; it is not a general browser-action executor.
+- End-to-end Policy Runtime enforcement across every execution adapter, including authorization, approval, observation freshness, origin/scope, lease/fencing and final pre-execution recheck.
+- Complete Context & Token Economy and provider-independent Hybrid Intelligence runtime with model registry, inference routing, token-aware scheduling and local/cloud fallback.
+- Full operational observability and separately governed security-audit implementation across the target runtime.
+- Multi-host/distributed coordination and network-filesystem lock guarantees.
+
+## 4. Remaining acceptance gates
+
+These are validation/integration tasks within the approved architecture, not permission to add new architectural scope.
+
+1. **Backup/restore CI drill:** exercise the actual backup API, matched metadata sidecar, independent tombstone journal/head, artifact manifest/bytes, stable maintenance-control DB, deletion replay, graph rebuild, validation and lock-held cutover in isolated temporary storage.
+2. **Task harness vertical slice:** demonstrate one task from user goal through durable plan, independent policy/resource/dependency admission, assignment with lease/fencing, adapter execution, evidence, independent verification and Task Runtime terminal commit.
+3. **Unknown-outcome recovery:** deterministically test disconnect after a side-effecting operation, proving that reconciliation precedes any retry and stale workers cannot commit.
+4. **Policy boundary coverage:** prove every implemented execution path rechecks authorization, observation freshness, resource scope and fencing immediately before the side effect.
+5. **Deletion reconciliation:** test tombstone replay, reference revocation, all currently implemented derived projections, backup-retention/pin constraints and safe physical purge without claiming erasure from retained immutable backup media.
+6. **Deployment-specific acceptance:** only on an explicitly provisioned Linux host, validate volume durability, host restart, off-host backup recovery, extension pairing and measured RPO/RTO. CI container smoke tests are not substitutes for this exercise.
+
+Large-scale stress, endurance and production capacity measurements remain final validation work. Do not run them early merely to make the architecture appear complete.
+
+## 5. Constraints preserved
+
+- No new subsystem or provider integration is introduced by this review.
+- No implementation status is inferred from a target diagram.
+- Self-hosted runners remain disabled; CI evidence must come from GitHub-hosted runners.
+- Physical purge remains explicitly invoked and bounded; no automatic scheduler is introduced.
+- The stable maintenance-control DB remains separate from the catalog and restored application DB.
+- Multi-host/network-filesystem locking guarantees are not claimed.
+- Production deployment and external cutover require an explicitly provisioned target and operator authorization.
+
+## 6. Source of truth
+
+- [Architecture & engineering charter](../ARCHITECTURE.md) — frozen normative contracts.
+- [System architecture diagrams](../ARCHITECTURE_DIAGRAM.md) — visual rendering of those contracts.
+- [Deployment recovery runbook](./deployment-recovery-runbook.md) — operator recovery sequence.
+- [SQLite backup and restore](./persistence-backup.md) — persistence-level backup/restore guarantees.
+- [Artifact Store contract](./artifact-store-contract.md) — object/reference/deletion/purge contract.
+- [Docker Compose deployment](./docker-compose.md) — supported first deployment target and CI smoke-test boundary.
