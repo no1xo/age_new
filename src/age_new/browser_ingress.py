@@ -131,6 +131,10 @@ class BrowserObservationIngress:
                     continue
                 state.accept_observation(self._observation_from_event(event))
             state.accept_observation(observation)
+            if observation.conversation_id is not None:
+                AgentRuntime(self._database).ensure_primary_agent_in_unit(
+                    unit, self._workspace_id, observation.tab_id, observation.conversation_id,
+                )
             event = DomainEvent.now(
                 event_type=_EVENT_TYPE,
                 sequence=observation.sequence,
@@ -142,10 +146,6 @@ class BrowserObservationIngress:
             )
             unit.append_event(event)
             self._project_observation(unit, event, observation)
-        if observation.conversation_id is not None:
-            AgentRuntime(self._database).ensure_primary_agent(
-                self._workspace_id, observation.tab_id, observation.conversation_id,
-            )
         return observation
 
     @staticmethod
