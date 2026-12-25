@@ -300,6 +300,15 @@ Embedding modeli değiştiğinde embedding space uyumsuzluğu dikkate alınmalı
 
 ### 3.14 Resource Governor, Backpressure ve Failure Isolation
 
+Ready-task admission için `age_new.fair_scheduler.FairTaskScheduler` uygulanmıştır:
+- Kuyruk kapasitesi açıkça sınırlandırılır; dolu kuyruk `SchedulerQueueFull` ile backpressure uygular.
+- `CRITICAL`, `HIGH`, `NORMAL`, `BACKGROUND` öncelik sınıfları desteklenir.
+- Aynı etkin öncelikte workspace'ler round-robin seçilir; her workspace içinde FIFO korunur.
+- Aging, bekleme süresine göre her yapılandırılmış aralıkta bir sınıf yükseltir ve `CRITICAL` seviyesinde sınırlandırılır.
+- Duplicate Task enqueue reddedilir; iptal idempotent'tir.
+- Scheduler process-local ve yeniden oluşturulabilir bir admission bileşenidir; Task state'in canonical sahibi değildir. Restart sonrası bekleme listesi durable READY/QUEUED Task kayıtlarından yeniden kurulur. Bu sürüm cross-process fairness veya kalıcı kuyruk sırası iddiasında bulunmaz.
+
+
 Resource Governor, Context & Token Economy ve Task/Inference Scheduler ile birlikte tüm yerel ve uzak kaynakların tahsisini koordine eder. Yalnızca LLM token'ları değil CPU, RAM, VRAM, disk, network, browser tab, remote compute/session, provider quota ve concurrency de ortak bütçe kapsamındadır.
 
 Zorunlu mekanizmalar:
