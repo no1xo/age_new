@@ -150,11 +150,11 @@ class BrowserObservationIngressTests(unittest.TestCase):
             )
             self.assertEqual(
                 {node.node_type.value for node in nodes},
-                {"Workspace", "BrowserTab", "Page", "Observation"},
+                {"Workspace", "BrowserTab", "Page", "Observation", "Event"},
             )
             self.assertEqual(
                 unit.connection.execute("SELECT COUNT(*) FROM graph_projection_receipts").fetchone()[0],
-                1,
+                4,
             )
 
     def test_explicit_conversation_reference_creates_scoped_conversation_and_primary_tab_agent(self):
@@ -442,7 +442,7 @@ class BrowserObservationIngressTests(unittest.TestCase):
             ).fetchall()
             counts = {row["node_type"]: row["n"] for row in count}
             self.assertEqual(counts, {
-                "Workspace": 1, "BrowserTab": 1, "Page": 1, "Observation": 2,
+                "Workspace": 1, "BrowserTab": 1, "Page": 1, "Observation": 2, "Event": 2,
             })
             self.assertEqual(
                 unit.connection.execute("SELECT COUNT(*) FROM graph_projection_receipts").fetchone()[0],
@@ -560,7 +560,7 @@ class BrowserObservationIngressTests(unittest.TestCase):
                     (original_generation,),
                 ).fetchall()
             )
-            self.assertEqual(len(original_nodes), 4)
+            self.assertEqual(len(original_nodes), 5)
             self.assertEqual(len(original_edges), 3)
             self.assertTrue(all(
                 row[8] == f"event:{event['event_id']}" for row in original_edges
