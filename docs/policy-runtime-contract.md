@@ -1,0 +1,34 @@
+# Deterministic Policy Runtime — Initial Boundary Contract
+
+## Status
+
+`src/age_new/policy_runtime.py` provides a deterministic, in-process authorization and pre-execution revalidation primitive. Its focused tests run in GitHub-hosted CI. This is an initial enforcement building block, **not** the complete Policy Runtime or a production execution-adapter integration.
+
+## Inputs and trust boundary
+
+- `PolicyPrincipal` must be assembled by trusted server-side authentication/authorization code. Never construct it from browser request fields, model output, task payloads, or retrieved content.
+- `PolicyRules` is trusted, versioned server configuration. The runtime rejects a request bound to another policy version.
+- `PolicyActionRequest` binds principal/workspace, task/agent, capability/action, SHA-256 of normalized arguments, exact resource scope, optional tab/origin/observation identity and version, approval reference, and task/resource lease fencing values.
+- A required approval is denied unless an injected trusted `approval_verifier` validates the approval reference against the exact request. Merely supplying a string is not approval.
+- Origins are exact HTTP(S) origins. Wildcards, credentials, paths, query strings and fragments are not accepted as origin grants.
+
+## Decision and execution contract
+
+1. Normalize and validate the action arguments before computing `arguments_sha256`; the same canonical representation must be used by the executor.
+2. Call `authorize(...)` using trusted principal/rules and a timezone-aware server timestamp.
+3. Immediately before a side effect, call `revalidate(...)` with the unchanged request and a fresh snapshot of the active task/resource lease IDs and fencing tokens from their authoritative managers.
+4. Reject if the policy version, exact request digest, decision age, observation freshness, scope, origin, approval, or fencing facts no longer match.
+5. The adapter must still enforce lease/fencing at the durable operation commit boundary. A separate in-memory policy check cannot eliminate a race between revalidation and a remote side effect; the adapter's operation journal and target-side fencing/idempotency contract remain mandatory.
+6. Record the decision reference and execution outcome in the appropriate durable operation/audit records when those integrations exist. Event Store is not a substitute for a separately governed security audit log.
+
+## Deliberate limitations
+
+This initial primitive does not implement:
+- Authentication, principal discovery, role/group inheritance, delegated grants, or policy persistence/distribution.
+- An approval UI/workflow or a built-in approval token issuer. Approval verification is injected by trusted server code.
+- Browser observation acquisition, tab ownership, origin discovery, or adapter-side action execution.
+- Atomic distributed transactions across policy state, local leases, and remote systems.
+- A general security audit pipeline or complete data-loss-prevention/secret-redaction engine.
+- Production integration into every execution adapter.
+
+Until those integrations exist, no production browser/remote/local action path may claim complete Policy Runtime enforcement. Missing or unverifiable policy evidence must fail closed.
