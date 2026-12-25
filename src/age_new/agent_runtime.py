@@ -86,47 +86,66 @@ class AgentRuntime:
             raise TypeError("tab_id must be TabId")
         capabilities = self._capabilities(capability_refs)
         with self.database.transaction() as unit_of_work:
-            existing = unit_of_work.find_primary_agent(workspace_id, conversation_id)
-            if existing is not None:
-                contract = existing.agent.contract
-                if contract.tab_id != tab_id:
-                    raise AgentScopeConflict(
-                        "conversation already has a primary Agent bound to another tab"
-                    )
-                if contract.capability_refs != capabilities:
-                    raise AgentConfigurationConflict(
-                        "primary Agent capability declarations are immutable"
-                    )
-                if existing.agent.state is AgentState.SUSPENDED:
-                    resumed = existing.agent.transition(
-                        AgentState.DORMANT,
-                        cause=AgentTransitionCause.TAB_REOPENED,
-                    )
-                    event = self._event(
-                        resumed, "agent.state_changed",
-                        cause=AgentTransitionCause.TAB_REOPENED,
-                    )
-                    return unit_of_work.update_agent(
-                        resumed, event, expected_version=existing.version,
-                        cause=AgentTransitionCause.TAB_REOPENED,
-                        outbox_destinations=outbox_destinations,
-                    )
-                return existing
-
-            contract = AgentContract(
-                agent_id=AgentId.new(),
-                workspace_id=workspace_id,
-                tab_id=tab_id,
-                conversation_id=conversation_id,
+            return self.ensure_primary_agent_in_unit(
+                unit_of_work, workspace_id, tab_id, conversation_id,
                 capability_refs=capabilities,
-                is_primary=True,
-            )
-            agent = Agent(contract)
-            event = self._event(agent, "agent.created")
-            return unit_of_work.create_agent(
-                agent, event, outbox_destinations=outbox_destinations,
+                outbox_destinations=outbox_destinations,
             )
 
+    def ensure_primary_agent_in_unit(
+        self,
+        unit_of_work,
+        workspace_id: WorkspaceId,
+        tab_id: TabId,
+        conversation_id: ConversationId,
+        *,
+        capability_refs: Iterable[str] = (),
+        outbox_destinations: tuple[str, ...] = (),
+    ) -> AgentRecord:
+        """Ensure the primary Agent inside a caller-owned atomic transaction."""
+        if not isinstance(tab_id, TabId):
+            raise TypeError("tab_id must be TabId")
+        capabilities = self._capabilities(capability_refs)
+        existing = unit_of_work.find_primary_agent(workspace_id, conversation_id)
+        if existing is not None:
+            contract = existing.agent.contract
+            if contract.tab_id != tab_id:
+                raise AgentScopeConflict(
+                    "conversation already has a primary Agent bound to another tab"
+                )
+            if contract.capability_refs != capabilities:
+                raise AgentConfigurationConflict(
+                    "primary Agent capability declarations are immutable"
+                )
+            if existing.agent.state is AgentState.SUSPENDED:
+                resumed = existing.agent.transition(
+                    AgentState.DORMANT,
+                    cause=AgentTransitionCause.TAB_REOPENED,
+                )
+                event = self._event(
+                    resumed, "agent.state_changed",
+                    cause=AgentTransitionCause.TAB_REOPENED,
+                )
+                return unit_of_work.update_agent(
+                    resumed, event, expected_version=existing.version,
+                    cause=AgentTransitionCause.TAB_REOPENED,
+                    outbox_destinations=outbox_destinations,
+                )
+            return existing
+
+        contract = AgentContract(
+            agent_id=AgentId.new(),
+            workspace_id=workspace_id,
+            tab_id=tab_id,
+            conversation_id=conversation_id,
+            capability_refs=capabilities,
+            is_primary=True,
+        )
+        agent = Agent(contract)
+        event = self._event(agent, "agent.created")
+        return unit_of_work.create_agent(
+            agent, event, outbox_destinations=outbox_destinations,
+        )
     def create_subordinate_agent(
         self,
         parent_agent_id: AgentId,
