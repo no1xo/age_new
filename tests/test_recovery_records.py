@@ -510,7 +510,7 @@ class DurableRecoveryRecordTests(unittest.TestCase):
             job_id = str(uuid4())
             unit.connection.execute(
                 "INSERT INTO artifact_purge_jobs(job_id, sha256, state, created_at) VALUES (?, ?, 'claimed', ?)",
-                (job_id, artifact_ref.sha256, self.now.isoformat()),
+                (job_id, artifact_ref.sha256, datetime(2026, 12, 25, tzinfo=timezone.utc).isoformat()),
             )
             unit.connection.execute(
                 "UPDATE artifact_purge_jobs SET state = 'deleting', deletion_started_at = ? WHERE job_id = ?",
