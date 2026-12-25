@@ -13,7 +13,7 @@ from age_new.browser_ingress import (
 )
 from age_new.persistence import SQLiteDatabase
 from age_new.domain.ids import ConversationId, PageId, WorkspaceId
-from age_new.agent_runtime import AgentRuntime
+from age_new.agent_runtime import AgentRuntime, AgentScopeConflict
 from age_new.domain.graph import ScopeRef, ScopeType
 
 
@@ -181,6 +181,50 @@ class BrowserObservationIngressTests(unittest.TestCase):
             self.assertEqual(
                 sum(node.node_type.value == "Conversation" for node in nodes), 1,
             )
+
+    def test_primary_tab_agent_is_idempotent_and_conversation_scope_conflicts_are_rejected(self):
+        payload = dict(self.payload)
+        payload["conversation_ref"] = "thread-123"
+        first = self.accept(payload)
+        second_payload = dict(payload)
+        second_payload["sequence"] = 2
+        second_payload["revision"] = 2
+        second_payload["observed_at"] = datetime.now(timezone.utc).isoformat()
+        second = self.accept(second_payload)
+        self.assertEqual(first.conversation_id, second.conversation_id)
+        self.assertEqual(
+            len(AgentRuntime(self.database).list_agents(
+                WorkspaceId("workspace-test"), first.tab_id, first.conversation_id,
+            )),
+            1,
+        )
+
+        other_tab = dict(self.payload)
+        other_tab["tab_id"] = "browser-tab-8"
+        other_tab["page_id"] = "document-2"
+        other_tab["conversation_ref"] = "thread-123"
+        with self.assertRaises(AgentScopeConflict):
+            self.accept(other_tab)
+
+    def test_conversation_identity_survives_event_replay_without_persisting_raw_reference(self):
+        payload = dict(self.payload)
+        payload["conversation_ref"] = "thread-123"
+        accepted = self.accept(payload)
+        restarted = BrowserObservationIngress(
+            self.database,
+            extension_id="a" * 32,
+            pairing_token="pairing-token-" + "b" * 48,
+            workspace_id=WorkspaceId("workspace-test"),
+        )
+        with self.assertRaisesRegex(ValueError, "sequence is duplicate or stale"):
+            self.accept(ingress=restarted)
+        with self.database.transaction() as unit:
+            row = unit.connection.execute(
+                "SELECT payload_json FROM events WHERE event_type = ?",
+                ("browser.observation_received",),
+            ).fetchone()
+        self.assertNotIn("thread-123", row["payload_json"])
+        self.assertIn(str(accepted.conversation_id), row["payload_json"])
 
     def test_missing_explicit_conversation_identity_does_not_create_tab_agent(self):
         observation = self.accept()
