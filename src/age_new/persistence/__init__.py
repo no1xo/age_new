@@ -24,6 +24,7 @@ from .operation_journal import (
     OperationStatus,
 )
 from .task_repository import ConcurrencyConflict, TaskRecord
+from .task_lease_repository import TaskLeaseRecord
 
 __all__ = [
     "AgentConcurrencyConflict",
@@ -63,4 +64,5 @@ __all__ = [
     "SQLiteUnitOfWork",
     "SchemaVersionError",
     "TaskRecord",
+    "TaskLeaseRecord",
 ]

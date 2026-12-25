@@ -403,4 +403,38 @@ MIGRATIONS = (
             "CREATE INDEX agents_parent_idx ON agents(parent_agent_id, state)",
         ),
     ),
+
+    Migration(
+        version=10,
+        migration_id="010_fenced_task_leases",
+        statements=(
+            """
+            CREATE TABLE task_leases (
+                lease_id TEXT PRIMARY KEY,
+                task_id TEXT NOT NULL,
+                agent_id TEXT NOT NULL,
+                attempt_id TEXT NOT NULL,
+                execution_session_id TEXT NOT NULL,
+                fencing_token INTEGER NOT NULL CHECK (fencing_token >= 1),
+                status TEXT NOT NULL CHECK (status IN ('active', 'released', 'expired', 'revoked')),
+                issued_at TEXT NOT NULL,
+                heartbeat_at TEXT NOT NULL,
+                expires_at TEXT NOT NULL,
+                closed_at TEXT,
+                version INTEGER NOT NULL CHECK (version >= 1),
+                CHECK (heartbeat_at >= issued_at),
+                CHECK (expires_at > heartbeat_at),
+                CHECK (
+                    (status = 'active' AND closed_at IS NULL)
+                    OR (status <> 'active' AND closed_at IS NOT NULL)
+                ),
+                FOREIGN KEY (task_id) REFERENCES tasks(task_id) ON DELETE RESTRICT,
+                FOREIGN KEY (agent_id) REFERENCES agents(agent_id) ON DELETE RESTRICT
+            )
+            """,
+            "CREATE UNIQUE INDEX task_leases_fencing_token_idx ON task_leases(task_id, fencing_token)",
+            "CREATE UNIQUE INDEX task_leases_one_active_idx ON task_leases(task_id) WHERE status = 'active'",
+            "CREATE INDEX task_leases_history_idx ON task_leases(task_id, fencing_token DESC)",
+        ),
+    ),
 )
