@@ -192,6 +192,7 @@ class InferenceIdempotencyTests(unittest.TestCase):
         self.assertTrue(entered.wait(timeout=1))
         with self.assertRaises(InferenceRequestInProgress):
             self.dispatch()
+        self.assertEqual(self.telemetry.snapshot()[-1].kind, TelemetryKind.IDEMPOTENCY_IN_PROGRESS)
         release.set()
         worker.join(timeout=2)
         self.assertFalse(worker.is_alive())
