@@ -5,6 +5,7 @@ from .events import DomainEvent
 from .evidence import EvidenceGrade, EvidenceRef
 from .graph import GraphEdge, GraphEdgeType, GraphLifecycleState, GraphNode, GraphNodeType, ScopeRef, ScopeType
 from .memory import MemoryRecord, MemoryRecordType, MemoryStatus, MemoryVersionRef
+from .leases import LeaseStatus, TaskLease
 from .ids import (
     AgentId,
     AttemptId,
@@ -71,6 +72,8 @@ __all__ = [
     "GraphNodeId",
     "ExecutionSessionId",
     "LeaseId",
+    "LeaseStatus",
+    "TaskLease",
     "MemoryId",
     "MemoryRecord",
     "MemoryRecordType",
