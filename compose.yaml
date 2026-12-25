@@ -4,7 +4,6 @@ services:
       context: .
       dockerfile: Dockerfile
     image: age-new:local
-    container_name: age-new
     network_mode: host
     env_file:
       - .env
