@@ -165,6 +165,7 @@ class OutboxDispatcherTests(unittest.TestCase):
         class SlowFirstTransport:
             def __init__(self):
                 self.calls = 0
+                self.accepted_event_ids = []
 
             def publish(inner_self, destination, event):
                 inner_self.calls += 1
@@ -174,6 +175,8 @@ class OutboxDispatcherTests(unittest.TestCase):
                     (takeover.claimed, takeover.delivered, takeover.outcome_unknown),
                     (1, 1, 0),
                 )
+                # The original in-flight publish is accepted after the takeover.
+                inner_self.accepted_event_ids.append(event.event_id)
 
         first_transport = SlowFirstTransport()
         first_dispatcher = self.dispatcher(
@@ -191,7 +194,10 @@ class OutboxDispatcherTests(unittest.TestCase):
             (1, 0, 1),
         )
         self.assertEqual(first_transport.calls, 1)
-        self.assertEqual(second_transport.event_ids, [self.event.event_id])
+        self.assertEqual(
+            second_transport.event_ids + first_transport.accepted_event_ids,
+            [self.event.event_id, self.event.event_id],
+        )
         with self.database.transaction() as unit_of_work:
             self.assertEqual(
                 unit_of_work.outbox.list_pending(unit_of_work.connection),
