@@ -103,13 +103,13 @@ class ContextRetrievalEngine:
                 continue
             if node.node_id in visited:
                 continue
-            visited.add(node.node_id)
-            queue.append((node, 0, ()))
             if not request.node_types or node.node_type in request.node_types:
-                facts.append(ContextFact(node=node))
-                if len(facts) >= request.max_results and queue:
+                if len(facts) >= request.max_results:
                     incomplete_reason = "max_results_reached"
                     break
+                facts.append(ContextFact(node=node))
+            visited.add(node.node_id)
+            queue.append((node, 0, ()))
 
         while queue and incomplete_reason is None:
             if self.clock() - started >= request.time_budget_ms / 1_000:
@@ -131,8 +131,19 @@ class ContextRetrievalEngine:
                 and self._valid_at(edge.valid_from, edge.valid_until, as_of)
             ]
             if depth >= request.max_depth:
-                if eligible_edges:
-                    incomplete_reason = "max_depth_reached"
+                for edge in eligible_edges:
+                    if edge.to_node in visited:
+                        continue
+                    target = self.repository.get_node(connection, edge.to_node)
+                    if (
+                        target is not None
+                        and target.scope in allowed_scopes
+                        and target.scope == edge.scope
+                        and target.lifecycle_state is GraphLifecycleState.ACTIVE
+                        and self._valid_at(target.valid_from, target.valid_until, as_of)
+                    ):
+                        incomplete_reason = "max_depth_reached"
+                        break
                 continue
 
             for edge in eligible_edges:
@@ -150,19 +161,19 @@ class ContextRetrievalEngine:
                     continue
                 if target.node_id in visited:
                     continue
+                include_fact = not request.node_types or target.node_type in request.node_types
+                if include_fact and len(facts) >= request.max_results:
+                    incomplete_reason = "max_results_reached"
+                    break
                 visited.add(target.node_id)
                 next_path = (*path_edges, edge)
                 queue.append((target, depth + 1, next_path))
-                if not request.node_types or target.node_type in request.node_types:
+                if include_fact:
                     facts.append(ContextFact(
                         node=target,
                         path_edges=next_path,
                         evidence_refs=self._evidence_for_path(next_path),
                     ))
-                    if len(facts) >= request.max_results:
-                        if queue or eligible_edges.index(edge) < len(eligible_edges) - 1:
-                            incomplete_reason = "max_results_reached"
-                            break
             if incomplete_reason is not None:
                 break
 

@@ -104,6 +104,7 @@ class ContextRetrievalEngineTests(unittest.TestCase):
             result = uow.retrieve_context(self.request(max_results=1))
         self.assertFalse(result.complete)
         self.assertEqual(result.incomplete_reason, "max_results_reached")
+        self.assertEqual(len(result.facts), 1)
 
     def test_temporal_and_lifecycle_filters_exclude_inactive_facts(self):
         self.seed()
@@ -124,6 +125,26 @@ class ContextRetrievalEngineTests(unittest.TestCase):
             hidden = uow.retrieve_context(self.request(scopes=(other_scope,)))
         self.assertEqual(result.facts, ())
         self.assertEqual(hidden.facts, ())
+
+    def test_max_results_is_complete_when_no_additional_matching_fact_exists(self):
+        isolated = GraphNode(GraphNodeId("isolated"), GraphNodeType.TASK, 1, "task:isolated", self.scope, self.now, self.now)
+        with self.database.transaction() as uow:
+            uow.graph.add_node(uow.connection, isolated)
+        with self.database.transaction() as uow:
+            result = uow.retrieve_context(self.request(root_node_ids=(isolated.node_id,), max_results=1))
+        self.assertTrue(result.complete)
+        self.assertEqual([fact.node.node_id for fact in result.facts], [isolated.node_id])
+
+    def test_cycle_to_visited_node_does_not_trigger_false_depth_incompleteness(self):
+        with self.database.transaction() as uow:
+            uow.graph.add_node(uow.connection, self.nodes["a"])
+            uow.graph.add_node(uow.connection, self.nodes["b"])
+            self.add_edge(uow, "ab-cycle", "a", "b")
+            self.add_edge(uow, "ba-cycle", "b", "a")
+        with self.database.transaction() as uow:
+            result = uow.retrieve_context(self.request(max_depth=1))
+        self.assertTrue(result.complete)
+        self.assertEqual([fact.node.node_id.value for fact in result.facts], ["a", "b"])
 
     def test_text_search_is_not_misrepresented_as_success(self):
         with self.database.transaction() as uow:
