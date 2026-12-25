@@ -1,5 +1,7 @@
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -239,6 +241,104 @@ class TaskAssignmentServiceTests(unittest.TestCase):
             stored = unit_of_work.get_task(task.contract.task_id)
         self.assertEqual(stored.task.state, TaskState.READY)
 
+
+    def test_concurrent_agents_cannot_acquire_the_same_task(self):
+        task = self.create_ready_task("concurrent-task")
+        agents = (
+            self.create_agent("race-a"),
+            self.create_agent("race-b"),
+        )
+        barrier = Barrier(2)
+
+        def assign(agent_id, suffix):
+            barrier.wait()
+            try:
+                result = self.service.assign(
+                    task.contract.task_id,
+                    agent_id,
+                    AttemptId(f"race-attempt-{suffix}"),
+                    ExecutionSessionId(f"race-session-{suffix}"),
+                    lease_ttl_seconds=30,
+                )
+                return ("assigned", result)
+            except (TaskAlreadyOwned, TaskNotAdmissible, AgentUnavailable) as error:
+                return ("rejected", type(error))
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            results = tuple(executor.map(
+                lambda pair: assign(*pair),
+                ((agents[0], "a"), (agents[1], "b")),
+            ))
+        winners = [value for status, value in results if status == "assigned"]
+        self.assertEqual(len(winners), 1)
+        winner = winners[0]
+        with self.database.transaction() as unit_of_work:
+            stored = unit_of_work.get_task(task.contract.task_id)
+            active_leases = unit_of_work.connection.execute(
+                "SELECT COUNT(*) AS count FROM task_leases WHERE task_id = ? AND status = 'active'",
+                (str(task.contract.task_id),),
+            ).fetchone()["count"]
+        self.assertEqual(stored.task.assigned_agent_id, winner.agent.agent.contract.agent_id)
+        self.assertEqual(active_leases, 1)
+        states = {
+            agent_id: self.agent_runtime.get_agent(agent_id).agent.state
+            for agent_id in agents
+        }
+        self.assertEqual(
+            sum(state is AgentState.ACTIVE for state in states.values()), 1,
+        )
+        self.assertEqual(
+            sum(state is AgentState.DORMANT for state in states.values()), 1,
+        )
+
+    def test_concurrent_tasks_cannot_acquire_the_same_agent(self):
+        agent_id = self.create_agent("shared-agent")
+        tasks = (
+            self.create_ready_task("concurrent-task-a"),
+            self.create_ready_task("concurrent-task-b"),
+        )
+        barrier = Barrier(2)
+
+        def assign(task, suffix):
+            barrier.wait()
+            try:
+                result = self.service.assign(
+                    task.contract.task_id,
+                    agent_id,
+                    AttemptId(f"shared-attempt-{suffix}"),
+                    ExecutionSessionId(f"shared-session-{suffix}"),
+                    lease_ttl_seconds=30,
+                )
+                return ("assigned", result)
+            except (TaskAlreadyOwned, TaskNotAdmissible, AgentUnavailable) as error:
+                return ("rejected", type(error))
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            results = tuple(executor.map(
+                lambda pair: assign(*pair),
+                ((tasks[0], "a"), (tasks[1], "b")),
+            ))
+        winners = [value for status, value in results if status == "assigned"]
+        self.assertEqual(len(winners), 1)
+        with self.database.transaction() as unit_of_work:
+            states = {
+                task.contract.task_id: unit_of_work.get_task(task.contract.task_id).task.state
+                for task in tasks
+            }
+            active_leases = unit_of_work.connection.execute(
+                "SELECT COUNT(*) AS count FROM task_leases WHERE agent_id = ? AND status = 'active'",
+                (str(agent_id),),
+            ).fetchone()["count"]
+        self.assertEqual(
+            sum(state is TaskState.ASSIGNED for state in states.values()), 1,
+        )
+        self.assertEqual(
+            sum(state is TaskState.READY for state in states.values()), 1,
+        )
+        self.assertEqual(active_leases, 1)
+        self.assertEqual(
+            self.agent_runtime.get_agent(agent_id).agent.state, AgentState.ACTIVE,
+        )
 
 if __name__ == "__main__":
     unittest.main()
