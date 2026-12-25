@@ -11,6 +11,9 @@ from .backup import (
 )
 from .agent_repository import AgentConcurrencyConflict, AgentRecord
 from .artifact_access import ArtifactAccessDenied, ArtifactReadService
+from .artifact_backup_pins import (
+    ArtifactBackupPinError, ArtifactBackupPinSet, ArtifactBackupPinStore,
+)
 from .artifact_catalog import (
     ArtifactCatalog, ArtifactCatalogConflict, ArtifactCatalogError,
     ArtifactObjectRecord, ArtifactObjectState, ArtifactReferenceRecord,
@@ -67,6 +70,9 @@ from .supervisor_inbox import (
 
 __all__ = [
     "ArtifactAccessDenied",
+    "ArtifactBackupPinError",
+    "ArtifactBackupPinSet",
+    "ArtifactBackupPinStore",
     "ArtifactReadService",
     "ArtifactCatalog",
     "ArtifactCatalogConflict",
