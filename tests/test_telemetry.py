@@ -41,6 +41,26 @@ class InMemoryTelemetrySinkTests(unittest.TestCase):
                 error_code="provider failed with sensitive message",
             )
 
+    def test_queue_and_concurrency_metrics_require_non_negative_integers(self):
+        event = TelemetryEvent(
+            TelemetryKind.QUEUE_CLAIMED,
+            datetime.now(timezone.utc),
+            queue_wait_ms=250,
+            queue_depth=3,
+            active_concurrency=2,
+        )
+        self.assertEqual(event.queue_wait_ms, 250)
+        self.assertEqual(event.queue_depth, 3)
+        self.assertEqual(event.active_concurrency, 2)
+        for field in ("queue_wait_ms", "queue_depth", "active_concurrency"):
+            with self.subTest(field=field):
+                with self.assertRaises(ValueError):
+                    TelemetryEvent(
+                        TelemetryKind.QUEUE_CLAIMED,
+                        datetime.now(timezone.utc),
+                        **{field: -1},
+                    )
+
     def test_telemetry_sink_failure_does_not_escape(self):
         class BrokenSink:
             def record(self, event):
