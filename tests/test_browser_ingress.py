@@ -90,6 +90,21 @@ class BrowserObservationIngressTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "sequence is duplicate or stale"):
             self.accept(ingress=restarted)
 
+    def test_rejects_legacy_unscoped_history_instead_of_resetting_freshness(self):
+        from age_new.domain import DomainEvent, TabId
+
+        legacy = DomainEvent.now(
+            event_type="browser.observation_received",
+            sequence=1,
+            tab_id=TabId("browser-tab-7"),
+            page_id=__import__("age_new.domain.ids", fromlist=["PageId"]).PageId("document-legacy"),
+            payload={"browser_session_id": "c" * 32},
+        )
+        with self.database.transaction() as unit:
+            unit.append_event(legacy)
+        with self.assertRaisesRegex(BrowserIngressError, "unscoped_browser_history_requires_workspace_reconciliation"):
+            self.accept()
+
     def test_rejects_wrong_extension_origin_and_pairing_credential(self):
         with self.assertRaisesRegex(BrowserIngressError, "untrusted_extension_origin"):
             self.ingress.accept(
