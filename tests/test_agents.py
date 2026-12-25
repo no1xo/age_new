@@ -9,7 +9,7 @@ from age_new.domain import (
 
 class AgentLifecycleTests(unittest.TestCase):
     def setUp(self):
-        self.now = datetime(2026, 12, 25, 12, 0, tzinfo=timezone.utc)
+        self.now = datetime.now(timezone.utc)
         self.contract = AgentContract(
             agent_id=AgentId("agent-1"),
             workspace_id=WorkspaceId("workspace-1"),
