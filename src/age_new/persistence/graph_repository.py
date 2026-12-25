@@ -66,7 +66,7 @@ class GraphRepository:
         ).fetchone()
         if row is None:
             raise KeyError("projection generation does not exist")
-        allowed = {"active", "building"} if write or generation_id is not None else {"active"}
+        allowed = {"active", "building"} if write else ({"active", "building", "retired"} if generation_id is not None else {"active"})
         if row["state"] not in allowed:
             raise ValueError("projection generation is not available for this operation")
         return selected
