@@ -11,6 +11,7 @@ from age_new.domain.graph import ScopeRef, ScopeType
 from age_new.domain.ids import WorkspaceId
 from age_new.persistence import (
     ArtifactBackupPinStore,
+    ArtifactMaintenanceDatabase,
     ArtifactMaintenanceError,
     ArtifactMaintenanceLock,
     ArtifactObjectState,
@@ -25,6 +26,7 @@ class ArtifactPurgeWorkerTests(unittest.TestCase):
         self.root = Path(self.temporary.name)
         self.database = SQLiteDatabase(self.root / "purge.sqlite3")
         self.database.initialize()
+        self.maintenance_database = ArtifactMaintenanceDatabase(self.root / 'maintenance-control.sqlite3')
         self.storage = LocalFilesystemArtifactStorage(
             self.root / "objects", max_bytes=4096,
         )
@@ -35,6 +37,7 @@ class ArtifactPurgeWorkerTests(unittest.TestCase):
             self.database,
             self.storage,
             retention_periods={"standard": timedelta(days=10)},
+            maintenance_database=self.maintenance_database,
         )
 
     def tearDown(self):
@@ -239,8 +242,8 @@ class ArtifactPurgeWorkerTests(unittest.TestCase):
 
     def test_restore_maintenance_lock_blocks_purge_until_owner_releases(self):
         artifact = self.register(b"restore gate")
-        lock = ArtifactMaintenanceLock(self.database)
-        owner = lock.acquire(now=self.now)
+        lock = ArtifactMaintenanceLock(self.maintenance_database)
+        owner = lock.acquire(catalog_database=self.database, now=self.now)
 
         with self.assertRaises(ArtifactMaintenanceError):
             self.worker.run_once(now=self.now)
@@ -261,12 +264,12 @@ class ArtifactPurgeWorkerTests(unittest.TestCase):
 
         lock = ArtifactMaintenanceLock(self.database)
         with self.assertRaisesRegex(ArtifactMaintenanceError, "physical purge is in progress"):
-            lock.acquire(now=self.now + timedelta(seconds=1))
+            lock.acquire(catalog_database=self.database, now=self.now + timedelta(seconds=1))
         self.assertEqual(self.state(artifact), (ArtifactObjectState.PURGE_PENDING, "deleting"))
 
         result = self.worker.run_once(now=self.now + timedelta(minutes=1))
         self.assertEqual(result.purged, 1)
-        owner = lock.acquire(now=self.now + timedelta(minutes=2))
+        owner = lock.acquire(catalog_database=self.database, now=self.now + timedelta(minutes=2))
         lock.release(owner)
 
     def test_maintenance_lock_is_owner_bound_and_stale_lock_fails_closed(self):
@@ -280,9 +283,9 @@ class ArtifactPurgeWorkerTests(unittest.TestCase):
         # A new process observes the durable lock; it is never auto-expired.
         replacement = ArtifactMaintenanceLock(self.database)
         with self.assertRaises(ArtifactMaintenanceError):
-            replacement.acquire(now=self.now + timedelta(days=365))
+            replacement.acquire(catalog_database=self.database, now=self.now + timedelta(days=365))
         replacement.release_stale(owner, operator_confirmed_quiescent=True)
-        next_owner = lock.acquire(now=self.now + timedelta(days=366))
+        next_owner = lock.acquire(catalog_database=self.database, now=self.now + timedelta(days=366))
         lock.release(next_owner)
 
     def test_invalid_batch_and_naive_clock_are_rejected(self):
