@@ -1,4 +1,13 @@
 """SQLite persistence foundation."""
+from .backup import (
+    BackupError,
+    BackupIntegrityError,
+    BackupMetadataError,
+    SQLiteBackupMetadata,
+    create_sqlite_backup,
+    metadata_path_for,
+    restore_sqlite_backup,
+)
 from .agent_repository import AgentConcurrencyConflict, AgentRecord
 from .checkpoint_store import Checkpoint, CheckpointIntegrityError, CheckpointStore
 from .database import (
@@ -40,6 +49,13 @@ from .supervisor_inbox import (
 )
 
 __all__ = [
+    "BackupError",
+    "BackupIntegrityError",
+    "BackupMetadataError",
+    "SQLiteBackupMetadata",
+    "create_sqlite_backup",
+    "metadata_path_for",
+    "restore_sqlite_backup",
     "AgentConcurrencyConflict",
     "AgentRecord",
     "Checkpoint",
