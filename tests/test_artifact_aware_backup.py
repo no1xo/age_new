@@ -2,6 +2,7 @@ import io
 import json
 import tempfile
 import unittest
+from unittest.mock import patch
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -15,6 +16,7 @@ from age_new.persistence import (
     SQLiteDatabase,
     create_sqlite_backup,
     restore_sqlite_backup,
+    reconcile_sqlite_backup_pin_set,
 )
 
 
@@ -200,6 +202,45 @@ class ArtifactAwareBackupTests(unittest.TestCase):
                 artifact_target=self.target_store,
             )
         self.assertFalse(restored_path.exists())
+
+    def test_reconciliation_completes_verified_backup_after_final_commit_failure(self):
+        reference = self.register_live_artifact()
+        backup_path = self.root / "reconcile-after-crash.sqlite3"
+
+        with patch(
+            "age_new.persistence.backup.ArtifactBackupPinStore.complete_snapshot",
+            side_effect=RuntimeError("simulated crash before pin completion"),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "simulated crash"):
+                create_sqlite_backup(
+                    self.database,
+                    backup_path,
+                    retention_class="daily",
+                    artifact_source=self.source_store,
+                    artifact_backup=self.backup_store,
+                )
+
+        self.assertTrue(backup_path.is_file())
+        sidecar = Path(str(backup_path) + ".metadata.json")
+        metadata = json.loads(sidecar.read_text(encoding="utf-8"))
+        with self.database.transaction() as unit:
+            before = ArtifactBackupPinStore().get_snapshot(
+                unit.connection, metadata["snapshot_id"],
+            )
+        self.assertEqual(before.state, "building")
+        self.assertEqual(before.sha256s, (reference.sha256,))
+
+        reconciled = reconcile_sqlite_backup_pin_set(
+            self.database,
+            backup_path,
+            artifact_backup=self.backup_store,
+        )
+        self.assertEqual(reconciled.snapshot_id, metadata["snapshot_id"])
+        with self.database.transaction() as unit:
+            after = ArtifactBackupPinStore().get_snapshot(
+                unit.connection, metadata["snapshot_id"],
+            )
+        self.assertEqual(after.state, "complete")
 
     def test_no_artifact_backup_remains_supported_without_storage_adapters(self):
         backup_path = self.root / "sqlite-only.sqlite3"
