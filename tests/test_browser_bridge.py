@@ -156,7 +156,7 @@ class BrowserBridgeContractTests(unittest.TestCase):
             "Password", "[REDACTED]", sensitive=True,
         )
         self.assertTrue(safe.sensitive)
-        with self.assertRaisesRegex(ValueError, "redaction marker"):
+        with self.assertRaisesRegex(ValueError, "explicitly redacted"):
             BrowserSlot(
                 "slot-10", BrowserSlotKind.INPUT, "input",
                 "Email", "person@example.com",
