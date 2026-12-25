@@ -5,9 +5,13 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from hashlib import sha256
+import time
 from uuid import uuid4
 
 from age_new.domain.events import DomainEvent
+from age_new.telemetry import (
+    TelemetryEvent, TelemetryKind, TelemetrySink, record_telemetry, utc_now,
+)
 
 from .graph_projector import (
     EventGraphProjectionBuilder, GraphProjectionBatch, GraphProjectionConflict,
@@ -45,8 +49,18 @@ class GraphProjectionRebuilder:
     and applies all returned batches without inferring payload semantics.
     """
 
-    def __init__(self, database) -> None:
+    def __init__(
+        self, database, *, telemetry: TelemetrySink | None = None,
+        duration_clock=time.monotonic, clock=utc_now,
+    ) -> None:
+        if duration_clock is not None and not callable(duration_clock):
+            raise TypeError("duration_clock must be callable")
+        if not callable(clock):
+            raise TypeError("clock must be callable")
         self.database = database
+        self.telemetry = telemetry
+        self.duration_clock = duration_clock
+        self.clock = clock
 
     @staticmethod
     def _validate_contract(
@@ -340,13 +354,33 @@ class GraphProjectionRebuilder:
         if not callable(builder):
             raise TypeError("builder must be callable")
         self._validate_contract(projection_name, builder_version, page_size)
-        candidate = self._prepare_generation(
-            projection_name=projection_name,
-            builder_version=builder_version,
-            generation_id=generation_id,
-        )
-        self._project_missing(candidate, builder=builder, page_size=page_size)
-        return self._activate(
-            candidate, projection_name=projection_name,
-            builder_version=builder_version,
-        )
+        started = self.duration_clock()
+        try:
+            candidate = self._prepare_generation(
+                projection_name=projection_name,
+                builder_version=builder_version,
+                generation_id=generation_id,
+            )
+            self._project_missing(candidate, builder=builder, page_size=page_size)
+            result = self._activate(
+                candidate, projection_name=projection_name,
+                builder_version=builder_version,
+            )
+        except Exception as error:
+            record_telemetry(self.telemetry, TelemetryEvent(
+                kind=TelemetryKind.GRAPH_REBUILD_FAILED,
+                observed_at=self.clock(),
+                duration_ms=max(0, int((self.duration_clock() - started) * 1000)),
+                error_code=type(error).__name__,
+                projection_name=projection_name,
+            ))
+            raise
+        record_telemetry(self.telemetry, TelemetryEvent(
+            kind=TelemetryKind.GRAPH_REBUILD_SUCCEEDED,
+            observed_at=self.clock(),
+            duration_ms=max(0, int((self.duration_clock() - started) * 1000)),
+            projection_name=result.projection_name,
+            projection_event_count=result.source_event_count,
+            projection_high_watermark=result.source_high_watermark,
+        ))
+        return result
