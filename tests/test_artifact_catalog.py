@@ -73,7 +73,7 @@ class ArtifactCatalogTests(unittest.TestCase):
             self.assertEqual(obj.reference, self.artifact)
             self.assertEqual(reference.artifact, self.artifact)
             self.assertEqual(reference.owner_type, "event")
-            self.assertEqual(reference.owner_id, "event-1")
+            self.assertEqual(reference.owner_id, str(event.event_id))
             self.assertEqual(reference.purpose, "event_payload")
             self.assertEqual(reference.scope, self.scope)
             self.assertIsNone(reference.revoked_at)
