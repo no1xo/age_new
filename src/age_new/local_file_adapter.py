@@ -134,6 +134,7 @@ class LocalWorkspaceFileAdapter:
             # Even an idempotent success is authorized under the current lease;
             # do not disclose/accept an existing target from a stale execution.
             with publication_guard():
+                before_publish()
                 existing = self._existing_result(
                     parent_fd, name, relative_path, digest, len(payload), request_digest,
                 )
