@@ -505,11 +505,21 @@ def restore_sqlite_backup(
     artifact_target: ArtifactStorage | None = None,
     artifact_pin_store: ArtifactBackupPinStore | None = None,
     maintenance_database=None,
+    maintenance_owner_id: str | None = None,
 ) -> SQLiteBackupMetadata:
-    """Restore a snapshot; artifact-target restores require the active DB lock."""
+    """Restore a snapshot under the active DB lock; caller may hold it through cutover."""
     if artifact_target is not None and maintenance_database is None:
         raise BackupError(
             "artifact restore requires maintenance_database to coordinate with physical purge"
+        )
+    if maintenance_owner_id is not None:
+        if maintenance_database is None:
+            raise BackupError("maintenance_owner_id requires maintenance_database")
+        ArtifactMaintenanceLock(maintenance_database).assert_owner(maintenance_owner_id)
+        return _restore_sqlite_backup_unlocked(
+            backup_path, destination, metadata_path=metadata_path,
+            artifact_backup=artifact_backup, artifact_target=artifact_target,
+            artifact_pin_store=artifact_pin_store,
         )
     if maintenance_database is None:
         return _restore_sqlite_backup_unlocked(
@@ -621,11 +631,21 @@ def _restore_sqlite_backup_with_tombstone_entries(
     artifact_target: ArtifactStorage | None = None,
     artifact_pin_store: ArtifactBackupPinStore | None = None,
     maintenance_database=None,
+    maintenance_owner_id: str | None = None,
 ) -> SQLiteBackupMetadata:
-    """Hold the active-store gate through replay and database publication."""
+    """Hold the active-store gate through replay and publication, or reuse caller lock."""
     if artifact_target is not None and maintenance_database is None:
         raise BackupError(
             "artifact restore requires maintenance_database to coordinate with physical purge"
+        )
+    if maintenance_owner_id is not None:
+        if maintenance_database is None:
+            raise BackupError("maintenance_owner_id requires maintenance_database")
+        ArtifactMaintenanceLock(maintenance_database).assert_owner(maintenance_owner_id)
+        return _restore_sqlite_backup_with_tombstone_entries_unlocked(
+            backup_path, destination, tombstone_entries=tombstone_entries,
+            metadata_path=metadata_path, artifact_backup=artifact_backup,
+            artifact_target=artifact_target, artifact_pin_store=artifact_pin_store,
         )
     if maintenance_database is None:
         return _restore_sqlite_backup_with_tombstone_entries_unlocked(
@@ -730,8 +750,9 @@ def restore_sqlite_backup_with_tombstone_replay(
     artifact_target: ArtifactStorage | None = None,
     artifact_pin_store: ArtifactBackupPinStore | None = None,
     maintenance_database=None,
+    maintenance_owner_id: str | None = None,
 ) -> SQLiteBackupMetadata:
-    """Publish only after replay while holding journal and artifact maintenance gates."""
+    """Publish after replay while holding journal and artifact maintenance gates."""
     from .tombstone_journal import TombstoneJournal
 
     if not isinstance(tombstone_journal, TombstoneJournal):
@@ -757,4 +778,5 @@ def restore_sqlite_backup_with_tombstone_replay(
             artifact_backup=artifact_backup, artifact_target=artifact_target,
             artifact_pin_store=artifact_pin_store,
             maintenance_database=maintenance_database,
+            maintenance_owner_id=maintenance_owner_id,
         )
