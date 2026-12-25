@@ -9,6 +9,7 @@ from .database import (
 )
 from .event_store import EventStore, OutboxLeaseConflict, OutboxRecord, OutboxRepository
 from .graph_repository import GraphRecordConflict, GraphRepository
+from .graph_projector import GraphProjectionBatch, GraphProjectionConflict, GraphProjector
 from .outbox_dispatcher import DispatchResult, EventTransport, OutboxDispatcher
 from .recovery import RecoveryDisposition, RecoveryPlan, RecoveryPlanner
 from .operation_journal import (
@@ -28,6 +29,9 @@ __all__ = [
     "ConcurrencyConflict",
     "DispatchResult",
     "EventStore",
+    "GraphProjectionBatch",
+    "GraphProjectionConflict",
+    "GraphProjector",
     "GraphRecordConflict",
     "GraphRepository",
     "EventTransport",
