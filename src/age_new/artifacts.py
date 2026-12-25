@@ -248,6 +248,59 @@ class LocalFilesystemArtifactStorage:
         finally:
             os.close(descriptor)
 
+    def delete_verified(self, reference: ArtifactRef) -> bool:
+        """Verify and unlink one immutable object, then fsync its directory.
+
+        Returns False only when the object is already absent. Callers must have
+        durably recorded deletion intent before treating that case as success.
+        """
+        if not isinstance(reference, ArtifactRef):
+            raise TypeError("reference must be ArtifactRef")
+        path = self._object_path(reference.sha256, create_directories=False)
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+        try:
+            descriptor = os.open(path, flags)
+        except FileNotFoundError:
+            return False
+        except OSError as exc:
+            raise ArtifactIntegrityError("artifact object cannot be opened safely for purge") from exc
+
+        try:
+            info = os.fstat(descriptor)
+            if not stat.S_ISREG(info.st_mode):
+                raise ArtifactIntegrityError("artifact object is not a regular file")
+            if info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) & 0o022:
+                raise ArtifactIntegrityError(
+                    "artifact object must be owned by the service user and not group/world writable"
+                )
+            digest = hashlib.sha256()
+            size = 0
+            with os.fdopen(descriptor, "rb", closefd=False) as stream:
+                while True:
+                    chunk = stream.read(self.chunk_size)
+                    if not chunk:
+                        break
+                    size += len(chunk)
+                    if size > self.max_bytes:
+                        raise ArtifactTooLargeError("stored artifact exceeds configured max_bytes")
+                    digest.update(chunk)
+            if size != reference.byte_size or digest.hexdigest() != reference.sha256:
+                raise ArtifactIntegrityError("artifact bytes do not match the catalog identity")
+
+            current = os.stat(path, follow_symlinks=False)
+            if (
+                stat.S_ISLNK(current.st_mode)
+                or not stat.S_ISREG(current.st_mode)
+                or current.st_dev != info.st_dev
+                or current.st_ino != info.st_ino
+            ):
+                raise ArtifactIntegrityError("artifact path changed during purge verification")
+            os.unlink(path)
+            self._fsync_directory(path.parent)
+            return True
+        finally:
+            os.close(descriptor)
+
     @contextmanager
     def open_verified(self, reference: ArtifactRef) -> Iterator[BinaryIO]:
         """Verify the complete object into a spool before exposing any bytes."""
