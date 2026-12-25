@@ -286,3 +286,73 @@ def restore_sqlite_backup(
         return metadata
     finally:
         _remove_temporary_database(staging)
+
+
+
+def restore_sqlite_backup_with_tombstone_replay(
+    backup_path: str | Path,
+    destination: str | Path,
+    *,
+    tombstone_journal,
+    metadata_path: str | Path | None = None,
+) -> SQLiteBackupMetadata:
+    """Publish a restored database only after the external deletion journal replays.
+
+    The lower-level restore_sqlite_backup() remains a SQLite-only primitive and
+    does not establish deletion consistency. This function stages, replays, and
+    checkpoints the database before atomically publishing the destination.
+    """
+    from .database import SQLiteDatabase
+    from .tombstone_journal import TombstoneJournal, replay_tombstone_journal
+
+    if not isinstance(tombstone_journal, TombstoneJournal):
+        raise TypeError("tombstone_journal must be TombstoneJournal")
+    # Verify the complete journal before creating or publishing a restored database.
+    tombstone_journal.read_all()
+    target = Path(destination)
+    if not target.parent.is_dir():
+        raise BackupError("restore destination directory must already exist")
+    if target.exists():
+        raise FileExistsError("restore destination already exists")
+
+    staging = _temporary_path(target.parent, ".age-new-restore-replay-")
+    staging.unlink()
+    published = False
+    try:
+        metadata = restore_sqlite_backup(
+            backup_path, staging, metadata_path=metadata_path,
+        )
+        restored_database = SQLiteDatabase(staging)
+        restored_database.initialize()
+        replay_tombstone_journal(restored_database, tombstone_journal)
+
+        connection = sqlite3.connect(staging, timeout=5.0, isolation_level=None)
+        try:
+            checkpoint = connection.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+            if checkpoint is None or checkpoint[0] != 0:
+                raise BackupIntegrityError("restored database WAL checkpoint was not complete")
+            mode = connection.execute("PRAGMA journal_mode = DELETE").fetchone()
+            if mode is None or mode[0].lower() != "delete":
+                raise BackupIntegrityError("restored database could not leave WAL mode")
+        finally:
+            connection.close()
+        for suffix in ("-wal", "-shm", "-journal"):
+            Path(f"{staging}{suffix}").unlink(missing_ok=True)
+        _validate_database(staging, metadata.schema_version)
+
+        if target.exists():
+            raise FileExistsError("restore destination already exists")
+        os.link(staging, target)
+        published = True
+        directory_fd = os.open(target.parent, os.O_RDONLY)
+        try:
+            os.fsync(directory_fd)
+        finally:
+            os.close(directory_fd)
+        return metadata
+    except BaseException:
+        if published:
+            target.unlink(missing_ok=True)
+        raise
+    finally:
+        _remove_temporary_database(staging)
