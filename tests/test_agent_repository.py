@@ -7,7 +7,7 @@ from pathlib import Path
 from age_new.domain import (
     Agent, AgentContract, AgentId, AgentState, AgentTransitionCause,
     AcceptanceCriterion, ConversationId, DomainEvent, TabId, Task, TaskContract,
-    TaskId, WorkspaceId,
+    TaskId, TaskState, WorkspaceId,
 )
 from age_new.persistence import AgentConcurrencyConflict, SQLiteDatabase
 
@@ -64,6 +64,22 @@ class DurableAgentRepositoryTests(unittest.TestCase):
         )
         with self.database.transaction() as unit_of_work:
             unit_of_work.create_task(task, event)
+            current = task
+            for sequence, state in enumerate((
+                TaskState.PLANNED, TaskState.READY, TaskState.QUEUED, TaskState.ASSIGNED,
+            ), start=2):
+                current = current.transition(
+                    state, at=self.now + timedelta(seconds=sequence),
+                )
+                unit_of_work.update_task(
+                    current,
+                    DomainEvent.now(
+                        event_type="task.state_changed", sequence=sequence,
+                        payload={"state": current.state.value},
+                        task_id=task_id, workspace_id=self.workspace_id,
+                    ),
+                    expected_version=sequence - 1,
+                )
         return task_id
 
     def get_agent(self, agent_id=None):
