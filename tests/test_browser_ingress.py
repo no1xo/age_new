@@ -13,6 +13,7 @@ from age_new.browser_ingress import (
 )
 from age_new.persistence import SQLiteDatabase
 from age_new.domain.ids import WorkspaceId
+from age_new.domain.graph import ScopeRef, ScopeType
 
 
 class BrowserObservationIngressTests(unittest.TestCase):
@@ -122,10 +123,7 @@ class BrowserObservationIngressTests(unittest.TestCase):
             self.assertEqual(event["page_id"], "document-1")
             nodes = unit.graph.list_nodes(
                 unit.connection,
-                __import__("age_new.domain.graph", fromlist=["ScopeRef", "ScopeType"]).ScopeRef(
-                    __import__("age_new.domain.graph", fromlist=["ScopeType"]).ScopeType.WORKSPACE,
-                    WorkspaceId("workspace-test"),
-                ),
+                ScopeRef(ScopeType.WORKSPACE, WorkspaceId("workspace-test")),
             )
             self.assertEqual(
                 {node.node_type.value for node in nodes},
