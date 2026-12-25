@@ -238,5 +238,30 @@ class TaskSupervisorTests(unittest.TestCase):
             self.supervisor.handle_event(EventId("missing-event"))
 
 
+    def test_supervisor_inbox_decision_survives_database_reinitialization(self):
+        task = self.make_task("restart-durable-inbox")
+        event = self.advance_to_ready(task)
+        first = self.supervisor.handle_event(event.event_id)
+
+        restarted_database = SQLiteDatabase(self.database.path)
+        restarted_database.initialize()
+        restarted_supervisor = TaskSupervisor(
+            restarted_database, clock=lambda: self.now,
+        )
+        replay = restarted_supervisor.handle_event(event.event_id)
+
+        self.assertFalse(first.duplicate)
+        self.assertTrue(replay.duplicate)
+        self.assertEqual(replay.decision, first.decision)
+        with restarted_database.transaction() as unit_of_work:
+            self.assertEqual(
+                unit_of_work.connection.execute(
+                    "SELECT COUNT(*) FROM supervisor_inbox WHERE event_id = ?",
+                    (str(event.event_id),),
+                ).fetchone()[0],
+                1,
+            )
+
+
 if __name__ == "__main__":
     unittest.main()

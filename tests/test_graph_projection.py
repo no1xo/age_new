@@ -98,5 +98,27 @@ class GraphProjectionTests(unittest.TestCase):
             connection.close()
 
 
+    def test_projection_receipt_survives_database_reinitialization(self):
+        batch = self.batch()
+        with self.database.transaction() as uow:
+            uow.append_event(self.event)
+            self.assertTrue(uow.apply_graph_projection(batch))
+
+        restarted_database = SQLiteDatabase(self.database.path)
+        restarted_database.initialize()
+        with restarted_database.transaction() as uow:
+            self.assertFalse(uow.apply_graph_projection(batch))
+            self.assertEqual(
+                uow.connection.execute(
+                    "SELECT COUNT(*) FROM graph_projection_receipts"
+                ).fetchone()[0],
+                1,
+            )
+            self.assertEqual(
+                uow.graph.get_node(uow.connection, self.node_a.node_id),
+                self.node_a,
+            )
+
+
 if __name__ == "__main__":
     unittest.main()
