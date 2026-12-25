@@ -129,7 +129,14 @@ class RecoverySchedulerTests(unittest.TestCase):
         )
         self.assertEqual(
             tuple(item.task_id for item in schedule.candidates),
-            (TaskId("first"), TaskId("second"), TaskId("child")),
+            (TaskId("first"), TaskId("second")),
+        )
+        self.assertEqual(
+            tuple(item.task_id for item in schedule.deferred),
+            (TaskId("child"),),
+        )
+        self.assertEqual(
+            schedule.deferred[0].blocker, RecoveryBlocker.WAITING_DEPENDENCIES,
         )
         self.assertTrue(all(
             item.disposition is RecoveryDisposition.RESTART_SAFE_BOUNDARY
@@ -239,7 +246,8 @@ class RecoverySchedulerTests(unittest.TestCase):
             unit_of_work.prepare_operation(
                 intent,
                 DomainEvent.now(
-                    event_type="operation.prepared", sequence=2,
+                    event_type="operation.prepared",
+                    sequence=unit_of_work.next_task_event_sequence(task.contract.task_id),
                     payload={"operation_id": str(intent.operation_id)},
                     task_id=task.contract.task_id,
                     workspace_id=self.workspace_id,
