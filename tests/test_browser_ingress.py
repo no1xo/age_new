@@ -10,9 +10,10 @@ from pathlib import Path
 from age_new.browser_ingress import (
     BrowserIngressError,
     BrowserObservationIngress,
+    BrowserObservationProjectionBuilder,
     create_browser_ingress_server,
 )
-from age_new.persistence import SQLiteDatabase
+from age_new.persistence import GraphProjectionRebuilder, SQLiteDatabase
 from age_new.domain.ids import AgentId, ConversationId, PageId, TabId, WorkspaceId
 from age_new.domain.agents import AgentState
 from age_new.agent_runtime import AgentRuntime, AgentScopeConflict
@@ -272,6 +273,24 @@ class BrowserObservationIngressTests(unittest.TestCase):
                 unit.connection.execute("SELECT COUNT(*) FROM graph_projection_receipts").fetchone()[0],
                 2,
             )
+
+        rebuilt = GraphProjectionRebuilder(self.database).rebuild(
+            BrowserObservationProjectionBuilder(), builder_version=1, page_size=1,
+        )
+        with self.database.transaction() as unit:
+            generation_id = unit.graph.active_generation_id(unit.connection)
+            rebuilt_counts = {
+                row["node_type"]: row["n"]
+                for row in unit.connection.execute(
+                    "SELECT node_type, COUNT(*) AS n FROM graph_generation_nodes "
+                    "WHERE generation_id = ? GROUP BY node_type",
+                    (generation_id,),
+                ).fetchall()
+            }
+        self.assertEqual(rebuilt.generation_id, generation_id)
+        self.assertEqual(rebuilt_counts, {
+            "Workspace": 1, "BrowserTab": 1, "Page": 1, "Observation": 2,
+        })
 
     def test_loopback_http_endpoint_accepts_only_configured_extension(self):
         server = create_browser_ingress_server(
