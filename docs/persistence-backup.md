@@ -8,11 +8,11 @@ The persistence package exposes a SQLite-only restore primitive and a deletion-a
 - Publishes a snapshot and adjacent `.metadata.json` sidecar without overwriting either destination; both file contents and the containing directory entries are synchronized before success is reported.
 - Metadata records snapshot ID, UTC timestamp, schema version, SHA-256, artifact manifest, and deployment-supplied retention class.
 - Validates SQLite `PRAGMA integrity_check` and the complete migration ID/checksum catalog before publication.
-- The repository now has a local immutable byte adapter and SQLite artifact catalog, but this backup implementation remains SQLite-only. Its default artifact manifest is empty, and it does not copy or verify external artifact bytes.
+- The repository now has a local immutable byte adapter, SQLite artifact catalog, and durable backup-set pin tables. This backup implementation remains SQLite-only: its default artifact manifest is empty, it does not copy or verify external artifact bytes, and it does not automatically create or complete backup pins.
 
 ## Artifact Store contract
 
-The normative minimum object, reference, deletion, backup-manifest, and restore requirements are specified in [Artifact Store — Minimal Contract](./artifact-store-contract.md). The current backup implementation remains SQLite-only: it does not copy or restore external artifact bytes, and its default artifact manifest is empty. The contract document is a specification, not evidence that an Artifact Store exists.
+The normative minimum object, reference, deletion, backup-manifest, and restore requirements are specified in [Artifact Store — Minimal Contract](./artifact-store-contract.md). The database now supports durable backup-set pins: `ArtifactBackupPinStore.begin_snapshot` pins the unique objects with active references; `complete_snapshot` retains those pins; `abort_snapshot` or retention-authorized `retire_snapshot` releases purge protection without deleting pin history. A database trigger rejects the transition to `purge_pending` while a pin belongs to a building or complete backup. This lifecycle is not yet integrated into `create_sqlite_backup`; artifact bytes are not yet copied or restored, and the default manifest remains empty.
 
 ## Durable memory deletion
 
