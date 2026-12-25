@@ -154,7 +154,7 @@ class AgentRuntimeTests(unittest.TestCase):
             unit_of_work.update_task(
                 running,
                 DomainEvent.now(
-                    event_type="task.state_changed", sequence=9,
+                    event_type="task.state_changed", sequence=8,
                     payload={"state": running.state.value},
                     task_id=task_id, workspace_id=self.workspace_id,
                 ),
@@ -168,7 +168,7 @@ class AgentRuntimeTests(unittest.TestCase):
             unit_of_work.update_task(
                 waiting,
                 DomainEvent.now(
-                    event_type="task.state_changed", sequence=8,
+                    event_type="task.state_changed", sequence=9,
                     payload={"state": waiting.state.value},
                     task_id=task_id, workspace_id=self.workspace_id,
                 ),
