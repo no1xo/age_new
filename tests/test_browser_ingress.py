@@ -370,6 +370,7 @@ class BrowserObservationIngressTests(unittest.TestCase):
         self.database = restarted_database
         rebuilt = _recover_context_graph_before_serving(restarted_database)
         self.assertIsNotNone(rebuilt)
+        self.assertIsNone(_recover_context_graph_before_serving(restarted_database))
 
         with restarted_database.transaction() as unit:
             active_generation = unit.graph.active_generation_id(unit.connection)
