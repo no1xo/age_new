@@ -91,7 +91,7 @@ class SQLitePersistenceTests(unittest.TestCase):
         self.assertIn("event_sequence", checkpoint_columns)
         self.assertIn("last_event_sequence", operation_columns)
         self.assertIsNotNone(sequence_index)
-        self.assertEqual(versions, 14)
+        self.assertEqual(versions, 15)
 
     def test_agent_migration_upgrades_existing_v8_database(self):
         legacy_path = Path(self.temp_dir.name) / "legacy-v8.sqlite3"
