@@ -118,7 +118,10 @@ class RateLimitedDispatchTests(unittest.TestCase):
         # but the concurrency lease is released so a later request can be admitted.
         result = self.wrapper.dispatch(self.request, (self.reservation(),))
         self.assertEqual(result.response.output_text, "answer")
-        failed = self.telemetry.snapshot()[0]
+        failed = next(
+            event for event in self.telemetry.snapshot()
+            if event.kind is TelemetryKind.INFERENCE_FAILED
+        )
         self.assertEqual(failed.kind, TelemetryKind.INFERENCE_FAILED)
         self.assertEqual(failed.error_code, "RuntimeError")
 
