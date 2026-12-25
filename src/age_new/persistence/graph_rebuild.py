@@ -1,7 +1,7 @@
 """Crash-safe Context Graph generation rebuild and atomic activation."""
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from hashlib import sha256
@@ -9,7 +9,7 @@ from uuid import uuid4
 
 from age_new.domain.events import DomainEvent
 
-from .graph_projector import GraphProjectionBatch
+from .graph_projector import GraphProjectionBatch, GraphProjectionConflict
 
 
 class ProjectionGenerationError(RuntimeError):
@@ -32,7 +32,7 @@ class GraphProjectionGeneration:
     activated_at: datetime | None
 
 
-ProjectionBuilder = Callable[[DomainEvent], GraphProjectionBatch]
+ProjectionBuilder = Callable[[DomainEvent], GraphProjectionBatch | Iterable[GraphProjectionBatch]]
 
 
 class GraphProjectionRebuilder:
@@ -129,22 +129,59 @@ class GraphProjectionRebuilder:
                     return
                 for row in rows:
                     event = EventStore._from_row(row)
-                    batch = builder(event)
-                    if not isinstance(batch, GraphProjectionBatch):
-                        raise TypeError("projection builder must return GraphProjectionBatch")
-                    if batch.event_id != event.event_id:
-                        raise ProjectionGenerationError(
-                            "projection builder returned a batch for a different event"
+                    produced = builder(event)
+                    if isinstance(produced, GraphProjectionBatch):
+                        batches = (produced,)
+                    else:
+                        try:
+                            batches = tuple(produced)
+                        except TypeError as exc:
+                            raise TypeError(
+                                "projection builder must return a batch or an iterable of batches"
+                            ) from exc
+                    if any(not isinstance(batch, GraphProjectionBatch) for batch in batches):
+                        raise TypeError("projection builder iterable must contain GraphProjectionBatch values")
+                    expected = {}
+                    for batch in batches:
+                        if batch.event_id != event.event_id:
+                            raise ProjectionGenerationError(
+                                "projection builder returned a batch for a different event"
+                            )
+                        key = (batch.projection_name, batch.projection_version)
+                        if key in expected:
+                            raise ProjectionGenerationError(
+                                "projection builder returned duplicate projection keys for one event"
+                            )
+                        expected[key] = batch.content_hash
+
+                    existing = uow.connection.execute(
+                        """SELECT projection_name, projection_version, content_hash
+                           FROM graph_generation_receipts
+                           WHERE generation_id = ? AND event_id = ?""",
+                        (generation_id, str(event.event_id)),
+                    ).fetchall()
+                    for receipt in existing:
+                        key = (receipt["projection_name"], receipt["projection_version"])
+                        if expected.get(key) != receipt["content_hash"]:
+                            raise GraphProjectionConflict(
+                                "live dual-written projection differs from the rebuild builder"
+                            )
+                    for batch in batches:
+                        uow.graph_projector.apply(
+                            uow.connection, batch, generation_id=generation_id,
                         )
-                    uow.graph_projector.apply(
-                        uow.connection, batch, generation_id=generation_id,
-                    )
+
+                    projection_material = "\n".join(
+                        f"{name}:{version}:{digest}"
+                        for (name, version), digest in sorted(expected.items())
+                    ).encode("utf-8")
+                    projection_hash = sha256(projection_material).hexdigest()
                     uow.connection.execute(
                         """INSERT INTO graph_generation_event_receipts (
                             generation_id, event_id, projection_hash, processed_at
                         ) VALUES (?, ?, ?, ?)""",
                         (
-                            generation_id, str(event.event_id), batch.content_hash,
+                            generation_id, str(event.event_id), projection_hash,
                             datetime.now(timezone.utc).isoformat(),
                         ),
                     )
