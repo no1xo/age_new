@@ -21,6 +21,7 @@ from .event_store import EventStore, OutboxLeaseConflict, OutboxRecord, OutboxRe
 from .graph_repository import GraphRecordConflict, GraphRepository
 from .graph_projector import GraphProjectionBatch, GraphProjectionConflict, GraphProjector
 from .memory_repository import MemoryIdempotencyConflict, MemoryRecordConflict, MemoryRepository
+from .tombstone_journal import TombstoneJournal, TombstoneJournalEntry, TombstoneJournalError
 from .context_retrieval import ContextRetrievalEngine
 from .outbox_dispatcher import DispatchResult, EventTransport, OutboxDispatcher
 from .recovery import RecoveryDisposition, RecoveryPlan, RecoveryPlanner
@@ -75,6 +76,9 @@ __all__ = [
     "MemoryIdempotencyConflict",
     "MemoryRecordConflict",
     "MemoryRepository",
+    "TombstoneJournal",
+    "TombstoneJournalEntry",
+    "TombstoneJournalError",
     "MigrationError",
     "MigrationIntegrityError",
     "OperationIntent",
