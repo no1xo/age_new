@@ -441,6 +441,7 @@ class BrowserObservationIngressTests(unittest.TestCase):
                 (generation_id,),
             ).fetchall()
             counts = {row["node_type"]: row["n"] for row in count}
+            # Canonical Event nodes are persisted alongside browser-specific nodes.
             self.assertEqual(counts, {
                 "Workspace": 1, "BrowserTab": 1, "Page": 1, "Observation": 2, "Event": 2,
             })
