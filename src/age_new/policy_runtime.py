@@ -227,12 +227,18 @@ class PolicyRuntime:
             raise PolicyDenied("task, agent and action identity are required")
         if not request.task_lease_id or request.task_fencing_token <= 0:
             raise PolicyDenied("a current task lease and positive fencing token are required")
-        if request.resource_lease_id is not None and (
-            not request.resource_lease_id
-            or request.resource_fencing_token is None
-            or request.resource_fencing_token <= 0
+        if (request.resource_lease_id is None) != (
+            request.resource_fencing_token is None
         ):
             raise PolicyDenied("resource lease and fencing token must be supplied together")
+        if request.resource_lease_id is not None and (
+            not request.resource_lease_id or request.resource_fencing_token <= 0
+        ):
+            raise PolicyDenied("resource lease and fencing token must be valid")
+        if request.tab_id is not None and not request.tab_id:
+            raise PolicyDenied("tab identity cannot be empty")
+        if request.observation_id is not None and not request.observation_id:
+            raise PolicyDenied("observation identity cannot be empty")
         if request.origin is not None:
             origin = _canonical_origin(request.origin)
             allowed = {_canonical_origin(item) for item in self.rules.allowed_origins}
