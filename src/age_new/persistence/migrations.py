@@ -958,7 +958,7 @@ MIGRATIONS = (
             END
             """,
         ),
-    ),,
+    ),
 
     Migration(
         version=16,
