@@ -81,6 +81,29 @@ class TombstoneJournalTests(unittest.TestCase):
         with self.assertRaises(TombstoneJournalError):
             self.journal.read_all()
 
+    def test_clean_tail_truncation_is_detected_by_external_head_anchor(self):
+        self.journal.append(self.record, self.event)
+        second_record = replace(
+            self.record, memory_id=MemoryId("memory-2"), record_version=1,
+            idempotency_key="delete-memory-2",
+        )
+        second_event = DomainEvent.now(
+            event_type="memory.tombstoned", sequence=1,
+            payload={"memory_id": str(second_record.memory_id), "record_version": 1},
+        )
+        self.journal.append(second_record, second_event)
+        lines = self.path.read_bytes().splitlines(keepends=True)
+        self.assertEqual(len(lines), 3)
+        self.path.write_bytes(b"".join(lines[:2]))
+        with self.assertRaises(TombstoneJournalError):
+            self.journal.read_all()
+
+    def test_missing_or_tampered_head_anchor_fails_closed(self):
+        self.journal.append(self.record, self.event)
+        self.journal.head_path.unlink()
+        with self.assertRaises(TombstoneJournalError):
+            self.journal.read_all()
+
     def test_missing_and_empty_journal_fail_closed_on_read(self):
         self.path.unlink()
         with self.assertRaises(TombstoneJournalError):
