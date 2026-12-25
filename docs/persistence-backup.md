@@ -12,7 +12,7 @@ The persistence package exposes an artifact-aware isolated restore primitive and
 
 ## Artifact Store contract
 
-The normative minimum object, reference, deletion, backup-manifest, and restore requirements are specified in [Artifact Store — Minimal Contract](./artifact-store-contract.md). `create_sqlite_backup(...)` now creates durable pins before taking the SQLite snapshot, derives and validates the exact manifest from that snapshot, copies all referenced bytes to the backup adapter, publishes the SQLite file and metadata sidecar, and only then marks the pin set complete. While a set is building, database triggers prevent purge and prevent new references to objects not covered by every building pin set. A failed build is marked aborted when no backup set was published; an ambiguous post-publication failure leaves the building pin in place, which is safe but requires reconciliation.
+The normative minimum object, reference, deletion, backup-manifest, and restore requirements are specified in [Artifact Store — Minimal Contract](./artifact-store-contract.md). `create_sqlite_backup(...)` now creates durable pins before taking the SQLite snapshot, derives and validates the exact manifest from that snapshot, copies all referenced bytes to the backup adapter, publishes the SQLite file and metadata sidecar, and only then marks the pin set complete. While a set is building, database triggers prevent purge and prevent new references to objects not covered by every building pin set. A failed build is marked aborted when no backup set was published; an ambiguous post-publication failure leaves the building pin in place. `reconcile_sqlite_backup_pin_set(...)` can safely complete that set only after it re-verifies the SQLite hash/schema, exact manifest, live pin coverage, and every stored backup object.
 
 ## Artifact-aware backup and restore
 
@@ -23,7 +23,8 @@ The normative minimum object, reference, deletion, backup-manifest, and restore 
 - Restore a version-1 backup by supplying `artifact_backup` and `artifact_target` to `restore_sqlite_backup(...)` or `restore_sqlite_backup_with_tombstone_replay(...)`. The restore validates that the manifest exactly matches the snapshot's live-reference set and that every required digest is covered by its backup pins. It verifies and publishes all required object bytes to the target store before publishing the restored SQLite database.
 - Version-0 metadata without a manifest remains accepted only when the snapshot itself has no live artifact references. A legacy manifest cannot prove artifact completeness and is rejected if non-empty or inconsistent with the snapshot.
 - A failed restore may leave already-published immutable but unreferenced target objects; it never publishes a database that requires an object that was not verified. Such orphans are safe to reconcile later.
-- No physical purge worker is implemented. The database guards provide the required safety boundary, but they do not perform retention evaluation, file deletion, or backup-set reconciliation automatically.
+- `reconcile_sqlite_backup_pin_set(...)` is a non-destructive recovery operation for a crash after the backup files were published but before the live pin set was marked complete. It refuses to complete a set if any file, manifest entry, pin, or stored artifact fails verification.
+- No physical purge worker is implemented. The database guards provide the required safety boundary, but they do not perform retention evaluation or file deletion.
 ## Durable memory deletion
 
 - A deployment provisions a `TombstoneJournal` in a persistent directory separate from both the live SQLite database directory and the SQLite backup directory.
