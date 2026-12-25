@@ -172,6 +172,75 @@ class ResourceLeaseManagerTests(unittest.TestCase):
             final_lease = unit_of_work.get_resource_lease(resource.lease.lease_id)
         self.assertEqual(final_lease.lease.status.value, "released")
 
+    def test_publication_guard_serializes_against_task_lease_revocation(self):
+        assignment = self.assigned_task("publication-task-fence")
+        resource = self.acquire(
+            assignment,
+            self.request("publication-task-target", ResourceAccessMode.EXCLUSIVE),
+        )
+        task_lease = assignment.lease.lease
+        target_root = Path(self.temp_dir.name) / "task-workspace"
+        target_root.mkdir(mode=0o700)
+        adapter = LocalWorkspaceFileAdapter(target_root, max_file_bytes=1024)
+        task_manager = TaskLeaseManager(
+            self.database, clock=lambda: self.now + timedelta(seconds=1),
+        )
+
+        revoke_started = threading.Event()
+        revoke_completed = threading.Event()
+        revoke_errors = []
+        revoke_threads = []
+
+        def revoke_task_lease():
+            revoke_started.set()
+            try:
+                task_manager.release(task_lease.lease_id, task_lease.fencing_token)
+            except BaseException as error:
+                revoke_errors.append(error)
+            finally:
+                revoke_completed.set()
+
+        real_link = __import__("os").link
+
+        def race_task_revoke_at_publish(*args, **kwargs):
+            worker = threading.Thread(target=revoke_task_lease)
+            worker.start()
+            revoke_threads.append(worker)
+            self.assertTrue(revoke_started.wait(2))
+            self.assertFalse(revoke_completed.wait(0.2))
+            return real_link(*args, **kwargs)
+
+        payload = b"task-fenced-publication"
+        try:
+            with patch("age_new.local_file_adapter.os.link", side_effect=race_task_revoke_at_publish):
+                result = adapter.write_file(
+                    "result.bin",
+                    payload,
+                    expected_request_sha256=adapter.write_request_sha256("result.bin", payload),
+                    before_publish=lambda: None,
+                    publication_guard=lambda: self.manager.publication_guard(
+                        resource.lease.lease_id,
+                        resource.lease.fencing_token,
+                        task_lease.lease_id,
+                        task_lease.fencing_token,
+                    ),
+                )
+        finally:
+            adapter.close()
+
+        for worker in revoke_threads:
+            worker.join(5)
+            self.assertFalse(worker.is_alive())
+        self.assertTrue(revoke_completed.is_set())
+        self.assertEqual(revoke_errors, [])
+        self.assertTrue(result.created)
+        self.assertEqual((target_root / "result.bin").read_bytes(), payload)
+        with self.database.transaction() as unit_of_work:
+            final_task_lease = unit_of_work.get_task_lease(task_lease.lease_id)
+            final_resource_lease = unit_of_work.get_resource_lease(resource.lease.lease_id)
+        self.assertEqual(final_task_lease.lease.status.value, "released")
+        self.assertEqual(final_resource_lease.lease.status.value, "revoked")
+
     def test_publication_guard_rejects_lease_revoked_before_publish(self):
         assignment = self.assigned_task("publication-stale")
         resource = self.acquire(
