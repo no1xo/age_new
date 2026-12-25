@@ -369,15 +369,24 @@ def _restore_sqlite_backup_with_tombstone_entries(
             raise FileExistsError("restore destination already exists")
         os.link(staging, target)
         published = True
-        directory_fd = os.open(target.parent, os.O_RDONLY)
         try:
-            os.fsync(directory_fd)
-        finally:
-            os.close(directory_fd)
+            _fsync_directory(target.parent)
+        except BaseException:
+            target.unlink(missing_ok=True)
+            published = False
+            try:
+                _fsync_directory(target.parent)
+            except OSError:
+                pass
+            raise
         return metadata
     except BaseException:
         if published:
             target.unlink(missing_ok=True)
+            try:
+                _fsync_directory(target.parent)
+            except OSError:
+                pass
         raise
     finally:
         _remove_temporary_database(staging)
