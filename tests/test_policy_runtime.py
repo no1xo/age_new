@@ -89,6 +89,11 @@ class PolicyRuntimeTests(unittest.TestCase):
                 now=self.now,
             )
 
+    def test_rejects_incomplete_resource_lease_pair(self):
+        request = replace(self.request, resource_lease_id=None)
+        with self.assertRaisesRegex(PolicyDenied, "supplied together"):
+            self.runtime.authorize(self.principal, request, now=self.now)
+
     def test_rejects_stale_or_future_observation(self):
         stale = replace(self.request, observed_at=self.now - timedelta(seconds=31))
         future = replace(self.request, observed_at=self.now + timedelta(seconds=1))
