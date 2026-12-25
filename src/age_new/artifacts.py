@@ -120,8 +120,13 @@ class LocalFilesystemArtifactStorage:
         self._ensure_directory(self.root / ".tmp", create=True)
 
     def _ensure_directory(self, path: Path, *, create: bool) -> Path:
+        if path.is_symlink():
+            raise ArtifactIntegrityError("artifact storage directory cannot be a symlink")
         if create:
-            path.mkdir(mode=0o700, parents=True, exist_ok=True)
+            try:
+                path.mkdir(mode=0o700, exist_ok=True)
+            except FileExistsError:
+                pass
         if path.is_symlink():
             raise ArtifactIntegrityError("artifact storage directory cannot be a symlink")
         try:
