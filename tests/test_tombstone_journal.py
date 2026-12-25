@@ -160,9 +160,10 @@ class TombstoneJournalTests(unittest.TestCase):
                 self.assertEqual(deleted.status, MemoryStatus.TOMBSTONED)
                 raise RuntimeError("abort after journal")
         self.assertEqual(len(journal.read_all()), 1)
-        with database.transaction() as uow:
-            self.assertIsNone(uow.memories.get_latest(uow.connection, self.record.memory_id))
-        self.assertEqual(replay_tombstone_journal(database, journal), 1)
+        with self.assertRaisesRegex(RuntimeError, "database.initialize"):
+            with database.transaction():
+                pass
+        database.initialize()
         with database.transaction() as uow:
             self.assertIsNone(uow.memories.get_latest(uow.connection, self.record.memory_id))
             self.assertEqual(
