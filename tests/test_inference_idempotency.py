@@ -18,6 +18,7 @@ from age_new.rate_limits import (
     QuotaExceeded, QuotaReservation, QuotaScope, RateLimitManager, RateLimitPolicy,
 )
 from age_new.token_usage import TokenUsageRecord, TokenUsageSource
+from age_new.telemetry import InMemoryTelemetrySink, TelemetryKind
 
 
 class FakeClock:
@@ -87,8 +88,10 @@ class InferenceIdempotencyTests(unittest.TestCase):
             RateLimitPolicy(max_concurrent=2, requests_per_minute=10, tokens_per_minute=100),
         )
         self.store = InferenceIdempotencyStore(ttl_seconds=10, max_entries=4, clock=self.clock)
+        self.telemetry = InMemoryTelemetrySink()
         self.dispatcher = InferenceIdempotencyDispatcher(
             self.rate_limited, self.store, clock=lambda: self.clock.wall,
+            telemetry=self.telemetry,
         )
 
     def dispatch(self, request=None, reservations=None, task_scope_ref="task-1"):
@@ -105,6 +108,7 @@ class InferenceIdempotencyTests(unittest.TestCase):
         self.assertTrue(second.replayed)
         self.assertIs(first.dispatch_result, second.dispatch_result)
         self.assertEqual(self.provider.calls, 1)
+        self.assertEqual(self.telemetry.snapshot()[-1].kind, TelemetryKind.IDEMPOTENCY_REPLAY)
 
     def test_same_request_reference_with_changed_semantic_payload_conflicts(self):
         self.dispatch()
@@ -122,6 +126,7 @@ class InferenceIdempotencyTests(unittest.TestCase):
         with self.assertRaises(IdempotencyConflict):
             self.dispatch(changed)
         self.assertEqual(self.provider.calls, 1)
+        self.assertEqual(self.telemetry.snapshot()[-1].kind, TelemetryKind.IDEMPOTENCY_CONFLICT)
 
     def test_task_scope_and_quota_policy_are_part_of_request_identity(self):
         self.dispatch()
@@ -142,6 +147,7 @@ class InferenceIdempotencyTests(unittest.TestCase):
         with self.assertRaises(InferenceOutcomeUnknown):
             self.dispatch()
         self.assertEqual(self.provider.calls, 1)
+        self.assertEqual(self.telemetry.snapshot()[-1].kind, TelemetryKind.IDEMPOTENCY_OUTCOME_UNKNOWN)
 
     def test_provider_explicitly_safe_retry_releases_reservation(self):
         class SafeRetryError(RuntimeError):
@@ -153,6 +159,7 @@ class InferenceIdempotencyTests(unittest.TestCase):
         result = self.dispatch()
         self.assertFalse(result.replayed)
         self.assertEqual(self.provider.calls, 2)
+        self.assertEqual(self.telemetry.snapshot()[-1].kind, TelemetryKind.IDEMPOTENCY_SAFE_RETRY)
 
     def test_quota_rejection_does_not_poison_idempotency_identity(self):
         leases = (
