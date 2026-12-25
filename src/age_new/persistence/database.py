@@ -523,11 +523,11 @@ class SQLiteUnitOfWork:
         execution_states = {
             TaskState.RUNNING, TaskState.CHECKPOINTING, TaskState.RECOVERING,
         }
-        if task.state in execution_states and (
-            task.assigned_agent_id is None
-            or task.assigned_agent_id != current.task.assigned_agent_id
+        if (
+            task.state in execution_states
+            and task.assigned_agent_id != current.task.assigned_agent_id
         ):
-            raise ValueError("Task must retain its assigned Agent before entering execution")
+            raise ValueError("Task must retain its current Agent assignment before entering execution")
         administrative_stop = task.state in {TaskState.CANCELLED, TaskState.TIMED_OUT}
         if current.task.assigned_agent_id is not None and (
             current.task.state in execution_states or task.state in execution_states
