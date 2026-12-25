@@ -169,6 +169,50 @@ class TaskLeaseManager:
             unit_of_work.append_event(event, outbox_destinations=outbox_destinations)
             return record
 
+    def expire_due(
+        self,
+        *,
+        limit: int = 100,
+        outbox_destinations: tuple[str, ...] = (),
+    ) -> tuple[TaskLeaseRecord, ...]:
+        """Expire a bounded batch of due leases and append their events atomically.
+
+        This is an explicitly invoked scheduler tick, not a background poller.
+        Repeated calls are idempotent because only ACTIVE leases are selected.
+        """
+        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 1000:
+            raise ValueError("limit must be an integer between 1 and 1000")
+        if isinstance(outbox_destinations, str) or any(
+            not isinstance(item, str) or not item.strip()
+            for item in outbox_destinations
+        ):
+            raise ValueError("outbox_destinations must contain non-empty strings")
+        now = self._now()
+        expired_records = []
+        with self.database.transaction() as unit_of_work:
+            due = unit_of_work.list_due_task_leases(now=now, limit=limit)
+            for current in due:
+                task_record = unit_of_work.get_task(current.lease.task_id)
+                if task_record is None:
+                    raise TaskLeaseOwnershipError("expired lease references a missing Task")
+                expired = current.lease.close(LeaseStatus.EXPIRED, at=now)
+                updated = unit_of_work.update_task_lease(
+                    expired, expected_version=current.version,
+                )
+                event = self._event(
+                    expired,
+                    "task.lease_expired",
+                    unit_of_work.next_task_event_sequence(expired.task_id),
+                    workspace_id=task_record.task.contract.workspace_id,
+                    tab_id=None,
+                    conversation_id=None,
+                )
+                unit_of_work.append_event(
+                    event, outbox_destinations=outbox_destinations,
+                )
+                expired_records.append(updated)
+        return tuple(expired_records)
+
     def heartbeat(
         self,
         lease_id: LeaseId,
