@@ -16,9 +16,10 @@ from age_new.inference_dispatch import (
 from age_new.model_registry import InferenceRequest
 from age_new.rate_limits import QuotaReservation
 from age_new.telemetry import TelemetryEvent, TelemetryKind, TelemetrySink, record_telemetry
+from age_new.provider_errors import ProviderFailure
 
 
-class ProviderTransientError(RuntimeError):
+class ProviderTransientError(ProviderFailure):
     """Transient provider failure with explicit retry-safety declaration."""
 
     def __init__(
