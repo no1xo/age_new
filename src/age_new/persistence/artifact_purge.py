@@ -177,7 +177,8 @@ class ArtifactPurgeWorker:
                 return
             if obj["state"] != "purge_pending":
                 raise ArtifactPurgeError("purge job object is not purge_pending")
-            if job["state"] == "claimed":
+            job_state = job["state"]
+            if job_state == "claimed":
                 active_references = connection.execute(
                     "SELECT 1 FROM artifact_references WHERE sha256 = ? AND revoked_at IS NULL LIMIT 1",
                     (sha256,),
@@ -193,44 +194,37 @@ class ArtifactPurgeWorker:
                 ).fetchone()
                 if active_references or active_pins:
                     raise ArtifactPurgeError("object acquired an active reference or retained backup pin")
-            elif job["state"] != "deleting":
+            elif job_state != "deleting":
                 raise ArtifactPurgeError("purge job has an unknown state")
 
-        if job["state"] == "claimed":
-            # Missing or corrupt bytes before intent remain a visible failure.
+        if job_state == "claimed":
+            # Verify bytes before recording irreversible deletion intent.
             with self.storage.open_verified(reference):
                 pass
-            with self.database.transaction() as unit:
-                connection = unit.connection
-                current = connection.execute(
-                    "SELECT state FROM artifact_purge_jobs WHERE job_id = ? AND sha256 = ?",
-                    (job_id, sha256),
-                ).fetchone()
-                if current is None:
-                    raise ArtifactPurgeError("purge job disappeared before deletion intent")
-                if current["state"] == "claimed":
-                    # Serialize deletion intent against restore acquisition in the stable control DB.
-                    with self.maintenance_lock.unlocked_guard():
-                        with self.database.transaction() as intent_unit:
-                            intent = intent_unit.connection.execute(
-                                "SELECT state FROM artifact_purge_jobs WHERE job_id = ? AND sha256 = ?",
-                                (job_id, sha256),
-                            ).fetchone()
-                            if intent is None:
-                                raise ArtifactPurgeError("purge job disappeared before deletion intent")
-                            if intent["state"] == "claimed":
-                                intent_unit.connection.execute(
-                                    "UPDATE artifact_purge_jobs SET state = 'deleting', deletion_started_at = ? "
-                                    "WHERE job_id = ? AND state = 'claimed'",
-                                    (now.isoformat(), job_id),
-                                )
-                            elif intent["state"] != "deleting":
-                                raise ArtifactPurgeError("purge job has an invalid state")
-                elif current["state"] != "deleting":
-                    raise ArtifactPurgeError("purge job has an invalid state")
+            # Stable control DB writer lock serializes this catalog commit with
+            # restore lock acquisition, even if the catalog DB is later replaced.
+            with self.maintenance_lock.unlocked_guard():
+                with self.database.transaction() as unit:
+                    connection = unit.connection
+                    current = connection.execute(
+                        "SELECT state FROM artifact_purge_jobs WHERE job_id = ? AND sha256 = ?",
+                        (job_id, sha256),
+                    ).fetchone()
+                    if current is None:
+                        raise ArtifactPurgeError("purge job disappeared before deletion intent")
+                    if current["state"] == "claimed":
+                        connection.execute(
+                            """
+                            UPDATE artifact_purge_jobs
+                            SET state = 'deleting', deletion_started_at = ?
+                            WHERE job_id = ? AND state = 'claimed'
+                            """,
+                            (now.isoformat(), job_id),
+                        )
+                    elif current["state"] != "deleting":
+                        raise ArtifactPurgeError("purge job has an invalid state")
 
         # A missing object is success only after durable deletion intent.
-        # delete_verified independently verifies bytes before unlinking.
         self.storage.delete_verified(reference)
 
         with self.database.transaction() as unit:
