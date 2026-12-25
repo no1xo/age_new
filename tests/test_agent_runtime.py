@@ -6,7 +6,7 @@ from age_new.agent_runtime import (
     AgentConfigurationConflict, AgentNotFound, AgentRuntime, AgentScopeConflict,
 )
 from age_new.domain import (
-    AcceptanceCriterion, AgentId, AgentState, ConversationId, DomainEvent,
+    AcceptanceCriterion, AgentId, AgentState, AgentTransitionCause, ConversationId, DomainEvent,
     Task, TaskContract, TaskId, TabId, WorkspaceId,
 )
 from age_new.persistence import SQLiteDatabase
@@ -97,7 +97,7 @@ class AgentRuntimeTests(unittest.TestCase):
         self.assertEqual(active.agent.state, AgentState.ACTIVE)
         dormant = self.runtime.return_to_dormant(
             agent.agent.contract.agent_id, task_id,
-            cause=__import__("age_new.domain", fromlist=["AgentTransitionCause"]).AgentTransitionCause.TASK_WAITING,
+            cause=AgentTransitionCause.TASK_WAITING,
         )
         self.assertEqual(dormant.agent.state, AgentState.DORMANT)
         with self.database.transaction() as unit_of_work:
@@ -159,7 +159,7 @@ class AgentRuntimeTests(unittest.TestCase):
         self.assertNotEqual(replacement.agent.contract.agent_id, agent.agent.contract.agent_id)
         self.assertEqual(replacement.agent.state, AgentState.DORMANT)
 
-    def test_unknown_agent_is_not_reported_as_healthy(self):
+    def test_unknown_agent_lookup_raises_not_found(self):
         with self.assertRaises(AgentNotFound):
             self.runtime.get_agent(AgentId("missing"))
 
