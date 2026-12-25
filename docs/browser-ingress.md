@@ -10,7 +10,7 @@ Configure these environment variables without committing credentials:
 - `AGE_NEW_DB_PATH`: file-backed Age New SQLite database path.
 - `AGE_NEW_EXTENSION_ID`: exact 32-character Chrome extension ID from the installed extension.
 - `AGE_NEW_BROWSER_BRIDGE_TOKEN`: random pairing secret with at least 32 characters.
-- `AGE_NEW_BROWSER_BRIDGE_PORT`: optional port (default `8765`).
+- `AGE_NEW_BROWSER_BRIDGE_PORT`: optional port (default `8766`).
 
 Generate a pairing secret with Python's standard library:
 
@@ -30,7 +30,7 @@ secret, limits request bodies to 64 KiB, and does not log request contents.
 
 ## Endpoint
 
-`POST http://127.0.0.1:8765/v1/browser/observations`
+`POST http://127.0.0.1:8766/v1/browser/observations`
 
 Headers:
 
