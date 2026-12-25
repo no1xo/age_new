@@ -1,4 +1,4 @@
-"""Transactional, append-only SQLite repository for Context Graph records."""
+"""Transactional, append-only repository for versioned Context Graph generations."""
 from __future__ import annotations
 
 from datetime import datetime
@@ -6,13 +6,8 @@ import sqlite3
 
 from age_new.domain.evidence import EvidenceGrade
 from age_new.domain.graph import (
-    GraphEdge,
-    GraphEdgeType,
-    GraphLifecycleState,
-    GraphNode,
-    GraphNodeType,
-    ScopeRef,
-    ScopeType,
+    GraphEdge, GraphEdgeType, GraphLifecycleState, GraphNode, GraphNodeType,
+    ScopeRef, ScopeType,
 )
 from age_new.domain.ids import AgentId, GraphEdgeId, GraphNodeId, TaskId, WorkspaceId
 
@@ -49,25 +44,55 @@ def _optional_datetime(value: str | None) -> datetime | None:
 
 
 class GraphRepository:
-    """Persists immutable graph snapshots; mutations are represented by new records."""
+    """Reads only the active generation; writes target active or explicit building generations."""
 
-    def add_node(self, connection: sqlite3.Connection, node: GraphNode) -> bool:
+    @staticmethod
+    def active_generation_id(connection: sqlite3.Connection) -> str:
+        row = connection.execute(
+            "SELECT generation_id FROM graph_projection_active WHERE singleton = 1"
+        ).fetchone()
+        if row is None:
+            raise RuntimeError("Context Graph has no active projection generation")
+        return row["generation_id"]
+
+    @classmethod
+    def _generation(
+        cls, connection: sqlite3.Connection, generation_id: str | None, *, write: bool = False,
+    ) -> str:
+        selected = generation_id or cls.active_generation_id(connection)
+        row = connection.execute(
+            "SELECT state FROM graph_projection_generations WHERE generation_id = ?",
+            (selected,),
+        ).fetchone()
+        if row is None:
+            raise KeyError("projection generation does not exist")
+        allowed = {"active", "building"} if write else {"active"}
+        if row["state"] not in allowed:
+            raise ValueError("projection generation is not available for this operation")
+        return selected
+
+    def add_node(
+        self, connection: sqlite3.Connection, node: GraphNode, *,
+        generation_id: str | None = None,
+    ) -> bool:
         if not isinstance(node, GraphNode):
             raise TypeError("node must be GraphNode")
         _require_transaction(connection)
-        existing = self.get_node(connection, node.node_id)
+        generation = self._generation(connection, generation_id, write=True)
+        existing = self.get_node(connection, node.node_id, generation_id=generation)
         if existing is not None:
             if existing == node:
                 return False
-            raise GraphRecordConflict("node_id already identifies a different immutable record")
+            raise GraphRecordConflict("node_id already identifies a different immutable record in this generation")
         scope_type, scope_id = _scope_values(node.scope)
         connection.execute(
-            """INSERT INTO graph_nodes (
-                node_id, node_type, schema_version, canonical_ref, scope_type, scope_id,
-                created_at, observed_at, valid_from, valid_until, lifecycle_state
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            """INSERT INTO graph_generation_nodes (
+                generation_id, node_id, node_type, schema_version, canonical_ref,
+                scope_type, scope_id, created_at, observed_at, valid_from,
+                valid_until, lifecycle_state
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (
-                str(node.node_id), node.node_type.value, node.schema_version,
+                generation, str(node.node_id), node.node_type.value, node.schema_version,
                 node.canonical_ref, scope_type, scope_id, node.created_at.isoformat(),
                 node.observed_at.isoformat(),
                 node.valid_from.isoformat() if node.valid_from else None,
@@ -77,36 +102,40 @@ class GraphRepository:
         )
         return True
 
-    def add_edge(self, connection: sqlite3.Connection, edge: GraphEdge) -> bool:
+    def add_edge(
+        self, connection: sqlite3.Connection, edge: GraphEdge, *,
+        generation_id: str | None = None,
+    ) -> bool:
         if not isinstance(edge, GraphEdge):
             raise TypeError("edge must be GraphEdge")
         _require_transaction(connection)
-        existing = self.get_edge(connection, edge.edge_id)
+        generation = self._generation(connection, generation_id, write=True)
+        existing = self.get_edge(connection, edge.edge_id, generation_id=generation)
         if existing is not None:
             if existing == edge:
                 return False
-            raise GraphRecordConflict("edge_id already identifies a different immutable record")
-        source = self.get_node(connection, edge.from_node)
-        target = self.get_node(connection, edge.to_node)
+            raise GraphRecordConflict("edge_id already identifies a different immutable record in this generation")
+        source = self.get_node(connection, edge.from_node, generation_id=generation)
+        target = self.get_node(connection, edge.to_node, generation_id=generation)
         if source is None or target is None:
-            raise ValueError("both graph edge endpoints must exist before the edge is appended")
+            raise ValueError("both graph edge endpoints must exist in the same generation before the edge is appended")
         if source.scope != edge.scope or target.scope != edge.scope:
             raise ValueError("graph edge and both endpoint nodes must have the same scope")
         if edge.supersedes_edge_id is not None:
-            previous = self.get_edge(connection, edge.supersedes_edge_id)
+            previous = self.get_edge(connection, edge.supersedes_edge_id, generation_id=generation)
             if previous is None:
-                raise ValueError("superseded graph edge must already exist")
+                raise ValueError("superseded graph edge must already exist in the same generation")
             if previous.scope != edge.scope:
                 raise ValueError("superseded graph edge must have the same scope")
         scope_type, scope_id = _scope_values(edge.scope)
         connection.execute(
-            """INSERT INTO graph_edges (
-                edge_id, edge_type, from_node, to_node, scope_type, scope_id,
-                schema_version, observed_at, source_ref, evidence_grade,
+            """INSERT INTO graph_generation_edges (
+                generation_id, edge_id, edge_type, from_node, to_node, scope_type,
+                scope_id, schema_version, observed_at, source_ref, evidence_grade,
                 valid_from, valid_until, supersedes_edge_id, lifecycle_state
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (
-                str(edge.edge_id), edge.edge_type.value, str(edge.from_node),
+                generation, str(edge.edge_id), edge.edge_type.value, str(edge.from_node),
                 str(edge.to_node), scope_type, scope_id, edge.schema_version,
                 edge.observed_at.isoformat(), edge.source_ref, edge.evidence_grade.value,
                 edge.valid_from.isoformat() if edge.valid_from else None,
@@ -117,34 +146,36 @@ class GraphRepository:
         )
         return True
 
-    def get_node(self, connection: sqlite3.Connection, node_id: GraphNodeId) -> GraphNode | None:
+    def get_node(
+        self, connection: sqlite3.Connection, node_id: GraphNodeId, *,
+        generation_id: str | None = None,
+    ) -> GraphNode | None:
         if not isinstance(node_id, GraphNodeId):
             raise TypeError("node_id must be GraphNodeId")
-        row = connection.execute("SELECT * FROM graph_nodes WHERE node_id = ?", (str(node_id),)).fetchone()
-        if row is None:
-            return None
-        return GraphNode(
-            node_id=GraphNodeId(row["node_id"]),
-            node_type=GraphNodeType(row["node_type"]),
-            schema_version=row["schema_version"],
-            canonical_ref=row["canonical_ref"],
-            scope=_scope_from_row(row),
-            created_at=datetime.fromisoformat(row["created_at"]),
-            observed_at=datetime.fromisoformat(row["observed_at"]),
-            valid_from=_optional_datetime(row["valid_from"]),
-            valid_until=_optional_datetime(row["valid_until"]),
-            lifecycle_state=GraphLifecycleState(row["lifecycle_state"]),
-        )
+        generation = self._generation(connection, generation_id)
+        row = connection.execute(
+            "SELECT * FROM graph_generation_nodes WHERE generation_id = ? AND node_id = ?",
+            (generation, str(node_id)),
+        ).fetchone()
+        return self._node_from_row(row) if row is not None else None
 
-    def get_edge(self, connection: sqlite3.Connection, edge_id: GraphEdgeId) -> GraphEdge | None:
+    def get_edge(
+        self, connection: sqlite3.Connection, edge_id: GraphEdgeId, *,
+        generation_id: str | None = None,
+    ) -> GraphEdge | None:
         if not isinstance(edge_id, GraphEdgeId):
             raise TypeError("edge_id must be GraphEdgeId")
-        row = connection.execute("SELECT * FROM graph_edges WHERE edge_id = ?", (str(edge_id),)).fetchone()
+        generation = self._generation(connection, generation_id)
+        row = connection.execute(
+            "SELECT * FROM graph_generation_edges WHERE generation_id = ? AND edge_id = ?",
+            (generation, str(edge_id)),
+        ).fetchone()
         return self._edge_from_row(row) if row is not None else None
 
     def list_nodes(
-        self, connection: sqlite3.Connection, scope: ScopeRef, *, include_tombstoned: bool = True,
-        limit: int = 100, after_node_id: GraphNodeId | None = None,
+        self, connection: sqlite3.Connection, scope: ScopeRef, *,
+        include_tombstoned: bool = True, limit: int = 100,
+        after_node_id: GraphNodeId | None = None,
     ) -> tuple[GraphNode, ...]:
         if not isinstance(scope, ScopeRef):
             raise TypeError("scope must be ScopeRef")
@@ -154,9 +185,10 @@ class GraphRepository:
             raise TypeError("include_tombstoned must be bool")
         if after_node_id is not None and not isinstance(after_node_id, GraphNodeId):
             raise TypeError("after_node_id must be GraphNodeId")
+        generation = self.active_generation_id(connection)
         scope_type, scope_id = _scope_values(scope)
-        sql = "SELECT * FROM graph_nodes WHERE scope_type = ? AND scope_id IS ?"
-        parameters: list[object] = [scope_type, scope_id]
+        sql = "SELECT * FROM graph_generation_nodes WHERE generation_id = ? AND scope_type = ? AND scope_id IS ?"
+        parameters: list[object] = [generation, scope_type, scope_id]
         if not include_tombstoned:
             sql += " AND lifecycle_state <> ?"
             parameters.append(GraphLifecycleState.TOMBSTONED.value)
@@ -177,6 +209,7 @@ class GraphRepository:
             raise ValueError("direction must be inbound, outbound, or both")
         if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 1_000:
             raise ValueError("limit must be between 1 and 1000")
+        generation = self.active_generation_id(connection)
         if direction == "inbound":
             predicate, parameters = "to_node = ?", [str(node_id)]
         elif direction == "outbound":
@@ -184,8 +217,8 @@ class GraphRepository:
         else:
             predicate, parameters = "(from_node = ? OR to_node = ?)", [str(node_id), str(node_id)]
         rows = connection.execute(
-            f"SELECT * FROM graph_edges WHERE {predicate} ORDER BY edge_id ASC LIMIT ?",
-            (*parameters, limit),
+            f"SELECT * FROM graph_generation_edges WHERE generation_id = ? AND {predicate} ORDER BY edge_id ASC LIMIT ?",
+            (generation, *parameters, limit),
         ).fetchall()
         return tuple(self._edge_from_row(row) for row in rows)
 
