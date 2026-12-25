@@ -546,6 +546,7 @@ MIGRATIONS = (
                 started_at TEXT NOT NULL,
                 activated_at TEXT,
                 source_event_count INTEGER NOT NULL CHECK (source_event_count >= 0),
+                source_high_watermark INTEGER NOT NULL DEFAULT 0 CHECK (source_high_watermark >= 0),
                 content_hash TEXT,
                 CHECK (
                     (state = 'active' AND activated_at IS NOT NULL)
