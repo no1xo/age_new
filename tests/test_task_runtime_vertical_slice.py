@@ -183,7 +183,9 @@ class TaskRuntimeVerticalSliceTests(unittest.TestCase):
                 )
 
             payload = b"age-new-task-runtime-vertical-slice"
-            request_hash = sha256(payload).hexdigest()
+            request_hash = LocalWorkspaceFileAdapter.write_request_sha256(
+                "result.txt", payload,
+            )
             policy_runtime = PolicyRuntime(PolicyRules(
                 policy_version="task-slice-policy-v1",
                 allowed_capabilities=frozenset({permission}),
@@ -280,7 +282,10 @@ class TaskRuntimeVerticalSliceTests(unittest.TestCase):
             workspace_root.mkdir(mode=0o700)
             with LocalWorkspaceFileAdapter(workspace_root, max_file_bytes=4096) as adapter:
                 write_result = adapter.write_file(
-                    "result.txt", payload, before_publish=revalidate_policy,
+                    "result.txt",
+                    payload,
+                    expected_request_sha256=request_hash,
+                    before_publish=revalidate_policy,
                 )
                 result_bytes = adapter.read_verified(
                     "result.txt",

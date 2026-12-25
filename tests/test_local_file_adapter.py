@@ -25,10 +25,19 @@ class LocalWorkspaceFileAdapterTests(unittest.TestCase):
     def gate(self):
         return lambda: None
 
+    def write(self, adapter, path, payload, *, before_publish=None):
+        request_digest = adapter.write_request_sha256(path, payload)
+        return adapter.write_file(
+            path,
+            payload,
+            expected_request_sha256=request_digest,
+            before_publish=before_publish or self.gate(),
+        )
+
     def test_write_is_atomic_no_replace_and_idempotent_for_identical_bytes(self):
         with LocalWorkspaceFileAdapter(self.root, max_file_bytes=1024) as adapter:
-            first = adapter.write_file("docs/result.bin", b"expected", before_publish=self.gate())
-            duplicate = adapter.write_file("docs/result.bin", b"expected", before_publish=self.gate())
+            first = self.write(adapter, "docs/result.bin", b"expected")
+            duplicate = self.write(adapter, "docs/result.bin", b"expected")
             restored = adapter.read_verified(
                 "docs/result.bin",
                 expected_sha256=hashlib.sha256(b"expected").hexdigest(),
@@ -42,9 +51,9 @@ class LocalWorkspaceFileAdapterTests(unittest.TestCase):
 
     def test_different_content_never_overwrites_existing_file(self):
         with LocalWorkspaceFileAdapter(self.root, max_file_bytes=1024) as adapter:
-            adapter.write_file("docs/result.bin", b"first", before_publish=self.gate())
+            self.write(adapter, "docs/result.bin", b"first")
             with self.assertRaises(WorkspaceFileConflict):
-                adapter.write_file("docs/result.bin", b"second", before_publish=self.gate())
+                self.write(adapter, "docs/result.bin", b"second")
         self.assertEqual((self.root / "docs" / "result.bin").read_bytes(), b"first")
 
     def test_policy_gate_is_required_and_rechecked_before_publish(self):
@@ -57,7 +66,7 @@ class LocalWorkspaceFileAdapterTests(unittest.TestCase):
 
         with LocalWorkspaceFileAdapter(self.root, max_file_bytes=1024) as adapter:
             with self.assertRaisesRegex(PermissionError, "expired"):
-                adapter.write_file("docs/denied.bin", b"payload", before_publish=gate)
+                self.write(adapter, "docs/denied.bin", b"payload", before_publish=gate)
         self.assertEqual(len(calls), 2)
         self.assertFalse((self.root / "docs" / "denied.bin").exists())
         self.assertEqual(list((self.root / "docs").iterdir()), [])
@@ -68,7 +77,7 @@ class LocalWorkspaceFileAdapterTests(unittest.TestCase):
 
         with LocalWorkspaceFileAdapter(self.root, max_file_bytes=1024) as adapter:
             with self.assertRaisesRegex(PermissionError, "not authorized"):
-                adapter.write_file("docs/denied.bin", b"payload", before_publish=deny)
+                self.write(adapter, "docs/denied.bin", b"payload", before_publish=deny)
         self.assertEqual(list((self.root / "docs").iterdir()), [])
 
     def test_path_traversal_and_ambiguous_paths_are_rejected(self):
@@ -85,7 +94,7 @@ class LocalWorkspaceFileAdapterTests(unittest.TestCase):
             for path in invalid:
                 with self.subTest(path=path):
                     with self.assertRaises(WorkspacePathError):
-                        adapter.write_file(path, b"x", before_publish=self.gate())
+                        self.write(adapter, path, b"x")
 
     def test_parent_and_target_symlinks_are_never_followed(self):
         outside = Path(self.temp_dir.name) / "outside"
@@ -96,9 +105,9 @@ class LocalWorkspaceFileAdapterTests(unittest.TestCase):
 
         with LocalWorkspaceFileAdapter(self.root, max_file_bytes=1024) as adapter:
             with self.assertRaises(WorkspacePathError):
-                adapter.write_file("linked-dir/escape.bin", b"payload", before_publish=self.gate())
+                self.write(adapter, "linked-dir/escape.bin", b"payload")
             with self.assertRaises(WorkspacePathError):
-                adapter.write_file("docs/linked-file", b"payload", before_publish=self.gate())
+                self.write(adapter, "docs/linked-file", b"payload")
             with self.assertRaises(WorkspacePathError):
                 adapter.read_verified(
                     "docs/linked-file",
@@ -114,13 +123,29 @@ class LocalWorkspaceFileAdapterTests(unittest.TestCase):
         os.link(target, self.root / "docs" / "second-link")
         with LocalWorkspaceFileAdapter(self.root, max_file_bytes=1024) as adapter:
             with self.assertRaises(WorkspacePathError):
-                adapter.write_file("docs/linked.bin", b"shared", before_publish=self.gate())
+                self.write(adapter, "docs/linked.bin", b"shared")
+
+    def test_action_digest_binds_path_and_payload(self):
+        with LocalWorkspaceFileAdapter(self.root, max_file_bytes=1024) as adapter:
+            left = adapter.write_request_sha256("docs/left.bin", b"same")
+            right = adapter.write_request_sha256("docs/right.bin", b"same")
+            changed = adapter.write_request_sha256("docs/left.bin", b"changed")
+            self.assertNotEqual(left, right)
+            self.assertNotEqual(left, changed)
+            with self.assertRaises(WorkspaceFileIntegrityError):
+                adapter.write_file(
+                    "docs/right.bin",
+                    b"same",
+                    expected_request_sha256=left,
+                    before_publish=self.gate(),
+                )
+        self.assertFalse((self.root / "docs" / "right.bin").exists())
 
     def test_size_limit_and_digest_mismatch_fail_closed(self):
         with LocalWorkspaceFileAdapter(self.root, max_file_bytes=4) as adapter:
             with self.assertRaises(ValueError):
-                adapter.write_file("docs/large.bin", b"12345", before_publish=self.gate())
-            result = adapter.write_file("docs/small.bin", b"1234", before_publish=self.gate())
+                self.write(adapter, "docs/large.bin", b"12345")
+            result = self.write(adapter, "docs/small.bin", b"1234")
             with self.assertRaises(WorkspaceFileIntegrityError):
                 adapter.read_verified(
                     "docs/small.bin",
@@ -145,7 +170,7 @@ class LocalWorkspaceFileAdapterTests(unittest.TestCase):
         adapter = LocalWorkspaceFileAdapter(self.root, max_file_bytes=1024)
         adapter.close()
         with self.assertRaisesRegex(ValueError, "closed"):
-            adapter.write_file("docs/result.bin", b"x", before_publish=self.gate())
+            self.write(adapter, "docs/result.bin", b"x")
 
 
 if __name__ == "__main__":

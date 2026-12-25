@@ -13,13 +13,13 @@
 
 ## Write contract
 
-1. Accept only a relative POSIX path with no absolute prefix, empty/dot/parent component, backslash, control character, or overlong component.
+1. Accept only a relative POSIX path with no absolute prefix, empty/dot/parent component, backslash, control character, or overlong component. `write_request_sha256(...)` computes a domain-separated, length-framed SHA-256 over both the normalized relative path and payload; callers must use this exact digest for PolicyRuntime and OperationIntent.
 2. Run the policy/lease callback before inspecting the target.
 3. Open every parent component relative to a pinned directory descriptor with `O_DIRECTORY|O_NOFOLLOW`; reject symlink/non-directory traversal.
 4. Reject existing targets that are symlinks, non-regular files, hard-linked files, or contain bytes different from the requested payload. An existing regular file with identical bytes is an idempotent success and is not overwritten.
 5. Stage the payload in a mode-0600, same-directory temporary file, enforce `max_file_bytes`, and `fsync` it.
 6. Re-run policy/lease validation immediately before publishing with an atomic same-directory hard link. This provides no-replace semantics; the adapter never overwrites an existing target.
-7. Remove the temporary name and `fsync` the parent directory.
+7. Remove the temporary name and `fsync` the parent directory. `FileWriteResult` returns both the content digest and the canonical action/request digest.
 
 ## Read contract
 

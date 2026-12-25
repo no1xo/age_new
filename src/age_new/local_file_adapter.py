@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import re
 import stat
+import struct
 from typing import Callable
 from uuid import uuid4
 
@@ -34,6 +35,7 @@ class FileWriteResult:
     relative_path: str
     sha256: str
     size: int
+    request_sha256: str
     created: bool
 
 
@@ -80,11 +82,28 @@ class LocalWorkspaceFileAdapter:
     def __exit__(self, exc_type, exc, traceback) -> None:
         self.close()
 
+    @classmethod
+    def write_request_sha256(cls, relative_path: str, payload: bytes) -> str:
+        """Hash the canonical path and payload as one domain-separated action."""
+        parts = cls._parts(relative_path)
+        if not isinstance(payload, bytes):
+            raise TypeError("payload must be bytes")
+        path_bytes = "/".join(parts).encode("utf-8")
+        material = (
+            b"age-new:local-workspace-file-write:v1\\x00"
+            + struct.pack(">I", len(path_bytes))
+            + path_bytes
+            + struct.pack(">Q", len(payload))
+            + payload
+        )
+        return sha256(material).hexdigest()
+
     def write_file(
         self,
         relative_path: str,
         payload: bytes,
         *,
+        expected_request_sha256: str,
         before_publish: Callable[[], None],
     ) -> FileWriteResult:
         parts = self._parts(relative_path)
@@ -92,6 +111,13 @@ class LocalWorkspaceFileAdapter:
             raise TypeError("payload must be bytes")
         if len(payload) > self.max_file_bytes:
             raise ValueError("payload exceeds max_file_bytes")
+        if not isinstance(expected_request_sha256, str) or not re.fullmatch(
+            r"[0-9a-f]{64}", expected_request_sha256
+        ):
+            raise ValueError("expected_request_sha256 must be a lowercase SHA-256 digest")
+        request_digest = self.write_request_sha256(relative_path, payload)
+        if not hmac.compare_digest(request_digest, expected_request_sha256):
+            raise WorkspaceFileIntegrityError("policy/operation request digest does not match path and payload")
         if not callable(before_publish):
             raise TypeError("before_publish must be a trusted policy/lease revalidation callback")
         self._ensure_open()
@@ -101,7 +127,9 @@ class LocalWorkspaceFileAdapter:
         temporary_name = ".age-new-" + uuid4().hex + ".tmp"
         temporary_created = False
         try:
-            existing = self._existing_result(parent_fd, name, relative_path, digest, len(payload))
+            existing = self._existing_result(
+                parent_fd, name, relative_path, digest, len(payload), request_digest,
+            )
             if existing is not None:
                 return existing
 
@@ -132,7 +160,7 @@ class LocalWorkspaceFileAdapter:
                 )
             except FileExistsError:
                 existing = self._existing_result(
-                    parent_fd, name, relative_path, digest, len(payload),
+                    parent_fd, name, relative_path, digest, len(payload), request_digest,
                 )
                 if existing is None:
                     raise WorkspaceFileConflict("workspace target appeared during publication")
@@ -141,7 +169,7 @@ class LocalWorkspaceFileAdapter:
             os.unlink(temporary_name, dir_fd=parent_fd)
             temporary_created = False
             os.fsync(parent_fd)
-            return FileWriteResult(relative_path, digest, len(payload), True)
+            return FileWriteResult(relative_path, digest, len(payload), request_digest, True)
         finally:
             if temporary_created:
                 try:
@@ -233,6 +261,7 @@ class LocalWorkspaceFileAdapter:
         relative_path: str,
         digest: str,
         size: int,
+        request_digest: str,
     ) -> FileWriteResult | None:
         try:
             file_fd = self._open_regular_file(parent_fd, name)
@@ -254,7 +283,7 @@ class LocalWorkspaceFileAdapter:
         actual = sha256(b"".join(chunks)).hexdigest()
         if total != size or not hmac.compare_digest(actual, digest):
             raise WorkspaceFileConflict("workspace target exists with different content")
-        return FileWriteResult(relative_path, digest, size, False)
+        return FileWriteResult(relative_path, digest, size, request_digest, False)
 
     @staticmethod
     def _open_regular_file(parent_fd: int, name: str) -> int:

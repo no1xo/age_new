@@ -14,7 +14,7 @@
 
 ## Decision and execution contract
 
-1. Normalize and validate the action arguments before computing `arguments_sha256`; the same canonical representation must be used by the executor.
+1. Normalize and validate the complete action arguments before computing `arguments_sha256`; include the target path/resource identity as well as payload. The same canonical representation must be used by the executor. The LocalWorkspaceFileAdapter exposes `write_request_sha256(...)` and rejects a caller digest that does not bind both the normalized relative path and payload.
 2. Call `authorize(...)` using trusted principal/rules and a timezone-aware server timestamp. The returned decision reference is authenticated with a process-local HMAC key; it cannot be caller-forged or extended by changing its expiry.
 3. Immediately before a side effect, call `revalidate(...)` with the unchanged request and a fresh snapshot of the active task/resource lease IDs and fencing tokens from their authoritative managers.
 4. Reject if the policy version, exact request digest, decision age, observation freshness, scope, origin, approval, or fencing facts no longer match.
