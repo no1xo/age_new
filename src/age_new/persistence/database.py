@@ -168,13 +168,26 @@ class SQLiteDatabase:
         if not self._initialized:
             raise RuntimeError("database.initialize() must complete before transactions")
         connection = self._connect()
+        unit_of_work = None
         try:
             connection.execute("BEGIN IMMEDIATE")
-            yield SQLiteUnitOfWork(connection, tombstone_journal=self.tombstone_journal)
+            unit_of_work = SQLiteUnitOfWork(
+                connection, tombstone_journal=self.tombstone_journal,
+            )
+            yield unit_of_work
+            if unit_of_work._tombstone_journal_failed:
+                raise TombstoneJournalError(
+                    "tombstone journal append failed; transaction cannot commit"
+                )
             connection.commit()
         except BaseException:
             if connection.in_transaction:
                 connection.rollback()
+            if unit_of_work is not None and (
+                unit_of_work._tombstone_journal_pending
+                or unit_of_work._tombstone_journal_failed
+            ):
+                self._initialized = False
             raise
         finally:
             connection.close()
@@ -200,6 +213,8 @@ class SQLiteUnitOfWork:
 
         self.connection = connection
         self.tombstone_journal = tombstone_journal
+        self._tombstone_journal_pending = False
+        self._tombstone_journal_failed = False
         self.events = EventStore()
         self.graph = GraphRepository()
         self.graph_projector = GraphProjector(self.graph)
@@ -366,9 +381,14 @@ class SQLiteUnitOfWork:
             },
             **identities,
         )
-        self.tombstone_journal.append(
-            tombstone, event, outbox_destinations=outbox_destinations,
-        )
+        try:
+            self.tombstone_journal.append(
+                tombstone, event, outbox_destinations=outbox_destinations,
+            )
+        except BaseException:
+            self._tombstone_journal_failed = True
+            raise
+        self._tombstone_journal_pending = True
         self.memories.append(self.connection, tombstone)
         self.events.append(self.connection, event)
         self._enqueue_destinations(event.event_id, outbox_destinations)
