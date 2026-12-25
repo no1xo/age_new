@@ -27,7 +27,7 @@ result = GraphProjectionRebuilder(database).rebuild(
 )
 ```
 
-The application must supply `projection_builder`. The repository now provides `BrowserObservationProjectionBuilder` for the existing `browser.observation_received` projection; it rebuilds the same workspace/tab/page/conversation/observation nodes and provenance edges from the stored observation event payload. Other event types currently produce no graph batches. Instantiate a fresh builder for each rebuild; it is stateful and reconstructs stable-node creation history as the full event stream is replayed.
+The application must supply `projection_builder`. The repository provides `BrowserObservationProjectionBuilder`, which emits an `Event` node batch for every canonical event and the browser-specific workspace/tab/page/conversation/observation projection for `browser.observation_received`. `EventGraphProjectionBuilder` maps `parent_event_id` to `DERIVED_FROM` and `causation_id` to `CAUSED_BY`; both edges point from the child Event node to the referenced Event node. Event Store append dual-writes the Event node/causal edges in the same SQLite transaction. Rebuild uses the same deterministic mapping and verifies live receipts. Instantiate a fresh browser builder for each rebuild; it is stateful and reconstructs stable Event and browser-node creation history as the full event stream is replayed.
 
 The builder should be a deterministic mapping from a canonical event to zero or more graph batches; increment `builder_version` whenever its semantics change. It must not read untrusted event payloads as executable instructions or invent provenance. Any external artifact references used by graph records must already satisfy the artifact subsystem's integrity contract.
 
@@ -39,7 +39,7 @@ The builder should be a deterministic mapping from a canonical event to zero or 
 - If an event is appended but its projection has not yet been applied, activation detects the missing receipt and fails without switching. Run the rebuild again to catch up.
 - If the process exits during replay, the candidate remains `building`; a subsequent invocation with the same builder version resumes the unfinished generation.
 - Only one building generation per projection name is allowed.
-- The browser observation mapping is now available as an explicit builder, but no default application-wide rebuild command is registered. Other future graph-producing event families must add explicit deterministic builder mappings before they can be rebuilt.
+- The browser observation mapping and generic Event/causality mapping are explicit and registered in browser-ingress startup recovery. Event nodes contain only typed envelope identity, scope, and timestamp; arbitrary event payload content is not copied into the graph. Other future graph-producing event families must add explicit deterministic mappings before they can be rebuilt.
 
 ## Scope boundary
 
