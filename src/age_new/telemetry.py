@@ -32,6 +32,8 @@ class TelemetryKind(StrEnum):
     IDEMPOTENCY_IN_PROGRESS = "idempotency_in_progress"
     IDEMPOTENCY_OUTCOME_UNKNOWN = "idempotency_outcome_unknown"
     IDEMPOTENCY_SAFE_RETRY = "idempotency_safe_retry"
+    GRAPH_REBUILD_SUCCEEDED = "graph_rebuild_succeeded"
+    GRAPH_REBUILD_FAILED = "graph_rebuild_failed"
 
 
 @dataclass(frozen=True, slots=True)
@@ -62,6 +64,9 @@ class TelemetryEvent:
     token_count_exact: bool | None = None
     context_complete: bool | None = None
     context_layer_segment_counts: tuple[tuple[str, int], ...] = ()
+    projection_name: str | None = None
+    projection_event_count: int | None = None
+    projection_high_watermark: int | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.kind, TelemetryKind):
@@ -69,17 +74,20 @@ class TelemetryEvent:
         if self.observed_at.tzinfo is None or self.observed_at.utcoffset() is None:
             raise ValueError("observed_at must be timezone-aware")
         object.__setattr__(self, "observed_at", self.observed_at.astimezone(timezone.utc))
-        for name in ("request_ref", "provider_ref", "model_ref", "quota_dimension", "error_code"):
+        for name in ("request_ref", "provider_ref", "model_ref", "quota_dimension", "error_code", "projection_name"):
             value = getattr(self, name)
             if value is not None and (not isinstance(value, str) or not value.strip()):
                 raise ValueError(f"{name} must be non-empty when supplied")
             if name == "error_code" and value is not None and not re.fullmatch(r"[A-Za-z0-9_.:-]{1,64}", value):
                 raise ValueError("error_code must be a short machine-readable code")
+            if name == "projection_name" and value is not None and value != "context-graph":
+                raise ValueError("projection_name must be a registered low-cardinality value")
         for name in (
             "duration_ms", "estimated_input_tokens", "reserved_output_tokens",
             "provider_input_tokens", "provider_output_tokens", "context_segment_count",
             "context_source_count", "omitted_segment_count", "retry_attempt", "retry_delay_ms",
             "queue_wait_ms", "queue_depth", "active_concurrency",
+            "projection_event_count", "projection_high_watermark",
         ):
             value = getattr(self, name)
             if value is not None and (
