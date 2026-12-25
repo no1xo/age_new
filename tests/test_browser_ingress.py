@@ -12,7 +12,8 @@ from age_new.browser_ingress import (
     create_browser_ingress_server,
 )
 from age_new.persistence import SQLiteDatabase
-from age_new.domain.ids import ConversationId, PageId, WorkspaceId
+from age_new.domain.ids import AgentId, ConversationId, PageId, TabId, WorkspaceId
+from age_new.domain.agents import AgentState
 from age_new.agent_runtime import AgentRuntime, AgentScopeConflict
 from age_new.domain.graph import ScopeRef, ScopeType
 
@@ -309,6 +310,109 @@ class BrowserObservationIngressTests(unittest.TestCase):
         payload = dict(self.payload, browser_session_id="not-a-session")
         with self.assertRaisesRegex(BrowserIngressError, "invalid_browser_session_id"):
             self.accept(payload)
+
+
+    def test_tab_close_suspends_all_agents_atomically_and_is_idempotent(self):
+        payload = dict(self.payload, conversation_ref="thread-close")
+        observation = self.accept(payload)
+        runtime = AgentRuntime(self.database)
+        primary = runtime.list_agents(
+            WorkspaceId("workspace-test"), observation.tab_id,
+            observation.conversation_id,
+        )[0]
+        child = runtime.create_subordinate_agent(
+            primary.agent.contract.agent_id,
+            agent_id=AgentId("tab-close-child"),
+            capability_refs=("context.read",),
+        )
+        suspended_count = self.ingress.close_tab(
+            {"tab_id": str(observation.tab_id), "browser_session_id": str(observation.browser_session_id)},
+            origin="chrome-extension://" + "a" * 32,
+            authorization="Bearer " + "pairing-token-" + "b" * 48,
+        )
+        self.assertEqual(suspended_count, 2)
+        records = runtime.list_agents(
+            WorkspaceId("workspace-test"), observation.tab_id,
+            observation.conversation_id,
+        )
+        self.assertEqual({record.agent.state for record in records}, {AgentState.SUSPENDED})
+        self.assertEqual({record.agent.contract.agent_id for record in records},
+                         {primary.agent.contract.agent_id, child.agent.contract.agent_id})
+        repeated = self.ingress.close_tab(
+            {"tab_id": str(observation.tab_id), "browser_session_id": str(observation.browser_session_id)},
+            origin="chrome-extension://" + "a" * 32,
+            authorization="Bearer " + "pairing-token-" + "b" * 48,
+        )
+        self.assertEqual(repeated, 0)
+        with self.database.transaction() as unit:
+            close_events = unit.connection.execute(
+                "SELECT COUNT(*) FROM events WHERE event_type = 'browser.tab_closed'"
+            ).fetchone()[0]
+        self.assertEqual(close_events, 1)
+
+    def test_tab_close_rejects_stale_browser_session(self):
+        payload = dict(self.payload, conversation_ref="thread-stale-close")
+        first = self.accept(payload)
+        next_payload = dict(payload)
+        next_payload["browser_session_id"] = "d" * 32
+        next_payload["sequence"] = 1
+        next_payload["revision"] = 1
+        next_payload["observed_at"] = datetime.now(timezone.utc).isoformat()
+        self.accept(next_payload)
+        with self.assertRaisesRegex(ValueError, "latest browser session"):
+            self.ingress.close_tab(
+                {"tab_id": str(first.tab_id), "browser_session_id": str(first.browser_session_id)},
+                origin="chrome-extension://" + "a" * 32,
+                authorization="Bearer " + "pairing-token-" + "b" * 48,
+            )
+
+    def test_tab_close_requires_same_origin_and_pairing_secret(self):
+        with self.assertRaisesRegex(BrowserIngressError, "untrusted_extension_origin"):
+            self.ingress.close_tab(
+                {"tab_id": "browser-tab-7", "browser_session_id": "c" * 32},
+                origin="chrome-extension://" + "d" * 32,
+                authorization="Bearer " + "pairing-token-" + "b" * 48,
+            )
+        with self.assertRaisesRegex(BrowserIngressError, "invalid_pairing_credential"):
+            self.ingress.close_tab(
+                {"tab_id": "browser-tab-7", "browser_session_id": "c" * 32},
+                origin="chrome-extension://" + "a" * 32,
+                authorization="Bearer wrong",
+            )
+
+    def test_http_tab_close_endpoint_authenticates_and_returns_suspension_count(self):
+        payload = dict(self.payload, conversation_ref="thread-http-close")
+        observation = self.accept(payload)
+        server = create_browser_ingress_server(
+            self.database, extension_id="a" * 32,
+            pairing_token="pairing-token-" + "b" * 48,
+            workspace_id=WorkspaceId("workspace-test"), port=0,
+        )
+        worker = threading.Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        try:
+            request = urllib.request.Request(
+                f"http://127.0.0.1:{server.server_address[1]}/v1/browser/tabs/closed",
+                data=json.dumps({
+                    "tab_id": str(observation.tab_id),
+                    "browser_session_id": str(observation.browser_session_id),
+                }).encode("utf-8"),
+                headers={
+                    "Content-Type": "application/json",
+                    "Origin": "chrome-extension://" + "a" * 32,
+                    "Authorization": "Bearer " + "pairing-token-" + "b" * 48,
+                }, method="POST",
+            )
+            with urllib.request.urlopen(request, timeout=3) as response:
+                self.assertEqual(response.status, 202)
+                body = json.loads(response.read())
+                self.assertIs(body["accepted"], True)
+                self.assertEqual(body["suspended_agents"], "1")
+        finally:
+            server.shutdown()
+            server.server_close()
+            worker.join(timeout=3)
+
 
 
 if __name__ == "__main__":
