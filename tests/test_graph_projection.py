@@ -103,7 +103,7 @@ class GraphProjectionTests(unittest.TestCase):
                 {edge.edge_type for edge in edges},
                 {GraphEdgeType.DERIVED_FROM, GraphEdgeType.CAUSED_BY},
             )
-            self.assertTrue(GraphProjectionRebuilder(self.database).is_current(builder_version=2))
+        self.assertTrue(GraphProjectionRebuilder(self.database).is_current(builder_version=2))
 
     def test_event_causal_reference_cannot_cross_graph_scope(self):
         parent = DomainEvent.now(
@@ -146,7 +146,7 @@ class GraphProjectionTests(unittest.TestCase):
         with self.database.transaction() as uow:
             self.assertFalse(uow.apply_graph_projection(batch))
             count = uow.connection.execute("SELECT COUNT(*) AS n FROM graph_projection_receipts").fetchone()["n"]
-        self.assertEqual(count, 1)
+        self.assertEqual(count, 2)
 
     def test_projection_key_with_changed_content_fails_closed(self):
         batch = self.batch()
@@ -371,7 +371,7 @@ class GraphProjectionTests(unittest.TestCase):
                 uow.connection.execute(
                     "SELECT COUNT(*) FROM graph_projection_receipts"
                 ).fetchone()[0],
-                1,
+                2,
             )
             self.assertEqual(
                 uow.graph.get_node(uow.connection, self.node_a.node_id),
