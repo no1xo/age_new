@@ -25,6 +25,8 @@ jobs:
         env:
           PYTHONPATH: src
         run: python -m unittest tests.test_task_runtime_vertical_slice -v
+      - name: Run WireMock remote reconciliation contract tests
+        run: bash scripts/test-wiremock-reconciliation.sh
       - name: Run unknown-outcome recovery boundary test
         env:
           PYTHONPATH: src
