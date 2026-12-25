@@ -380,6 +380,116 @@ class SQLitePersistenceTests(unittest.TestCase):
             connection.close()
         with self.assertRaises(SchemaVersionError):
             SQLiteDatabase(self.database_path).initialize()
+ 
+    def test_online_backup_and_isolated_restore_preserve_committed_state(self):
+        from age_new.persistence import create_sqlite_backup, restore_sqlite_backup
+
+        task_id = TaskId.new()
+        event = self.make_event(task_id=task_id)
+        with self.database.transaction() as unit_of_work:
+            unit_of_work.connection.execute(
+                "INSERT INTO test_domain_state(task_id, state) VALUES (?, ?)",
+                (str(task_id), "Committed"),
+            )
+            unit_of_work.append_event(event)
+
+        backup_path = Path(self.temp_dir.name) / "snapshot.sqlite3"
+        metadata = create_sqlite_backup(
+            self.database, backup_path, retention_class="test-retention",
+        )
+        restored_path = Path(self.temp_dir.name) / "restored.sqlite3"
+        restored_metadata = restore_sqlite_backup(backup_path, restored_path)
+
+        self.assertEqual(metadata, restored_metadata)
+        restored = SQLiteDatabase(restored_path)
+        restored.initialize()
+        with restored.transaction() as unit_of_work:
+            state = unit_of_work.connection.execute(
+                "SELECT state FROM test_domain_state WHERE task_id = ?", (str(task_id),)
+            ).fetchone()["state"]
+            restored_event = unit_of_work.events.get(unit_of_work.connection, event.event_id)
+        self.assertEqual(state, "Committed")
+        self.assertEqual(restored_event, event)
+        self.assertEqual(metadata.schema_version, len(MIGRATIONS))
+        self.assertEqual(metadata.artifact_manifest, ())
+
+    def test_backup_rejects_uninitialized_database_and_existing_destination(self):
+        from age_new.persistence import create_sqlite_backup
+
+        uninitialized = SQLiteDatabase(Path(self.temp_dir.name) / "uninitialized.sqlite3")
+        with self.assertRaisesRegex(Exception, "initialize"):
+            create_sqlite_backup(
+                uninitialized, Path(self.temp_dir.name) / "unused.sqlite3",
+                retention_class="test",
+            )
+        target = Path(self.temp_dir.name) / "existing.sqlite3"
+        target.write_bytes(b"do-not-overwrite")
+        with self.assertRaises(FileExistsError):
+            create_sqlite_backup(self.database, target, retention_class="test")
+        self.assertEqual(target.read_bytes(), b"do-not-overwrite")
+
+    def test_restore_rejects_tampered_backup_before_creating_destination(self):
+        from age_new.persistence import (
+            BackupIntegrityError, create_sqlite_backup, restore_sqlite_backup,
+        )
+
+        backup_path = Path(self.temp_dir.name) / "tamper.sqlite3"
+        create_sqlite_backup(self.database, backup_path, retention_class="test")
+        with backup_path.open("ab") as stream:
+            stream.write(b"tamper")
+        destination = Path(self.temp_dir.name) / "must-not-exist.sqlite3"
+        with self.assertRaises(BackupIntegrityError):
+            restore_sqlite_backup(backup_path, destination)
+        self.assertFalse(destination.exists())
+
+    def test_restore_rejects_metadata_schema_mismatch(self):
+        import json
+        from age_new.persistence import (
+            BackupIntegrityError, create_sqlite_backup, restore_sqlite_backup,
+        )
+
+        backup_path = Path(self.temp_dir.name) / "schema-mismatch.sqlite3"
+        create_sqlite_backup(self.database, backup_path, retention_class="test")
+        metadata_path = Path(str(backup_path) + ".metadata.json")
+        metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+        metadata["schema_version"] += 1
+        metadata_path.write_text(json.dumps(metadata), encoding="utf-8")
+        destination = Path(self.temp_dir.name) / "schema-mismatch-restore.sqlite3"
+        with self.assertRaises(BackupIntegrityError):
+            restore_sqlite_backup(backup_path, destination)
+        self.assertFalse(destination.exists())
+
+    def test_restore_never_overwrites_an_existing_database(self):
+        from age_new.persistence import create_sqlite_backup, restore_sqlite_backup
+
+        backup_path = Path(self.temp_dir.name) / "no-overwrite.sqlite3"
+        create_sqlite_backup(self.database, backup_path, retention_class="test")
+        destination = Path(self.temp_dir.name) / "existing-restore.sqlite3"
+        destination.write_bytes(b"preserve")
+        with self.assertRaises(FileExistsError):
+            restore_sqlite_backup(backup_path, destination)
+        self.assertEqual(destination.read_bytes(), b"preserve")
+ 
+    def test_backup_rejects_foreign_key_violations(self):
+        from age_new.persistence import BackupIntegrityError, create_sqlite_backup
+
+        connection = sqlite3.connect(self.database_path)
+        try:
+            connection.execute("PRAGMA foreign_keys = OFF")
+            connection.execute("CREATE TABLE backup_parent (id INTEGER PRIMARY KEY)")
+            connection.execute(
+                "CREATE TABLE backup_child (parent_id INTEGER REFERENCES backup_parent(id))"
+            )
+            connection.execute("INSERT INTO backup_child(parent_id) VALUES (404)")
+            connection.commit()
+        finally:
+            connection.close()
+
+        with self.assertRaisesRegex(BackupIntegrityError, "foreign_key_check"):
+            create_sqlite_backup(
+                self.database, Path(self.temp_dir.name) / "foreign-key-invalid.sqlite3",
+                retention_class="test",
+            )
 
 
 if __name__ == "__main__":
