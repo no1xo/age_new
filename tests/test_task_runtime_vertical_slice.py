@@ -248,6 +248,7 @@ class TaskRuntimeVerticalSliceTests(unittest.TestCase):
                 operation_type=permission,
                 request_hash=request_hash,
                 created_at=datetime.now(timezone.utc),
+                policy_decision_ref=policy_decision.decision_id,
             )
             with database.transaction() as unit:
                 prepared_event = DomainEvent.now(
@@ -400,6 +401,9 @@ class TaskRuntimeVerticalSliceTests(unittest.TestCase):
             self.assertEqual(final_agent.agent.state, AgentState.DORMANT)
             self.assertEqual(final_operation.status, OperationStatus.SUCCEEDED)
             self.assertEqual(final_operation.result_ref, f"sha256:{artifact_reference.sha256}")
+            self.assertEqual(
+                final_operation.policy_decision_ref, policy_decision.decision_id,
+            )
             self.assertEqual(final_resource.lease.status.value, "revoked")
             self.assertEqual(terminal_decision.decision.action.value, "terminal")
             self.assertEqual(policy_decision.policy_version, "task-slice-policy-v1")
