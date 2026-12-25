@@ -532,4 +532,19 @@ MIGRATIONS = (
             """,
         ),
     ),
+
+    Migration(
+        version=13,
+        migration_id="013_browser_observation_tab_sequence",
+        statements=(
+            """
+            CREATE UNIQUE INDEX browser_observation_tab_sequence_idx
+            ON events(tab_id, sequence)
+            WHERE event_type = 'browser.observation_received'
+              AND tab_id IS NOT NULL
+              AND task_id IS NULL
+            """,
+        ),
+    ),
+
 )
