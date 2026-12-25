@@ -24,7 +24,7 @@ The normative minimum object, reference, deletion, backup-manifest, and restore 
 - Version-0 metadata without a manifest remains accepted only when the snapshot itself has no live artifact references. A legacy manifest cannot prove artifact completeness and is rejected if non-empty or inconsistent with the snapshot.
 - A failed restore may leave already-published immutable but unreferenced target objects; it never publishes a database that requires an object that was not verified. Such orphans are safe to reconcile later.
 - `reconcile_sqlite_backup_pin_set(...)` is a non-destructive recovery operation for a crash after the backup files were published but before the live pin set was marked complete. It refuses to complete a set if any file, manifest entry, pin, or stored artifact fails verification.
-- No physical purge worker is implemented. The database guards provide the required safety boundary, but they do not perform retention evaluation or file deletion.
+- Physical artifact deletion is performed only by the explicit, bounded `ArtifactPurgeWorker`; it requires deployment-supplied retention periods and an `ArtifactPurgeStorage` adapter. It is not scheduled automatically. Quiesce it during restore into the same active object store, or restore into an isolated target store and switch only after validation.
 ## Durable memory deletion
 
 - A deployment provisions a `TombstoneJournal` in a persistent directory separate from both the live SQLite database directory and the SQLite backup directory.
@@ -73,4 +73,4 @@ This is a deterministic software regression test, not a production disaster-reco
 
 ## Explicit limitations
 
-This is not a complete deployment recovery controller. General-purpose CLI recovery orchestration for deployments outside the browser-ingress runtime, artifact-store verification and purge, bounded retention enforcement, journal replication policy, and RPO/RTO measurement remain unimplemented. Tombstones immediately deny normal memory reads; this implementation does not claim physical erasure from unexpired immutable backups or from external artifacts. A successful deletion-aware SQLite restore is not proof that projections or artifact cleanup have completed.
+This is not a complete deployment recovery controller. General-purpose CLI recovery orchestration for deployments outside the browser-ingress runtime, orphan cleanup, automated purge scheduling, journal replication policy, and RPO/RTO measurement remain unimplemented. The on-demand purge worker does not establish physical erasure from unexpired immutable backups. Tombstones immediately deny normal memory reads; this implementation does not claim physical erasure from unexpired immutable backups or from external artifacts. A successful deletion-aware SQLite restore is not proof that projections or artifact cleanup have completed.
