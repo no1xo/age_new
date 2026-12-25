@@ -5,6 +5,7 @@ only; it deliberately exposes no browser-action execution endpoint.
 """
 from __future__ import annotations
 
+from collections.abc import Mapping
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import hmac
@@ -144,7 +145,7 @@ class BrowserObservationIngress:
                 raise ValueError("slots must be a list")
             slots = []
             for raw in raw_slots:
-                if not isinstance(raw, dict) or set(raw) != {
+                if not isinstance(raw, Mapping) or set(raw) != {
                     "slot_ref", "kind", "role", "label", "text", "sensitive"
                 }:
                     raise ValueError("invalid_slot_schema")
