@@ -28,7 +28,7 @@ services:
         - CMD
         - python
         - -c
-        - "import socket; socket.create_connection(('127.0.0.1', 8766), timeout=2).close()"
+        - "import socket; socket.create_connection(('127.0.0.1', int(__import__('os').environ.get('AGE_NEW_BROWSER_BRIDGE_PORT', '8766'))), timeout=2).close()"
       interval: 30s
       timeout: 3s
       retries: 3
