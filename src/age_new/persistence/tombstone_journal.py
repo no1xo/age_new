@@ -47,6 +47,9 @@ def _canonical(value: object) -> bytes:
     ).encode("utf-8")
 
 
+_HEADER = _canonical({"format": "age-new-tombstone-journal", "version": 1, "genesis_hash": _GENESIS_HASH}) + b"\n"
+
+
 def _scope_to_json(scope: ScopeRef) -> dict[str, str | None]:
     return {"type": scope.scope_type.value,
             "id": str(scope.scope_id) if scope.scope_id is not None else None}
