@@ -11,10 +11,10 @@ from age_new.domain.ids import (
     AgentId,
     AttemptId,
     ExecutionSessionId,
+    LeaseId,
     ResourceId,
     ResourceLeaseId,
     TaskId,
-    WorkspaceId,
 )
 from age_new.domain.leases import LeaseStatus
 from age_new.domain.resource_leases import (
@@ -208,7 +208,6 @@ class ResourceLeaseManager:
         ):
             if not isinstance(value, expected):
                 raise TypeError(f"{name} must be {expected.__name__}")
-        from age_new.domain.ids import LeaseId
         if not isinstance(task_lease_id, LeaseId):
             raise TypeError("task_lease_id must be LeaseId")
         if isinstance(task_fencing_token, bool) or not isinstance(task_fencing_token, int) or task_fencing_token < 1:
@@ -357,7 +356,6 @@ class ResourceLeaseManager:
         task_lease_id,
         task_fencing_token: int,
     ) -> ResourceLeaseRecord:
-        from age_new.domain.ids import LeaseId
         if not isinstance(lease_id, ResourceLeaseId):
             raise TypeError("lease_id must be ResourceLeaseId")
         if not isinstance(task_lease_id, LeaseId):
@@ -383,6 +381,8 @@ class ResourceLeaseManager:
                 ).lease
             except ValueError as error:
                 raise StaleResourceLease("owning Task execution lease is no longer valid") from error
+            if lease.workspace_id != task_record.task.contract.workspace_id:
+                raise StaleResourceLease("resource and Task workspace scopes differ")
             if not self._same_owner(
                 lease, task_record.task.contract.task_id, task_lease.agent_id,
                 task_lease.attempt_id, task_lease.execution_session_id,
@@ -425,6 +425,8 @@ class ResourceLeaseManager:
                 ).lease
             except ValueError as error:
                 raise StaleResourceLease("owning Task execution lease is no longer valid") from error
+            if latest.lease.workspace_id != task_record.task.contract.workspace_id:
+                raise StaleResourceLease("resource and Task workspace scopes differ")
             if not self._same_owner(
                 latest.lease, task_record.task.contract.task_id, task_lease.agent_id,
                 task_lease.attempt_id, task_lease.execution_session_id,
