@@ -555,6 +555,7 @@ MIGRATIONS = (
             )
             """,
             "CREATE UNIQUE INDEX graph_projection_one_active_generation_idx ON graph_projection_generations(state) WHERE state = 'active'",
+            "CREATE UNIQUE INDEX graph_projection_one_building_per_name_idx ON graph_projection_generations(projection_name) WHERE state = 'building'",
             """
             CREATE TABLE graph_projection_active (
                 singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
