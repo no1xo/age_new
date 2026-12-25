@@ -17,9 +17,9 @@
 2. Run the policy/lease callback before inspecting the target.
 3. Open every parent component relative to a pinned directory descriptor with `O_DIRECTORY|O_NOFOLLOW`; reject symlink/non-directory traversal.
 4. Reject existing targets that are symlinks, non-regular files, hard-linked files, or contain bytes different from the requested payload. An existing regular file with identical bytes is an idempotent success and is not overwritten.
-5. Stage the payload in a mode-0600, same-directory temporary file, enforce `max_file_bytes`, and `fsync` it.
-6. Enter `publication_guard` before checking for an idempotent existing result, and enter it again for final publication. For a lease-authorized write, Its trusted implementation must acquire the same authoritative write-serialization boundary used by every lease revoke/expire/release/reassignment path, validate the Task and resource lease IDs plus fencing tokens after acquiring that boundary, and hold it through publication. The callback-only `before_publish` path does not close the TOCTOU race and must not be represented as target-side fencing.
-7. Re-run the exact PolicyRuntime decision check inside the final guard, publish with an atomic same-directory hard link, remove the temporary name, and `fsync` the parent directory before releasing the guard. This provides no-replace semantics; the adapter never overwrites an existing target.
+5. Enter `publication_guard` and revalidate policy before checking for an idempotent existing result. The trusted guard for a lease-authorized write must acquire the same authoritative write-serialization boundary used by every lease revoke/expire/release/reassignment path and validate Task/resource lease IDs plus fencing tokens after acquiring that boundary.
+6. If no identical target exists, stage the payload in a mode-0600, same-directory temporary file, enforce `max_file_bytes`, and `fsync` it.
+7. Re-enter `publication_guard`, revalidate the exact PolicyRuntime decision, publish with an atomic same-directory hard link, remove the temporary name, and `fsync` the parent directory before releasing the guard. For lease-authorized writes, hold the same SQLite writer lock through these steps. The callback-only `before_publish` path does not close the TOCTOU race and is not target-side fencing. The adapter never overwrites an existing target.
 8. `FileWriteResult` returns both the content digest and the canonical action/request digest.
 
 ## Read contract
