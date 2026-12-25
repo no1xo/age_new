@@ -461,7 +461,7 @@ class DurableRecoveryRecordTests(unittest.TestCase):
             unit.prepare_operation(
                 intent, self.event_for(task, "operation.prepared", 2),
             )
-        artifact_ref = ArtifactRef(hashlib.sha256(b"missing operation result").hexdigest(), 23)
+        artifact_ref = ArtifactRef(hashlib.sha256(b"missing operation result").hexdigest(), 24)
         with self.database.transaction() as unit:
             with self.assertRaises(KeyError):
                 unit.complete_operation(
