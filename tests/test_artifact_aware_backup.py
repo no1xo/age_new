@@ -11,6 +11,7 @@ from age_new.domain.graph import ScopeRef, ScopeType
 from age_new.domain.ids import WorkspaceId
 from age_new.persistence import (
     ArtifactBackupPinStore,
+    ArtifactMaintenanceLock,
     BackupError,
     BackupIntegrityError,
     SQLiteDatabase,
@@ -260,6 +261,36 @@ class ArtifactAwareBackupTests(unittest.TestCase):
                 artifact_backup=self.backup_store, artifact_target=self.target_store,
             )
         self.assertFalse(restored_path.exists())
+
+
+    def test_external_maintenance_lock_can_cover_restore_and_cutover(self):
+        self.register_live_artifact()
+        backup_path = self.root / "externally-locked-restore.sqlite3"
+        create_sqlite_backup(
+            self.database, backup_path, retention_class="daily",
+            artifact_source=self.source_store, artifact_backup=self.backup_store,
+        )
+        lock = ArtifactMaintenanceLock(self.database)
+        restored_path = self.root / "externally-locked.sqlite3"
+
+        with lock.held() as owner:
+            restore_sqlite_backup(
+                backup_path, restored_path,
+                artifact_backup=self.backup_store, artifact_target=self.target_store,
+                maintenance_database=self.database, maintenance_owner_id=owner,
+            )
+            self.assertEqual(lock.current_owner()[0], owner)
+            with self.assertRaises(Exception):
+                # The caller still owns the gate and can now perform its
+                # deployment-specific active-store/database cutover.
+                from age_new.persistence import ArtifactPurgeWorker
+                worker = ArtifactPurgeWorker(
+                    self.database, self.source_store,
+                    retention_periods={"standard": __import__("datetime").timedelta(days=10)},
+                )
+                worker.run_once(now=datetime(2027, 1, 10, tzinfo=timezone.utc))
+
+        self.assertIsNone(lock.current_owner())
 
     def test_no_artifact_backup_remains_supported_without_storage_adapters(self):
         backup_path = self.root / "sqlite-only.sqlite3"
