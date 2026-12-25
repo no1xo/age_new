@@ -179,6 +179,10 @@ class TaskSupervisorTests(unittest.TestCase):
         task = self.make_task("supervisor-ack-loss")
         event = self.advance_to_ready(task)
         supervisor = self.supervisor
+        with self.database.transaction() as unit_of_work:
+            unit_of_work.enqueue_outbox(
+                event.event_id, TaskSupervisorTransport.DESTINATION,
+            )
 
         class AcceptThenLoseAck:
             def __init__(self):
