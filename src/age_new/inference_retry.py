@@ -14,6 +14,7 @@ from age_new.inference_dispatch import (
 )
 from age_new.model_registry import InferenceRequest
 from age_new.rate_limits import QuotaReservation
+from age_new.telemetry import TelemetryEvent, TelemetryKind, TelemetrySink, record_telemetry, utc_now
 
 
 class ProviderTransientError(RuntimeError):
@@ -83,6 +84,7 @@ class InferenceRetryDispatcher:
         sleeper: Callable[[float], None] = time.sleep,
         random_source: Callable[[], float] = random.random,
         clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
+        telemetry: TelemetrySink | None = None,
     ) -> None:
         if not isinstance(dispatcher, RateLimitedInferenceDispatcher):
             raise TypeError("dispatcher must be RateLimitedInferenceDispatcher")
@@ -94,6 +96,9 @@ class InferenceRetryDispatcher:
         self.policy = policy
         self.sleeper = sleeper
         self.random_source = random_source
+        if telemetry is not None and not callable(getattr(telemetry, "record", None)):
+            raise TypeError("telemetry must implement record(event)")
+        self.telemetry = telemetry
         self.clock = clock
 
     def _check_liveness(self, request: InferenceRequest) -> None:
@@ -143,5 +148,16 @@ class InferenceRetryDispatcher:
                 if request.deadline_at is not None and self.clock() + __import__("datetime").timedelta(seconds=delay) >= request.deadline_at:
                     raise InferenceCancelled("deadline cannot accommodate the provider retry delay") from error
                 self._check_liveness(request)
+                descriptor = self.dispatcher.dispatcher.models.get(request.model_id)
+                record_telemetry(self.telemetry, TelemetryEvent(
+                    kind=TelemetryKind.RETRY_SCHEDULED,
+                    observed_at=utc_now(),
+                    request_ref=request.request_ref,
+                    provider_ref=descriptor.provider_ref,
+                    model_ref=descriptor.provider_model_ref,
+                    retry_attempt=attempt + 1,
+                    retry_delay_ms=int(delay * 1000),
+                    error_code=error.error_code or type(error).__name__,
+                ))
                 self.sleeper(delay)
         raise RuntimeError("unreachable retry state")
