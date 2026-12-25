@@ -966,7 +966,8 @@ MIGRATIONS = (
         statements=(
             """
             CREATE TABLE artifact_purge_jobs (
-                sha256 TEXT PRIMARY KEY,
+                job_id TEXT PRIMARY KEY,
+                sha256 TEXT NOT NULL,
                 state TEXT NOT NULL CHECK (state IN ('claimed', 'deleting', 'completed')),
                 created_at TEXT NOT NULL,
                 deletion_started_at TEXT,
@@ -979,6 +980,8 @@ MIGRATIONS = (
                 FOREIGN KEY (sha256) REFERENCES artifact_objects(sha256) ON DELETE RESTRICT
             )
             """,
+            "CREATE UNIQUE INDEX artifact_purge_jobs_active_object_idx ON artifact_purge_jobs(sha256) WHERE state IN ('claimed', 'deleting')",
+            "CREATE INDEX artifact_purge_jobs_object_history_idx ON artifact_purge_jobs(sha256, created_at)",
             """
             CREATE TRIGGER artifact_purge_jobs_require_pending_object
             BEFORE INSERT ON artifact_purge_jobs
@@ -993,7 +996,8 @@ MIGRATIONS = (
             """
             CREATE TRIGGER artifact_purge_jobs_state_transition
             BEFORE UPDATE ON artifact_purge_jobs
-            WHEN OLD.sha256 <> NEW.sha256
+            WHEN OLD.job_id <> NEW.job_id
+              OR OLD.sha256 <> NEW.sha256
               OR OLD.created_at <> NEW.created_at
               OR NOT (
                   (OLD.state = NEW.state
