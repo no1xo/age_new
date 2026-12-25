@@ -15,6 +15,7 @@ from uuid import UUID, uuid4
 from age_new.artifacts import ArtifactRef, ArtifactStorage
 
 from .artifact_backup_pins import ArtifactBackupPinStore
+from .artifact_maintenance import ArtifactMaintenanceLock
 from .migrations import MIGRATIONS
 
 
@@ -503,6 +504,35 @@ def restore_sqlite_backup(
     artifact_backup: ArtifactStorage | None = None,
     artifact_target: ArtifactStorage | None = None,
     artifact_pin_store: ArtifactBackupPinStore | None = None,
+    maintenance_database=None,
+) -> SQLiteBackupMetadata:
+    """Restore a snapshot; artifact-target restores require the active DB lock."""
+    if artifact_target is not None and maintenance_database is None:
+        raise BackupError(
+            "artifact restore requires maintenance_database to coordinate with physical purge"
+        )
+    if maintenance_database is None:
+        return _restore_sqlite_backup_unlocked(
+            backup_path, destination, metadata_path=metadata_path,
+            artifact_backup=artifact_backup, artifact_target=artifact_target,
+            artifact_pin_store=artifact_pin_store,
+        )
+    with ArtifactMaintenanceLock(maintenance_database).held():
+        return _restore_sqlite_backup_unlocked(
+            backup_path, destination, metadata_path=metadata_path,
+            artifact_backup=artifact_backup, artifact_target=artifact_target,
+            artifact_pin_store=artifact_pin_store,
+        )
+
+
+def _restore_sqlite_backup_unlocked(
+    backup_path: str | Path,
+    destination: str | Path,
+    *,
+    metadata_path: str | Path | None = None,
+    artifact_backup: ArtifactStorage | None = None,
+    artifact_target: ArtifactStorage | None = None,
+    artifact_pin_store: ArtifactBackupPinStore | None = None,
 ) -> SQLiteBackupMetadata:
     """Verify all backup components, stage artifact bytes, then publish SQLite.
 
@@ -590,6 +620,36 @@ def _restore_sqlite_backup_with_tombstone_entries(
     artifact_backup: ArtifactStorage | None = None,
     artifact_target: ArtifactStorage | None = None,
     artifact_pin_store: ArtifactBackupPinStore | None = None,
+    maintenance_database=None,
+) -> SQLiteBackupMetadata:
+    """Hold the active-store gate through replay and database publication."""
+    if artifact_target is not None and maintenance_database is None:
+        raise BackupError(
+            "artifact restore requires maintenance_database to coordinate with physical purge"
+        )
+    if maintenance_database is None:
+        return _restore_sqlite_backup_with_tombstone_entries_unlocked(
+            backup_path, destination, tombstone_entries=tombstone_entries,
+            metadata_path=metadata_path, artifact_backup=artifact_backup,
+            artifact_target=artifact_target, artifact_pin_store=artifact_pin_store,
+        )
+    with ArtifactMaintenanceLock(maintenance_database).held():
+        return _restore_sqlite_backup_with_tombstone_entries_unlocked(
+            backup_path, destination, tombstone_entries=tombstone_entries,
+            metadata_path=metadata_path, artifact_backup=artifact_backup,
+            artifact_target=artifact_target, artifact_pin_store=artifact_pin_store,
+        )
+
+
+def _restore_sqlite_backup_with_tombstone_entries_unlocked(
+    backup_path: str | Path,
+    destination: str | Path,
+    *,
+    tombstone_entries,
+    metadata_path: str | Path | None = None,
+    artifact_backup: ArtifactStorage | None = None,
+    artifact_target: ArtifactStorage | None = None,
+    artifact_pin_store: ArtifactBackupPinStore | None = None,
 ) -> SQLiteBackupMetadata:
     """Publish a restored database only after the external deletion journal replays.
 
@@ -609,7 +669,7 @@ def _restore_sqlite_backup_with_tombstone_entries(
     staging.unlink()
     published = False
     try:
-        metadata = restore_sqlite_backup(
+        metadata = _restore_sqlite_backup_unlocked(
             backup_path, staging, metadata_path=metadata_path,
             artifact_backup=artifact_backup, artifact_target=artifact_target,
             artifact_pin_store=artifact_pin_store,
@@ -669,8 +729,9 @@ def restore_sqlite_backup_with_tombstone_replay(
     artifact_backup: ArtifactStorage | None = None,
     artifact_target: ArtifactStorage | None = None,
     artifact_pin_store: ArtifactBackupPinStore | None = None,
+    maintenance_database=None,
 ) -> SQLiteBackupMetadata:
-    """Publish only after replay while holding the journal against concurrent deletion."""
+    """Publish only after replay while holding journal and artifact maintenance gates."""
     from .tombstone_journal import TombstoneJournal
 
     if not isinstance(tombstone_journal, TombstoneJournal):
@@ -695,4 +756,5 @@ def restore_sqlite_backup_with_tombstone_replay(
             metadata_path=metadata_path,
             artifact_backup=artifact_backup, artifact_target=artifact_target,
             artifact_pin_store=artifact_pin_store,
+            maintenance_database=maintenance_database,
         )
