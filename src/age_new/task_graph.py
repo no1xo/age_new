@@ -3,11 +3,14 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from heapq import heappop, heappush
+from typing import TYPE_CHECKING
 
 from age_new.domain.ids import TaskId, WorkflowId, WorkspaceId
 from age_new.domain.tasks import TERMINAL_STATES, TaskState
-from age_new.persistence.database import SQLiteDatabase
 from age_new.persistence.task_repository import TaskRecord
+
+if TYPE_CHECKING:
+    from age_new.persistence.database import SQLiteDatabase
 
 
 class TaskGraphIntegrityError(ValueError):
