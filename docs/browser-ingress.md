@@ -1,5 +1,7 @@
 # Browser observation ingress
 
+For durable storage provisioning, journal recovery, and restore/cutover sequencing, see the [Deployment and disaster-recovery runbook](./deployment-recovery-runbook.md).
+
 The ingress is an observation-only boundary. It does not execute browser actions,
 grant capabilities, or authorize a Task/Agent.
 
