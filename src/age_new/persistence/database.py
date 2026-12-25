@@ -349,8 +349,9 @@ class SQLiteUnitOfWork:
             self.next_task_event_sequence(latest.scope.scope_id)
             if latest.scope.scope_type is ScopeType.TASK else 1
         )
-        event = DomainEvent.now(
-            event_type="memory.tombstoned", sequence=sequence,
+        event = DomainEvent(
+            event_id=EventId.new(), event_type="memory.tombstoned",
+            schema_version=1, timestamp=at, sequence=sequence,
             payload={
                 "memory_id": str(memory_id), "record_version": version,
                 "reason": reason.strip(),
