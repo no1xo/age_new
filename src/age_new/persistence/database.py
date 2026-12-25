@@ -15,7 +15,7 @@ from age_new.domain.ids import AgentId, CheckpointId, ConversationId, EventId, L
 from age_new.domain.tasks import Task, TaskState
 from age_new.domain.leases import LeaseStatus
 from age_new.task_graph import TaskGraphResolver
-from age_new.domain.graph import GraphEdge, GraphNode, ScopeType
+from age_new.domain.graph import GraphEdge, GraphNode, ScopeRef, ScopeType
 from age_new.domain.memory import MemoryRecord, MemoryStatus
 
 from .artifact_catalog import ArtifactCatalog
@@ -323,8 +323,41 @@ class SQLiteUnitOfWork:
     def record_supervisor_decision(self, decision):
         return self.supervisor_inbox.create(self.connection, decision)
 
+    def _append_event_with_artifact_reference(self, event: DomainEvent) -> EventId:
+        """Append an event and its canonical artifact reference atomically."""
+        self.connection.execute("SAVEPOINT event_artifact_reference")
+        try:
+            event_id = self.events.append(self.connection, event)
+            if event.payload_ref is not None and event.payload_ref.startswith("sha256:"):
+                digest = event.payload_ref.removeprefix("sha256:")
+                artifact = self.artifacts.get_object(self.connection, digest)
+                if artifact is None:
+                    raise KeyError("event payload artifact must be registered before event append")
+                if event.agent_id is not None:
+                    scope = ScopeRef(ScopeType.AGENT_LOCAL, event.agent_id)
+                elif event.task_id is not None:
+                    scope = ScopeRef(ScopeType.TASK, event.task_id)
+                elif event.workspace_id is not None:
+                    scope = ScopeRef(ScopeType.WORKSPACE, event.workspace_id)
+                else:
+                    scope = ScopeRef(ScopeType.GLOBAL)
+                self.artifacts.create_reference(
+                    self.connection,
+                    artifact.reference,
+                    owner_type="event",
+                    owner_id=str(event.event_id),
+                    scope=scope,
+                    created_at=event.timestamp,
+                )
+        except BaseException:
+            self.connection.execute("ROLLBACK TO SAVEPOINT event_artifact_reference")
+            self.connection.execute("RELEASE SAVEPOINT event_artifact_reference")
+            raise
+        self.connection.execute("RELEASE SAVEPOINT event_artifact_reference")
+        return event_id
+
     def append_event(self, event: DomainEvent) -> EventId:
-        return self.events.append(self.connection, event)
+        return self._append_event_with_artifact_reference(event)
 
     def apply_graph_projection(self, batch) -> bool:
         return self.graph_projector.apply(self.connection, batch)
@@ -410,7 +443,7 @@ class SQLiteUnitOfWork:
             self.connection, owner_type="memory", owner_id=str(memory_id),
             revoked_at=at,
         )
-        self.events.append(self.connection, event)
+        self._append_event_with_artifact_reference(event)
         self._enqueue_destinations(event.event_id, outbox_destinations)
         self._tombstone_journal_complete = True
         return tombstone
@@ -488,7 +521,7 @@ class SQLiteUnitOfWork:
         if event.task_id is not None:
             raise ValueError("agent.created event cannot reference a task")
         record = self._agents.create(self.connection, agent)
-        self.events.append(self.connection, event)
+        self._append_event_with_artifact_reference(event)
         self._enqueue_destinations(event.event_id, outbox_destinations)
         return record
 
@@ -623,7 +656,7 @@ class SQLiteUnitOfWork:
             task_id=task_id,
             task_ownership_reconciled=task_ownership_reconciled,
         )
-        self.events.append(self.connection, event)
+        self._append_event_with_artifact_reference(event)
         self._enqueue_destinations(event.event_id, outbox_destinations)
         return record
 
@@ -666,7 +699,7 @@ class SQLiteUnitOfWork:
     ) -> None:
         if not isinstance(event, DomainEvent):
             raise TypeError("event must be DomainEvent")
-        self.events.append(self.connection, event)
+        self._append_event_with_artifact_reference(event)
         self._enqueue_destinations(event.event_id, outbox_destinations)
 
     def create_task_lease(self, lease):
@@ -733,7 +766,7 @@ class SQLiteUnitOfWork:
             workflow_id=task.workflow_id,
         )
         record = self._tasks.create(self.connection, task)
-        self.events.append(self.connection, event)
+        self._append_event_with_artifact_reference(event)
         self._enqueue_destinations(event.event_id, outbox_destinations)
         return record
 
@@ -789,7 +822,7 @@ class SQLiteUnitOfWork:
             task_id=task_id,
             agent_id=contract.agent_id,
         )
-        self.events.append(self.connection, event)
+        self._append_event_with_artifact_reference(event)
         self._enqueue_destinations(event.event_id, outbox_destinations)
 
     def update_task(
@@ -826,7 +859,7 @@ class SQLiteUnitOfWork:
         record = self._tasks.update(
             self.connection, task, expected_version=expected_version
         )
-        self.events.append(self.connection, event)
+        self._append_event_with_artifact_reference(event)
         self._enqueue_destinations(event.event_id, outbox_destinations)
         lease_holding_states = {
             TaskState.ASSIGNED, TaskState.RUNNING,
@@ -915,7 +948,7 @@ class SQLiteUnitOfWork:
         record = self._tasks.update(
             self.connection, task, expected_version=expected_version,
         )
-        self.events.append(self.connection, event)
+        self._append_event_with_artifact_reference(event)
         self._enqueue_destinations(event.event_id, outbox_destinations)
         self.revoke_resource_leases_for_task(
             task.contract.task_id,
@@ -972,7 +1005,7 @@ class SQLiteUnitOfWork:
         record = self._tasks.update(
             self.connection, task, expected_version=expected_version
         )
-        self.events.append(self.connection, event)
+        self._append_event_with_artifact_reference(event)
         self._enqueue_destinations(event.event_id, outbox_destinations)
         return record
 
@@ -1012,7 +1045,7 @@ class SQLiteUnitOfWork:
             return record, False
         if task_record.task.attempt_id != intent.attempt_id:
             raise ValueError("new operation attempt_id must match the task's active attempt")
-        self.events.append(self.connection, event)
+        self._append_event_with_artifact_reference(event)
         self._enqueue_destinations(event.event_id, outbox_destinations)
         return record, True
 
@@ -1050,7 +1083,7 @@ class SQLiteUnitOfWork:
             event_sequence=event.sequence,
         )
         if changed:
-            self.events.append(self.connection, event)
+            self._append_event_with_artifact_reference(event)
             self._enqueue_destinations(event.event_id, outbox_destinations)
         return record, changed
 
