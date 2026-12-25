@@ -1,0 +1,44 @@
+# Context Graph projection generation rebuild
+
+Context Graph is a rebuildable read projection; canonical domain records and the append-only Event Store remain authoritative.
+
+## Rebuild contract
+
+Use `GraphProjectionRebuilder(database).rebuild(builder, ...)` with an explicit projection builder:
+
+- The builder receives one canonical `DomainEvent` and returns one `GraphProjectionBatch` with the same event ID, projection name, and projection version.
+- Events that do not change the graph must return an empty batch. Its receipt records that the event was considered and prevents an incomplete generation from appearing complete.
+- The persistence layer does not infer event semantics from event names or arbitrary payload fields. The caller owns and versions the event-to-graph mapping.
+- Replay proceeds in bounded pages. A failed builder leaves the previous active generation untouched and leaves the candidate in `building` state so the same generation can be resumed with the same projection contract.
+- Live projection writes are applied to the active generation and any compatible building generation in the same SQLite transaction. A conflicting replay receipt fails closed.
+- Activation takes a write transaction, verifies one receipt per canonical event for the requested projection version, computes a deterministic digest over the receipts, records the current Event Store rowid watermark, and switches the active-generation pointer atomically.
+- The previous generation is retained as `retired`; graph records and receipts are append-only. Normal retrieval reads only the active generation. Retired generations are available for explicit read-only inspection.
+
+## Operational example
+
+```python
+from age_new.persistence import GraphProjectionRebuilder
+
+result = GraphProjectionRebuilder(database).rebuild(
+    projection_builder,
+    projection_name="context-graph",
+    projection_version=1,
+    page_size=100,
+)
+```
+
+The application must supply `projection_builder`. It should be a deterministic, versioned mapping from a canonical event to graph records. It must not read untrusted event payloads as executable instructions or invent provenance. Any external artifact references used by graph records must already satisfy the artifact subsystem's integrity contract.
+
+## Failure and concurrency behavior
+
+- The active pointer is not changed until the final completeness check succeeds.
+- A candidate is populated separately; active graph queries do not observe partial replay.
+- Events projected while a candidate is building are dual-written to the active and candidate generations.
+- If an event is appended but its projection has not yet been applied, activation detects the missing receipt and fails without switching. Run the rebuild again to catch up.
+- If the process exits during replay, the candidate remains `building`; a subsequent invocation with the same projection name/version resumes the unfinished generation.
+- Only one building generation per projection name is allowed.
+- The event-to-graph builder is not currently registered by a default application-wide event handler. This API supplies safe generation mechanics, not an assertion that every Age New event type already has a production projection mapping.
+
+## Scope boundary
+
+This implementation does not add search, embeddings, summary projections, an artifact store, or a new event taxonomy. It does not delete retired generations or implement retention/garbage collection. Those require separate retention and backup policy. The digest is an integrity fingerprint of the built receipts, not a cryptographic signature or an independently trusted attestation.
