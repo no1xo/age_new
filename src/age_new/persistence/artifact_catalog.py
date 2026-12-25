@@ -81,7 +81,7 @@ def _aware(value: datetime | None, name: str) -> datetime:
 
 
 def _validate_owner(owner_type: str, owner_id: str) -> str:
-    if owner_type not in _OWNER_PURPOSES:
+    if not isinstance(owner_type, str) or owner_type not in _OWNER_PURPOSES:
         raise ValueError("owner_type is not a registered artifact owner")
     if not isinstance(owner_id, str) or not _SAFE_OWNER_ID.fullmatch(owner_id):
         raise ValueError("owner_id must be a safe 1-128 character identifier")
@@ -139,8 +139,9 @@ class ArtifactCatalog:
             not isinstance(media_type, str)
             or not media_type.strip()
             or len(media_type.strip()) > 255
+            or any(ord(char) < 0x20 for char in media_type)
         ):
-            raise ValueError("media_type must be a non-empty value of at most 255 characters")
+            raise ValueError("media_type must be a bounded, non-empty, single-line value")
         if (
             not isinstance(retention_class, str)
             or not _SAFE_RETENTION_CLASS.fullmatch(retention_class)
@@ -170,6 +171,8 @@ class ArtifactCatalog:
             raise ArtifactCatalogConflict("artifact digest is registered with a different byte size")
         if row["retention_class"] != retention_class:
             raise ArtifactCatalogConflict("artifact digest is registered with a different retention class")
+        if row["media_type"] != media_type.strip():
+            raise ArtifactCatalogConflict("artifact digest is registered with a different media type")
         if row["state"] == ArtifactObjectState.PURGE_PENDING.value:
             raise ArtifactCatalogConflict("artifact is pending purge and cannot receive new references")
         if row["state"] == ArtifactObjectState.PURGED.value:
@@ -272,6 +275,13 @@ class ArtifactCatalog:
     ) -> tuple[ArtifactReferenceRecord, ...]:
         if not isinstance(reference, ArtifactRef):
             raise TypeError("reference must be ArtifactRef")
+        obj = self.get_object(connection, reference.sha256)
+        if obj is None:
+            return ()
+        if obj.byte_size != reference.byte_size:
+            raise ArtifactCatalogConflict("artifact reference byte size does not match catalog metadata")
+        if not isinstance(include_revoked, bool):
+            raise TypeError("include_revoked must be bool")
         query = """
             SELECT r.*, o.byte_size FROM artifact_references r
             JOIN artifact_objects o ON o.sha256 = r.sha256
@@ -305,7 +315,10 @@ class ArtifactCatalog:
                 """,
                 (timestamp, str(reference_id)),
             )
-        return self.get_reference(connection, reference_id)
+        updated = self.get_reference(connection, reference_id)
+        if updated is None:
+            raise ArtifactCatalogError("artifact reference disappeared during revocation")
+        return updated
 
     def revoke_references_for_owner(
         self,
