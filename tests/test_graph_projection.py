@@ -6,7 +6,10 @@ from pathlib import Path
 
 from age_new.domain import DomainEvent, EventId, EvidenceGrade, GraphEdgeId, GraphNodeId, TaskId, WorkspaceId
 from age_new.domain.graph import GraphEdge, GraphEdgeType, GraphNode, GraphNodeType, ScopeRef, ScopeType
-from age_new.persistence import (\n    GraphProjectionBatch, GraphProjectionConflict, GraphProjectionRebuilder,\n    ProjectionGenerationError, SQLiteDatabase,\n)
+from age_new.persistence import (
+    GraphProjectionBatch, GraphProjectionConflict, GraphProjectionRebuilder,
+    ProjectionGenerationError, SQLiteDatabase,
+)
 
 
 class GraphProjectionTests(unittest.TestCase):
