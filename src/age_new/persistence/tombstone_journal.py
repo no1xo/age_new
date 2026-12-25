@@ -444,6 +444,12 @@ def _apply_tombstone_entry(unit_of_work, entry: TombstoneJournalEntry) -> None:
     unit_of_work.memories.append(
         unit_of_work.connection, entry.tombstone,
     )
+    unit_of_work.artifacts.revoke_references_for_owner(
+        unit_of_work.connection,
+        owner_type="memory",
+        owner_id=str(entry.tombstone.memory_id),
+        revoked_at=entry.tombstone.created_at,
+    )
     existing_event = unit_of_work.events.get(
         unit_of_work.connection, entry.event.event_id,
     )
