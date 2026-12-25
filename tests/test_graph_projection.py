@@ -187,6 +187,37 @@ class GraphProjectionTests(unittest.TestCase):
             self.assertEqual(uow.graph.get_node(uow.connection, self.node_a.node_id), self.node_a)
             self.assertEqual(uow.graph.get_node(uow.connection, second_node.node_id), second_node)
 
+    def test_resumed_stateful_builder_replays_already_completed_events(self):
+        second_event = DomainEvent.now(
+            event_type="page.observed", sequence=2, payload={"page_id": "page-2"},
+        )
+        with self.database.transaction() as uow:
+            uow.append_event(self.event)
+            uow.append_event(second_event)
+
+        def interrupted_builder(event):
+            if event.event_id == second_event.event_id:
+                raise RuntimeError("simulated replay interruption")
+            return self.batch()
+
+        rebuilder = GraphProjectionRebuilder(self.database)
+        with self.assertRaises(RuntimeError):
+            rebuilder.rebuild(interrupted_builder, page_size=1)
+
+        replayed = []
+
+        def resumed_builder(event):
+            replayed.append(event.event_id)
+            if event.event_id == self.event.event_id:
+                return self.batch()
+            return ()
+
+        result = rebuilder.rebuild(resumed_builder, page_size=1)
+        self.assertEqual(replayed, [self.event.event_id, second_event.event_id])
+        with self.database.transaction() as uow:
+            self.assertEqual(uow.graph.active_generation_id(uow.connection), result.generation_id)
+            self.assertEqual(uow.graph.get_node(uow.connection, self.node_a.node_id), self.node_a)
+
     def test_failed_rebuild_does_not_switch_active_generation(self):
         with self.database.transaction() as uow:
             uow.append_event(self.event)
