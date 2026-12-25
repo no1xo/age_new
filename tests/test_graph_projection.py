@@ -81,6 +81,18 @@ class GraphProjectionTests(unittest.TestCase):
                 {f"event:{parent.event_id}", f"event:{cause.event_id}"},
             )
 
+        restarted_database = SQLiteDatabase(self.database.path)
+        restarted_database.initialize()
+        self.database = restarted_database
+        with self.database.transaction() as uow:
+            restored_events = uow.connection.execute(
+                "SELECT event_id, sequence FROM events ORDER BY rowid ASC"
+            ).fetchall()
+            self.assertEqual([row["sequence"] for row in restored_events], [1, 2, 3])
+            restored_child = uow.events.get(uow.connection, child.event_id)
+            self.assertEqual(restored_child.parent_event_id, parent.event_id)
+            self.assertEqual(restored_child.causation_id, cause.event_id)
+
         rebuilt = GraphProjectionRebuilder(self.database).rebuild(
             lambda event: (), builder_version=2, page_size=1,
         )
