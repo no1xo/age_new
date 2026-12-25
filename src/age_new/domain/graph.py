@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from enum import StrEnum
 
+from .evidence import EvidenceGrade
 from .ids import (
     AgentId,
     GraphEdgeId,
@@ -143,7 +144,7 @@ class GraphEdge:
     schema_version: int
     observed_at: datetime
     source_ref: str
-    evidence_grade: str
+    evidence_grade: EvidenceGrade
     valid_from: datetime | None = None
     valid_until: datetime | None = None
     supersedes_edge_id: GraphEdgeId | None = None
@@ -162,8 +163,8 @@ class GraphEdge:
             raise ValueError("schema_version must be a positive integer")
         if not isinstance(self.source_ref, str) or not self.source_ref.strip():
             raise ValueError("source_ref must be non-empty provenance")
-        if not isinstance(self.evidence_grade, str) or not self.evidence_grade.strip():
-            raise ValueError("evidence_grade must be non-empty")
+        if not isinstance(self.evidence_grade, EvidenceGrade):
+            raise TypeError("evidence_grade must be EvidenceGrade")
         if not isinstance(self.lifecycle_state, GraphLifecycleState):
             raise TypeError("lifecycle_state must be GraphLifecycleState")
         if self.supersedes_edge_id is not None and not isinstance(self.supersedes_edge_id, GraphEdgeId):

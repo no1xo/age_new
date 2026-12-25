@@ -11,6 +11,7 @@ from age_new.domain import (
 from age_new.domain.graph import (
     GraphEdge,
     GraphEdgeType,
+    EvidenceGrade,
     GraphLifecycleState,
     GraphNode,
     GraphNodeType,
@@ -47,7 +48,7 @@ class ContextGraphContractTests(unittest.TestCase):
             "schema_version": 1,
             "observed_at": self.now,
             "source_ref": "event:event-1",
-            "evidence_grade": "direct",
+            "evidence_grade": EvidenceGrade("direct"),
         }
         values.update(overrides)
         return GraphEdge(**values)
@@ -99,12 +100,13 @@ class ContextGraphContractTests(unittest.TestCase):
         edge = self.make_edge()
         self.assertEqual(edge.edge_type, GraphEdgeType.DERIVED_FROM)
         self.assertEqual(edge.source_ref, "event:event-1")
+        self.assertEqual(edge.evidence_grade, EvidenceGrade("direct"))
         with self.assertRaises(TypeError):
             self.make_edge(from_node=TaskId("wrong-node"))
         with self.assertRaises(ValueError):
             self.make_edge(source_ref="")
-        with self.assertRaises(ValueError):
-            self.make_edge(evidence_grade=" ")
+        with self.assertRaises(TypeError):
+            self.make_edge(evidence_grade="direct")
 
     def test_graph_edge_temporal_and_supersession_contract(self):
         previous = GraphEdgeId("edge-old")

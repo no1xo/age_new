@@ -105,3 +105,13 @@ class GraphNodeId(OpaqueId):
 @dataclass(frozen=True, slots=True)
 class GraphEdgeId(OpaqueId):
     pass
+
+
+@dataclass(frozen=True, slots=True)
+class EvidenceId(OpaqueId):
+    pass
+
+
+@dataclass(frozen=True, slots=True)
+class MemoryId(OpaqueId):
+    pass

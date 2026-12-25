@@ -1,6 +1,9 @@
 """Public domain contracts for Age New."""
 from .contexts import ContextIdentity
 from .events import DomainEvent
+from .evidence import EvidenceGrade, EvidenceRef
+from .graph import GraphEdge, GraphEdgeType, GraphLifecycleState, GraphNode, GraphNodeType, ScopeRef, ScopeType
+from .memory import MemoryRecord, MemoryRecordType, MemoryStatus, MemoryVersionRef
 from .ids import (
     AgentId,
     AttemptId,
@@ -8,9 +11,11 @@ from .ids import (
     ContextId,
     ConversationId,
     EventId,
+    EvidenceId,
     GraphEdgeId,
     GraphNodeId,
     ExecutionSessionId,
+    MemoryId,
     ModelId,
     OpaqueId,
     OperationId,
@@ -40,9 +45,22 @@ __all__ = [
     "CriterionVerification",
     "DomainEvent",
     "EventId",
+    "EvidenceGrade",
+    "EvidenceId",
+    "EvidenceRef",
+    "GraphEdge",
+    "GraphEdgeType",
+    "GraphLifecycleState",
+    "GraphNode",
+    "GraphNodeType",
     "GraphEdgeId",
     "GraphNodeId",
     "ExecutionSessionId",
+    "MemoryId",
+    "MemoryRecord",
+    "MemoryRecordType",
+    "MemoryStatus",
+    "MemoryVersionRef",
     "ModelId",
     "OpaqueId",
     "OperationId",
@@ -55,4 +73,6 @@ __all__ = [
     "VerificationStatus",
     "WorkflowId",
     "WorkspaceId",
+    "ScopeRef",
+    "ScopeType",
 ]
