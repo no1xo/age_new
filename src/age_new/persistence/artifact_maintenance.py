@@ -45,6 +45,13 @@ class ArtifactMaintenanceLock:
             return None
         return row["owner_id"], row["acquired_at"]
 
+    def assert_owner(self, owner_id: str) -> None:
+        if not isinstance(owner_id, str) or not owner_id.strip():
+            raise ValueError("maintenance lock owner_id must be non-empty")
+        current = self.current_owner()
+        if current is None or current[0] != owner_id:
+            raise ArtifactMaintenanceError("maintenance lock is not held by the supplied owner")
+
     def acquire(self, *, now: datetime | None = None) -> str:
         acquired_at = now or datetime.now(timezone.utc)
         if not isinstance(acquired_at, datetime) or acquired_at.tzinfo is None or acquired_at.utcoffset() is None:
