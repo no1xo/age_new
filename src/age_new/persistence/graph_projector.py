@@ -9,8 +9,13 @@ import json
 import re
 import sqlite3
 
-from age_new.domain.graph import GraphEdge, GraphNode
-from age_new.domain.ids import EventId, OpaqueId
+from age_new.domain.evidence import EvidenceGrade
+from age_new.domain.graph import (
+    GraphEdge, GraphEdgeType, GraphNode, GraphNodeType, ScopeRef, ScopeType,
+)
+from age_new.domain.ids import (
+    AgentId, EventId, GraphEdgeId, GraphNodeId, OpaqueId, TaskId, WorkspaceId,
+)
 
 from .graph_repository import GraphRepository
 
