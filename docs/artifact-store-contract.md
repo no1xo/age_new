@@ -97,7 +97,7 @@ Tombstones and revoked-reference metadata must remain available for at least as 
 
 `create_sqlite_backup` now derives the version-1 `artifact_manifest` from the exact SQLite snapshot and rejects caller-supplied entries. Active references require both source and backup `ArtifactStorage` adapters. All referenced bytes are fully verified before immutable publication to the backup store. The SQLite snapshot and metadata sidecar are published before the backup pin set transitions to complete. An ambiguous failure after publication leaves a conservative building pin rather than releasing required objects.
 
-The future backup implementation must derive the manifest from the exact SQLite snapshot being backed up—not from a later live-database query. It must contain every unique object referenced by a non-revoked reference in that snapshot. Each entry must include:
+The implemented backup path derives the manifest from the exact SQLite snapshot being backed up—not from a later live-database query. It contains every unique object referenced by a non-revoked reference in that snapshot. Each entry includes:
 - canonical `sha256` and `byte_size`;
 - `media_type`;
 - original `created_at`;
@@ -137,7 +137,7 @@ The database must never be exposed to normal traffic while any live reference re
 
 ## 8. Acceptance criteria for a future implementation
 
-The first implementation is not complete until deterministic tests prove:
+The full Artifact Store acceptance criteria remain open until deterministic tests prove:
 1. Identical writes deduplicate without overwriting; concurrent same-digest writes converge safely, including a verified re-upload after purge.
 2. Traversal, symlink escape, oversized input, malformed digest, and invalid metadata are rejected.
 3. A crash/failure between object publication and SQLite commit leaves only a recoverable orphan.
