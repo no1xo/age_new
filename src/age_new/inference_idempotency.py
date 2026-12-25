@@ -177,6 +177,8 @@ class InferenceIdempotencyStore:
             return True
 
     def invalidate(self, request_ref: str, *, outcome_reconciled: bool = False) -> bool:
+        if not isinstance(outcome_reconciled, bool):
+            raise TypeError("outcome_reconciled must be bool")
         if not isinstance(request_ref, str) or not request_ref.strip():
             raise ValueError("request_ref must be non-empty")
         with self._lock:
