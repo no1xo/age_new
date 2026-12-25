@@ -2,6 +2,7 @@ import hashlib
 import sqlite3
 import tempfile
 import unittest
+from uuid import uuid4
 from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -506,9 +507,22 @@ class DurableRecoveryRecordTests(unittest.TestCase):
                 "UPDATE artifact_objects SET state = 'purge_pending' WHERE sha256 = ?",
                 (artifact_ref.sha256,),
             )
+            job_id = str(uuid4())
+            unit.connection.execute(
+                "INSERT INTO artifact_purge_jobs(job_id, sha256, state, created_at) VALUES (?, ?, 'claimed', ?)",
+                (job_id, artifact_ref.sha256, self.now.isoformat()),
+            )
+            unit.connection.execute(
+                "UPDATE artifact_purge_jobs SET state = 'deleting', deletion_started_at = ? WHERE job_id = ?",
+                (self.now.isoformat(), job_id),
+            )
             unit.connection.execute(
                 "UPDATE artifact_objects SET state = 'purged' WHERE sha256 = ?",
                 (artifact_ref.sha256,),
+            )
+            unit.connection.execute(
+                "UPDATE artifact_purge_jobs SET state = 'completed', completed_at = ? WHERE job_id = ?",
+                (self.now.isoformat(), job_id),
             )
             record, changed = unit.complete_operation(
                 intent.operation_id, OperationStatus.SUCCEEDED,
