@@ -1,7 +1,7 @@
 """Fail-closed, root-confined local workspace file adapter."""
 from __future__ import annotations
 
-from contextlib import AbstractContextManager, nullcontext
+from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from hashlib import sha256
 import errno
@@ -106,7 +106,7 @@ class LocalWorkspaceFileAdapter:
         *,
         expected_request_sha256: str,
         before_publish: Callable[[], None],
-        publication_guard: Callable[[], AbstractContextManager[object]] | None = None,
+        publication_guard: Callable[[], AbstractContextManager[object]],
     ) -> FileWriteResult:
         parts = self._parts(relative_path)
         if not isinstance(payload, bytes):
@@ -122,7 +122,7 @@ class LocalWorkspaceFileAdapter:
             raise WorkspaceFileIntegrityError("policy/operation request digest does not match path and payload")
         if not callable(before_publish):
             raise TypeError("before_publish must be a trusted policy/lease revalidation callback")
-        if publication_guard is not None and not callable(publication_guard):
+        if not callable(publication_guard):
             raise TypeError("publication_guard must be a trusted context-manager factory")
         self._ensure_open()
         digest = sha256(payload).hexdigest()
@@ -131,9 +131,12 @@ class LocalWorkspaceFileAdapter:
         temporary_name = ".age-new-" + uuid4().hex + ".tmp"
         temporary_created = False
         try:
-            existing = self._existing_result(
-                parent_fd, name, relative_path, digest, len(payload), request_digest,
-            )
+            # Even an idempotent success is authorized under the current lease;
+            # do not disclose/accept an existing target from a stale execution.
+            with publication_guard():
+                existing = self._existing_result(
+                    parent_fd, name, relative_path, digest, len(payload), request_digest,
+                )
             if existing is not None:
                 return existing
 
@@ -155,8 +158,7 @@ class LocalWorkspaceFileAdapter:
             # A lease-backed caller holds the authoritative fencing transaction
             # through link publication and directory durability. A callback alone
             # cannot close the check-to-syscall race.
-            guard = publication_guard() if publication_guard is not None else nullcontext()
-            with guard:
+            with publication_guard():
                 before_publish()
                 try:
                     os.link(
