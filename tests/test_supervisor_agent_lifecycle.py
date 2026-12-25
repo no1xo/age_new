@@ -11,6 +11,7 @@ from age_new.domain import (
 )
 from age_new.persistence import SQLiteDatabase, SupervisorAction
 from age_new.task_assignment import TaskAssignmentService
+from age_new.task_cancellation import TaskCancellationRegistry
 from age_new.task_supervisor import TaskSupervisor
 
 
@@ -26,8 +27,11 @@ class SupervisorAgentLifecycleTests(unittest.TestCase):
         self.assignment = TaskAssignmentService(
             self.database, clock=lambda: self.now,
         )
+        self.cancellation_registry = TaskCancellationRegistry()
         self.supervisor = TaskSupervisor(
-            self.database, clock=lambda: self.now + timedelta(seconds=3),
+            self.database,
+            clock=lambda: self.now + timedelta(seconds=3),
+            cancellation_registry=self.cancellation_registry,
         )
 
     def tearDown(self):
@@ -108,6 +112,7 @@ class SupervisorAgentLifecycleTests(unittest.TestCase):
 
     def test_waiting_task_returns_active_agent_to_dormant(self):
         assignment = self.create_assigned_task("waiting")
+        token = self.cancellation_registry.register(assignment.task.task.contract.task_id)
         self.transition(assignment, TaskState.RUNNING, sequence_offset=1)
         waiting_event = self.transition(
             assignment, TaskState.WAITING_USER, sequence_offset=2,
@@ -116,6 +121,8 @@ class SupervisorAgentLifecycleTests(unittest.TestCase):
         self.assertEqual(result.decision.action, SupervisorAction.WAITING_USER)
         agent = self.agent_runtime.get_agent(assignment.agent.agent.contract.agent_id)
         self.assertEqual(agent.agent.state, AgentState.DORMANT)
+        self.assertTrue(token.is_cancelled)
+        self.assertEqual(token.reason, "task_state_waiting_user")
 
     def test_blocked_task_blocks_agent_then_unblocks_agent_to_dormant(self):
         assignment = self.create_assigned_task("blocked")
@@ -136,6 +143,7 @@ class SupervisorAgentLifecycleTests(unittest.TestCase):
 
     def test_terminal_task_releases_blocked_agent_to_dormant(self):
         assignment = self.create_assigned_task("terminal-blocked")
+        token = self.cancellation_registry.register(assignment.task.task.contract.task_id)
         self.transition(assignment, TaskState.RUNNING, sequence_offset=1)
         blocked_event = self.transition(
             assignment, TaskState.BLOCKED, sequence_offset=2,
@@ -150,6 +158,8 @@ class SupervisorAgentLifecycleTests(unittest.TestCase):
         result = self.supervisor.handle_event(terminal_event.event_id)
         self.assertEqual(result.decision.action, SupervisorAction.TERMINAL)
         self.assertEqual(self.agent_runtime.get_agent(agent_id).agent.state, AgentState.DORMANT)
+        self.assertTrue(token.is_cancelled)
+        self.assertEqual(token.reason, "task_state_blocked")
 
     def test_duplicate_task_event_does_not_repeat_agent_lifecycle_transition(self):
         assignment = self.create_assigned_task("duplicate")
