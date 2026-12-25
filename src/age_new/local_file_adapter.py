@@ -196,37 +196,44 @@ class LocalWorkspaceFileAdapter:
         *,
         expected_sha256: str,
         before_read: Callable[[], None],
+        read_guard: Callable[[], AbstractContextManager[object]],
     ) -> bytes:
         parts = self._parts(relative_path)
         if not isinstance(expected_sha256, str) or not re.fullmatch(r"[0-9a-f]{64}", expected_sha256):
             raise ValueError("expected_sha256 must be a lowercase SHA-256 digest")
         if not callable(before_read):
             raise TypeError("before_read must be a trusted policy callback")
+        if not callable(read_guard):
+            raise TypeError("read_guard must be a trusted lease-fencing context-manager factory")
         self._ensure_open()
-        before_read()
-        parent_fd, name = self._open_parent(parts)
-        try:
-            file_fd = self._open_regular_file(parent_fd, name)
+
+        # Hold the authoritative lease transaction across authorization and the
+        # complete read. A callback alone leaves a revocation/read TOCTOU window.
+        with read_guard():
+            before_read()
+            parent_fd, name = self._open_parent(parts)
             try:
-                chunks = []
-                total = 0
-                while True:
-                    chunk = os.read(file_fd, min(65536, self.max_file_bytes + 1 - total))
-                    if not chunk:
-                        break
-                    chunks.append(chunk)
-                    total += len(chunk)
-                    if total > self.max_file_bytes:
-                        raise WorkspaceFileIntegrityError("workspace file exceeds configured size limit")
+                file_fd = self._open_regular_file(parent_fd, name)
+                try:
+                    chunks = []
+                    total = 0
+                    while True:
+                        chunk = os.read(file_fd, min(65536, self.max_file_bytes + 1 - total))
+                        if not chunk:
+                            break
+                        chunks.append(chunk)
+                        total += len(chunk)
+                        if total > self.max_file_bytes:
+                            raise WorkspaceFileIntegrityError("workspace file exceeds configured size limit")
+                finally:
+                    os.close(file_fd)
+                payload = b"".join(chunks)
+                actual = sha256(payload).hexdigest()
+                if not hmac.compare_digest(actual, expected_sha256):
+                    raise WorkspaceFileIntegrityError("workspace file digest does not match expected value")
+                return payload
             finally:
-                os.close(file_fd)
-            payload = b"".join(chunks)
-            actual = sha256(payload).hexdigest()
-            if not hmac.compare_digest(actual, expected_sha256):
-                raise WorkspaceFileIntegrityError("workspace file digest does not match expected value")
-            return payload
-        finally:
-            os.close(parent_fd)
+                os.close(parent_fd)
 
     @staticmethod
     def _parts(relative_path: str) -> tuple[str, ...]:
