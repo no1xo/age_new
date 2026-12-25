@@ -1,4 +1,5 @@
 """SQLite persistence foundation."""
+from .agent_repository import AgentConcurrencyConflict, AgentRecord
 from .checkpoint_store import Checkpoint, CheckpointIntegrityError, CheckpointStore
 from .database import (
     MigrationError,
@@ -25,6 +26,8 @@ from .operation_journal import (
 from .task_repository import ConcurrencyConflict, TaskRecord
 
 __all__ = [
+    "AgentConcurrencyConflict",
+    "AgentRecord",
     "Checkpoint",
     "CheckpointIntegrityError",
     "CheckpointStore",
