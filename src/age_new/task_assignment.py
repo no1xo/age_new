@@ -1,0 +1,293 @@
+"""Atomic Task-to-Agent assignment with durable ownership and lease creation."""
+from __future__ import annotations
+
+from dataclasses import dataclass, replace
+from datetime import datetime, timedelta, timezone
+import math
+from typing import Callable
+
+from age_new.domain.agents import AgentState, AgentTransitionCause
+from age_new.domain.events import DomainEvent
+from age_new.domain.ids import (
+    AgentId, AttemptId, ExecutionSessionId, LeaseId, TaskId,
+)
+from age_new.domain.leases import LeaseStatus, TaskLease
+from age_new.domain.tasks import TERMINAL_STATES, TaskState
+from age_new.persistence.agent_repository import AgentRecord
+from age_new.persistence.database import SQLiteDatabase
+from age_new.persistence.task_lease_repository import TaskLeaseRecord
+from age_new.persistence.task_repository import TaskRecord
+from age_new.task_graph import TaskGraphResolver
+
+
+class TaskAssignmentError(RuntimeError):
+    """Base Task assignment failure."""
+
+
+class TaskNotAdmissible(TaskAssignmentError):
+    """Task is not ready or its dependencies are incomplete."""
+
+
+class AgentUnavailable(TaskAssignmentError):
+    """Agent is not dormant, available, or in the Task workspace."""
+
+
+class TaskAlreadyOwned(TaskAssignmentError):
+    """Task or Agent already has active ownership."""
+
+
+class TaskAssignmentDeadlineExpired(TaskAssignmentError):
+    """Task deadline elapsed before assignment."""
+
+
+@dataclass(frozen=True, slots=True)
+class TaskAssignmentResult:
+    task: TaskRecord
+    agent: AgentRecord
+    lease: TaskLeaseRecord
+
+
+class TaskAssignmentService:
+    """Atomically queues, assigns, activates, and fences one ready Task.
+
+    This service does not start a worker or execute the Task. It establishes the
+    durable ownership boundary that a later execution adapter must present.
+    """
+
+    def __init__(
+        self,
+        database: SQLiteDatabase,
+        *,
+        clock: Callable[[], datetime] | None = None,
+        max_lease_ttl_seconds: int = 3600,
+        graph_resolver: TaskGraphResolver | None = None,
+    ) -> None:
+        if not callable(getattr(database, "transaction", None)):
+            raise TypeError("database must provide transaction()")
+        if (
+            isinstance(max_lease_ttl_seconds, bool)
+            or not isinstance(max_lease_ttl_seconds, int)
+            or max_lease_ttl_seconds < 1
+        ):
+            raise ValueError("max_lease_ttl_seconds must be a positive integer")
+        self.database = database
+        self.clock = clock or (lambda: datetime.now(timezone.utc))
+        self.max_lease_ttl_seconds = max_lease_ttl_seconds
+        self.graph_resolver = graph_resolver or TaskGraphResolver()
+
+    def _now(self) -> datetime:
+        value = self.clock()
+        if not isinstance(value, datetime) or value.tzinfo is None or value.utcoffset() is None:
+            raise ValueError("Task assignment clock must return a timezone-aware datetime")
+        return value.astimezone(timezone.utc)
+
+    def _ttl(self, value: int | float) -> timedelta:
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+            raise ValueError("lease_ttl_seconds must be a finite number")
+        if value <= 0 or value > self.max_lease_ttl_seconds:
+            raise ValueError("lease_ttl_seconds is outside the permitted range")
+        return timedelta(seconds=value)
+
+    def assign(
+        self,
+        task_id: TaskId,
+        agent_id: AgentId,
+        attempt_id: AttemptId,
+        execution_session_id: ExecutionSessionId,
+        *,
+        lease_ttl_seconds: int | float = 60,
+        outbox_destinations: tuple[str, ...] = (),
+    ) -> TaskAssignmentResult:
+        for name, value, expected in (
+            ("task_id", task_id, TaskId),
+            ("agent_id", agent_id, AgentId),
+            ("attempt_id", attempt_id, AttemptId),
+            ("execution_session_id", execution_session_id, ExecutionSessionId),
+        ):
+            if not isinstance(value, expected):
+                raise TypeError(f"{name} must be {expected.__name__}")
+        ttl = self._ttl(lease_ttl_seconds)
+        now = self._now()
+        if isinstance(outbox_destinations, str):
+            raise TypeError("outbox_destinations must be a sequence of destination strings")
+
+        with self.database.transaction() as unit_of_work:
+            task_record = unit_of_work.get_task(task_id)
+            if task_record is None:
+                raise TaskNotAdmissible("Task does not exist")
+            task = task_record.task
+            if task.state is not TaskState.READY:
+                raise TaskNotAdmissible("only a READY Task can be assigned")
+            if task.contract.deadline is not None and now >= task.contract.deadline:
+                raise TaskAssignmentDeadlineExpired("Task deadline has elapsed")
+            if task.attempt_id == attempt_id:
+                raise TaskNotAdmissible("each assignment requires a new AttemptId")
+            if task.execution_session_id == execution_session_id:
+                raise TaskNotAdmissible("each assignment requires a new ExecutionSessionId")
+
+            workflow_records = unit_of_work.list_tasks_for_workflow(
+                task.contract.workspace_id, task.workflow_id,
+            )
+            graph = self.graph_resolver.resolve(
+                workflow_records,
+                workspace_id=task.contract.workspace_id,
+                workflow_id=task.workflow_id,
+            )
+            if task_id not in graph.ready_task_ids:
+                raise TaskNotAdmissible(
+                    "Task dependencies must all be succeeded before assignment"
+                )
+
+            agent_record = unit_of_work.get_agent(agent_id)
+            if agent_record is None:
+                raise AgentUnavailable("Agent does not exist")
+            agent = agent_record.agent
+            if agent.contract.workspace_id != task.contract.workspace_id:
+                raise AgentUnavailable("Agent and Task must share workspace scope")
+            if agent.state is not AgentState.DORMANT:
+                raise AgentUnavailable("Agent must be DORMANT before assignment")
+            active_agent_tasks = unit_of_work.connection.execute(
+                """
+                SELECT COUNT(*) AS count FROM tasks
+                WHERE assigned_agent_id = ?
+                  AND state NOT IN (?, ?, ?, ?)
+                """,
+                (
+                    str(agent_id),
+                    *(state.value for state in TERMINAL_STATES),
+                ),
+            ).fetchone()["count"]
+            if active_agent_tasks:
+                raise AgentUnavailable("Agent already owns a non-terminal Task")
+
+            existing_lease = unit_of_work.get_active_task_lease(task_id)
+            if existing_lease is not None:
+                if now < existing_lease.lease.expires_at:
+                    raise TaskAlreadyOwned("Task already has an unexpired execution lease")
+                expired = existing_lease.lease.close(LeaseStatus.EXPIRED, at=now)
+                unit_of_work.update_task_lease(
+                    expired, expected_version=existing_lease.version,
+                )
+                previous_agent = unit_of_work.get_agent(expired.agent_id)
+                if previous_agent is None:
+                    raise AgentUnavailable("expired lease references a missing Agent")
+                previous_contract = previous_agent.agent.contract
+                expiry_event = DomainEvent.now(
+                    event_type="task.lease_expired",
+                    sequence=unit_of_work.next_task_event_sequence(task_id),
+                    payload={
+                        "lease_id": str(expired.lease_id),
+                        "fencing_token": expired.fencing_token,
+                        "status": expired.status.value,
+                    },
+                    workspace_id=previous_contract.workspace_id,
+                    tab_id=previous_contract.tab_id,
+                    conversation_id=previous_contract.conversation_id,
+                    task_id=task_id,
+                    agent_id=expired.agent_id,
+                )
+                unit_of_work.append_event(
+                    expiry_event, outbox_destinations=outbox_destinations,
+                )
+
+            queued = task.transition(TaskState.QUEUED, at=now)
+            queued_event = DomainEvent.now(
+                event_type="task.state_changed",
+                sequence=unit_of_work.next_task_event_sequence(task_id),
+                payload={"state": queued.state.value},
+                workspace_id=task.contract.workspace_id,
+                task_id=task_id,
+            )
+            queued_record = unit_of_work.update_task(
+                queued, queued_event, expected_version=task_record.version,
+                outbox_destinations=outbox_destinations,
+            )
+
+            assigned = replace(
+                queued,
+                assigned_agent_id=agent_id,
+                attempt_id=attempt_id,
+                execution_session_id=execution_session_id,
+            ).transition(TaskState.ASSIGNED, at=now)
+            assigned_event = DomainEvent.now(
+                event_type="task.state_changed",
+                sequence=unit_of_work.next_task_event_sequence(task_id),
+                payload={
+                    "state": assigned.state.value,
+                    "attempt_id": str(attempt_id),
+                    "execution_session_id": str(execution_session_id),
+                },
+                workspace_id=task.contract.workspace_id,
+                task_id=task_id,
+                agent_id=agent_id,
+                execution_session_id=execution_session_id,
+            )
+            assigned_record = unit_of_work.update_task(
+                assigned, assigned_event, expected_version=queued_record.version,
+                outbox_destinations=outbox_destinations,
+            )
+
+            active_agent = agent.transition(
+                AgentState.ACTIVE,
+                cause=AgentTransitionCause.TASK_ASSIGNED,
+                at=now,
+                task_id=task_id,
+            )
+            agent_event = DomainEvent.now(
+                event_type="agent.state_changed",
+                sequence=unit_of_work.next_task_event_sequence(task_id),
+                payload={
+                    "state": active_agent.state.value,
+                    "version": active_agent.version,
+                    "cause": AgentTransitionCause.TASK_ASSIGNED.value,
+                },
+                workspace_id=agent.contract.workspace_id,
+                tab_id=agent.contract.tab_id,
+                conversation_id=agent.contract.conversation_id,
+                task_id=task_id,
+                agent_id=agent_id,
+            )
+            active_agent_record = unit_of_work.update_agent(
+                active_agent, agent_event, expected_version=agent_record.version,
+                cause=AgentTransitionCause.TASK_ASSIGNED,
+                task_id=task_id,
+                outbox_destinations=outbox_destinations,
+            )
+
+            lease = TaskLease(
+                lease_id=LeaseId.new(),
+                task_id=task_id,
+                agent_id=agent_id,
+                attempt_id=attempt_id,
+                execution_session_id=execution_session_id,
+                fencing_token=unit_of_work.next_task_lease_fencing_token(task_id),
+                status=LeaseStatus.ACTIVE,
+                issued_at=now,
+                heartbeat_at=now,
+                expires_at=now + ttl,
+            )
+            lease_record = unit_of_work.create_task_lease(lease)
+            lease_event = DomainEvent.now(
+                event_type="task.lease_acquired",
+                sequence=unit_of_work.next_task_event_sequence(task_id),
+                payload={
+                    "lease_id": str(lease.lease_id),
+                    "fencing_token": lease.fencing_token,
+                    "lease_version": lease.version,
+                    "status": lease.status.value,
+                },
+                workspace_id=agent.contract.workspace_id,
+                tab_id=agent.contract.tab_id,
+                conversation_id=agent.contract.conversation_id,
+                task_id=task_id,
+                agent_id=agent_id,
+                execution_session_id=execution_session_id,
+            )
+            unit_of_work.append_event(
+                lease_event, outbox_destinations=outbox_destinations,
+            )
+            return TaskAssignmentResult(
+                task=assigned_record,
+                agent=active_agent_record,
+                lease=lease_record,
+            )
