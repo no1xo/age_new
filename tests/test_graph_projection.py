@@ -106,16 +106,24 @@ class GraphProjectionTests(unittest.TestCase):
             GraphNodeId("node-rebuilt"), GraphNodeType.OBSERVATION, 1,
             "observation:rebuilt", self.scope, self.now, self.now,
         )
+        rebuilt_extra_node = GraphNode(
+            GraphNodeId("node-rebuilt-extra"), GraphNodeType.OBSERVATION, 1,
+            "observation:rebuilt-extra", self.scope, self.now, self.now,
+        )
 
         def builder(event):
             if event.event_id == self.event.event_id:
-                return GraphProjectionBatch(
-                    event.event_id, "context-graph", 1,
-                    nodes=(rebuilt_node,), edges=(),
+                return (
+                    GraphProjectionBatch(
+                        event.event_id, "context-graph", 1,
+                        nodes=(rebuilt_node,), edges=(),
+                    ),
+                    GraphProjectionBatch(
+                        event.event_id, "browser-observation-context-graph", 1,
+                        nodes=(rebuilt_extra_node,), edges=(),
+                    ),
                 )
-            return GraphProjectionBatch(
-                event.event_id, "context-graph", 1, nodes=(), edges=(),
-            )
+            return ()
 
         result = GraphProjectionRebuilder(self.database).rebuild(builder, page_size=1)
         self.assertEqual(result.state, "active")
@@ -124,6 +132,7 @@ class GraphProjectionTests(unittest.TestCase):
         with self.database.transaction() as uow:
             self.assertEqual(uow.graph.active_generation_id(uow.connection), result.generation_id)
             self.assertEqual(uow.graph.get_node(uow.connection, rebuilt_node.node_id), rebuilt_node)
+            self.assertEqual(uow.graph.get_node(uow.connection, rebuilt_extra_node.node_id), rebuilt_extra_node)
             self.assertIsNone(uow.graph.get_node(uow.connection, self.node_a.node_id))
             old_node = uow.graph.get_node(
                 uow.connection, self.node_a.node_id, generation_id=old_generation,
