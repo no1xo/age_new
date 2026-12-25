@@ -193,6 +193,7 @@ class SupervisorAgentLifecycleTests(unittest.TestCase):
             self.agent_runtime.get_agent(old_agent_id).agent.state,
             AgentState.DORMANT,
         )
+        self.now += timedelta(seconds=4)
         replacement = self.assignment.assign(
             task_id, new_agent_id,
             AttemptId("replacement-attempt"),
