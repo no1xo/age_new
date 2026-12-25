@@ -293,4 +293,82 @@ MIGRATIONS = (
             """,
         ),
     ),
+    Migration(
+        version=8,
+        migration_id="008_scoped_memory_records",
+        statements=(
+            """
+            CREATE TABLE memory_records (
+                memory_id TEXT NOT NULL,
+                record_version INTEGER NOT NULL CHECK (record_version >= 1),
+                record_type TEXT NOT NULL CHECK (record_type IN (
+                    'observed_fact', 'user_instruction', 'user_preference', 'decision',
+                    'hypothesis', 'inference', 'summary'
+                )),
+                scope_type TEXT NOT NULL CHECK (scope_type IN ('agent_local', 'task', 'workspace', 'global')),
+                scope_id TEXT,
+                subject TEXT NOT NULL CHECK (length(trim(subject)) > 0),
+                predicate TEXT NOT NULL CHECK (length(trim(predicate)) > 0),
+                claim TEXT NOT NULL CHECK (length(trim(claim)) > 0),
+                evidence_grade TEXT NOT NULL CHECK (length(trim(evidence_grade)) > 0),
+                created_at TEXT NOT NULL,
+                observed_at TEXT NOT NULL,
+                created_by TEXT NOT NULL CHECK (length(trim(created_by)) > 0),
+                idempotency_key TEXT NOT NULL CHECK (length(trim(idempotency_key)) BETWEEN 1 AND 256),
+                status TEXT NOT NULL CHECK (status IN ('active', 'conflicted', 'superseded', 'retracted', 'tombstoned')),
+                valid_from TEXT,
+                valid_until TEXT,
+                supersedes_memory_id TEXT,
+                supersedes_record_version INTEGER,
+                retracts_memory_id TEXT,
+                retracts_record_version INTEGER,
+                PRIMARY KEY (memory_id, record_version),
+                CHECK ((scope_type = 'global' AND scope_id IS NULL) OR (scope_type <> 'global' AND scope_id IS NOT NULL)),
+                CHECK (valid_from IS NULL OR valid_until IS NULL OR valid_until >= valid_from),
+                CHECK ((supersedes_memory_id IS NULL AND supersedes_record_version IS NULL) OR (supersedes_memory_id IS NOT NULL AND supersedes_record_version IS NOT NULL AND supersedes_record_version >= 1)),
+                CHECK ((retracts_memory_id IS NULL AND retracts_record_version IS NULL) OR (retracts_memory_id IS NOT NULL AND retracts_record_version IS NOT NULL AND retracts_record_version >= 1)),
+                FOREIGN KEY (supersedes_memory_id, supersedes_record_version) REFERENCES memory_records(memory_id, record_version) ON DELETE RESTRICT,
+                FOREIGN KEY (retracts_memory_id, retracts_record_version) REFERENCES memory_records(memory_id, record_version) ON DELETE RESTRICT
+            )
+            """,
+            "CREATE INDEX memory_records_scope_idx ON memory_records(scope_type, scope_id, memory_id, record_version DESC)",
+            "CREATE UNIQUE INDEX memory_records_idempotency_idx ON memory_records(scope_type, COALESCE(scope_id, ''), idempotency_key)",
+            """
+            CREATE TABLE memory_evidence_refs (
+                memory_id TEXT NOT NULL,
+                record_version INTEGER NOT NULL,
+                evidence_id TEXT NOT NULL,
+                source_ref TEXT NOT NULL CHECK (length(trim(source_ref)) > 0),
+                evidence_grade TEXT NOT NULL CHECK (length(trim(evidence_grade)) > 0),
+                observed_at TEXT NOT NULL,
+                valid_from TEXT,
+                valid_until TEXT,
+                PRIMARY KEY (memory_id, record_version, evidence_id),
+                CHECK (valid_from IS NULL OR valid_until IS NULL OR valid_until >= valid_from),
+                FOREIGN KEY (memory_id, record_version) REFERENCES memory_records(memory_id, record_version) ON DELETE RESTRICT
+            )
+            """,
+            "CREATE INDEX memory_evidence_source_idx ON memory_evidence_refs(source_ref)",
+            """
+            CREATE TRIGGER memory_records_append_only_update
+            BEFORE UPDATE ON memory_records
+            BEGIN SELECT RAISE(ABORT, 'memory records are append-only'); END
+            """,
+            """
+            CREATE TRIGGER memory_records_append_only_delete
+            BEFORE DELETE ON memory_records
+            BEGIN SELECT RAISE(ABORT, 'memory records are append-only'); END
+            """,
+            """
+            CREATE TRIGGER memory_evidence_refs_append_only_update
+            BEFORE UPDATE ON memory_evidence_refs
+            BEGIN SELECT RAISE(ABORT, 'memory evidence references are append-only'); END
+            """,
+            """
+            CREATE TRIGGER memory_evidence_refs_append_only_delete
+            BEFORE DELETE ON memory_evidence_refs
+            BEGIN SELECT RAISE(ABORT, 'memory evidence references are append-only'); END
+            """,
+        ),
+    ),
 )

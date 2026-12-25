@@ -11,6 +11,7 @@ from age_new.domain.events import DomainEvent
 from age_new.domain.ids import CheckpointId, EventId, OperationId, TaskId
 from age_new.domain.tasks import Task
 from age_new.domain.graph import GraphEdge, GraphNode
+from age_new.domain.memory import MemoryRecord
 
 from .checkpoint_store import Checkpoint, CheckpointStore
 from .migrations import MIGRATIONS, Migration
@@ -160,12 +161,14 @@ class SQLiteUnitOfWork:
         from .event_store import EventStore, OutboxRepository
         from .graph_repository import GraphRepository
         from .graph_projector import GraphProjector
+        from .memory_repository import MemoryRepository
         from .task_repository import TaskRepository
 
         self.connection = connection
         self.events = EventStore()
         self.graph = GraphRepository()
         self.graph_projector = GraphProjector(self.graph)
+        self.memories = MemoryRepository()
         self.outbox = OutboxRepository()
         self.checkpoints = CheckpointStore()
         self.operations = OperationJournal()

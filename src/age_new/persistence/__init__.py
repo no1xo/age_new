@@ -10,6 +10,7 @@ from .database import (
 from .event_store import EventStore, OutboxLeaseConflict, OutboxRecord, OutboxRepository
 from .graph_repository import GraphRecordConflict, GraphRepository
 from .graph_projector import GraphProjectionBatch, GraphProjectionConflict, GraphProjector
+from .memory_repository import MemoryIdempotencyConflict, MemoryRecordConflict, MemoryRepository
 from .outbox_dispatcher import DispatchResult, EventTransport, OutboxDispatcher
 from .recovery import RecoveryDisposition, RecoveryPlan, RecoveryPlanner
 from .operation_journal import (
@@ -36,6 +37,9 @@ __all__ = [
     "GraphRepository",
     "EventTransport",
     "IdempotencyConflict",
+    "MemoryIdempotencyConflict",
+    "MemoryRecordConflict",
+    "MemoryRepository",
     "MigrationError",
     "MigrationIntegrityError",
     "OperationIntent",
