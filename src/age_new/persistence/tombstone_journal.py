@@ -319,8 +319,11 @@ class TombstoneJournal:
                     raise ValueError("invalid outbox destinations")
                 tombstone = _memory_from_json(payload["tombstone"])
                 event = _event_from_json(payload["event"])
-                if event.payload is None or event.payload.get("memory_id") != str(tombstone.memory_id):
-                    raise ValueError("journal event does not identify its tombstone")
+                if event.payload is None or (
+                    event.payload.get("memory_id") != str(tombstone.memory_id)
+                    or event.payload.get("record_version") != tombstone.record_version
+                ):
+                    raise ValueError("journal event does not identify its exact tombstone version")
                 entries.append(TombstoneJournalEntry(
                     expected_sequence, previous_hash, digest, tombstone, event,
                     tuple(destinations),
@@ -333,3 +336,34 @@ class TombstoneJournal:
                     f"tombstone journal record {expected_sequence} is invalid"
                 ) from exc
         return tuple(entries)
+
+
+
+def replay_tombstone_journal(database, journal: TombstoneJournal) -> int:
+    """Idempotently restore tombstones, canonical events, and recorded outbox targets."""
+    from age_new.persistence.database import SQLiteDatabase
+
+    if not isinstance(database, SQLiteDatabase):
+        raise TypeError("database must be SQLiteDatabase")
+    if not isinstance(journal, TombstoneJournal):
+        raise TypeError("journal must be TombstoneJournal")
+    entries = journal.read_all()
+    applied = 0
+    for entry in entries:
+        with database.transaction() as unit_of_work:
+            unit_of_work.memories.append(unit_of_work.connection, entry.tombstone)
+            existing_event = unit_of_work.events.get(
+                unit_of_work.connection, entry.event.event_id,
+            )
+            if existing_event is None:
+                unit_of_work.events.append(unit_of_work.connection, entry.event)
+            elif existing_event != entry.event:
+                raise TombstoneJournalError(
+                    "event id in restored database conflicts with the journal"
+                )
+            for destination in entry.outbox_destinations:
+                unit_of_work.outbox.enqueue(
+                    unit_of_work.connection, entry.event.event_id, destination,
+                )
+        applied += 1
+    return applied
