@@ -175,10 +175,51 @@ class SQLitePersistenceTests(unittest.TestCase):
         self.assertIn("resource_leases", tables)
         self.assertEqual(version, 12)
 
+    def test_browser_observation_sequence_migration_upgrades_v12_database(self):
+        legacy_path = Path(self.temp_dir.name) / "legacy-v12.sqlite3"
+        connection = sqlite3.connect(legacy_path, isolation_level=None)
+        try:
+            connection.execute(
+                """
+                CREATE TABLE schema_migrations (
+                    version INTEGER PRIMARY KEY,
+                    migration_id TEXT NOT NULL UNIQUE,
+                    checksum TEXT NOT NULL,
+                    applied_at TEXT NOT NULL
+                )
+                """
+            )
+            connection.execute("BEGIN IMMEDIATE")
+            for migration in MIGRATIONS[:12]:
+                for statement in migration.statements:
+                    connection.execute(statement)
+                connection.execute(
+                    "INSERT INTO schema_migrations(version, migration_id, checksum, applied_at) VALUES (?, ?, ?, ?)",
+                    (migration.version, migration.migration_id, migration.checksum, "2026-01-01T00:00:00+00:00"),
+                )
+            connection.commit()
+        finally:
+            connection.close()
+
+        upgraded = SQLiteDatabase(legacy_path)
+        upgraded.initialize()
+        with upgraded.transaction() as unit_of_work:
+            version = unit_of_work.connection.execute(
+                "SELECT MAX(version) AS version FROM schema_migrations"
+            ).fetchone()["version"]
+            indexes = {
+                row["name"]
+                for row in unit_of_work.connection.execute(
+                    "SELECT name FROM sqlite_master WHERE type = 'index'"
+                )
+            }
+        self.assertEqual(version, 13)
+        self.assertIn("browser_observation_tab_sequence_idx", indexes)
+
     def test_migrations_are_idempotent(self):
         self.database.initialize()
         row = self.query_one("SELECT COUNT(*) AS count FROM schema_migrations")
-        self.assertEqual(row["count"], 12)
+        self.assertEqual(row["count"], 13)
 
     def test_domain_state_event_and_outbox_commit_together(self):
         task_id = TaskId.new()
