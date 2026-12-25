@@ -285,17 +285,37 @@ class SQLiteUnitOfWork:
                 raise ValueError("Agent task transition requires an existing durable Task")
             if task_record.task.contract.workspace_id != agent.contract.workspace_id:
                 raise ValueError("Agent and Task must share workspace scope")
-            if cause in {
-                AgentTransitionCause.TASK_ASSIGNED,
-                AgentTransitionCause.TASK_BLOCKED,
-                AgentTransitionCause.TASK_UNBLOCKED,
-            } and task_record.task.assigned_agent_id != agent.contract.agent_id:
-                raise ValueError("Task Runtime must assign the Task to this Agent before the transition")
-            if (
-                cause is AgentTransitionCause.TASK_DETACHED
-                and task_record.task.assigned_agent_id == agent.contract.agent_id
-            ):
-                raise ValueError("Task Runtime must detach or reassign the Task before the Agent transition")
+            if cause is AgentTransitionCause.TASK_ASSIGNED:
+                if task_record.task.state is not TaskState.ASSIGNED:
+                    raise ValueError("Task must be in Assigned state before Agent activation")
+                if task_record.task.assigned_agent_id != agent.contract.agent_id:
+                    raise ValueError("Task Runtime must assign the Task to this Agent before activation")
+            elif cause is AgentTransitionCause.TASK_BLOCKED:
+                if task_record.task.state is not TaskState.BLOCKED:
+                    raise ValueError("Task must be Blocked before its Agent becomes blocked")
+                if task_record.task.assigned_agent_id != agent.contract.agent_id:
+                    raise ValueError("blocked Task must remain assigned to this Agent")
+            elif cause is AgentTransitionCause.TASK_UNBLOCKED:
+                if task_record.task.state not in {
+                    TaskState.READY, TaskState.QUEUED, TaskState.ASSIGNED, TaskState.RUNNING,
+                }:
+                    raise ValueError("Task Runtime must unblock the Task before the Agent transition")
+                if task_record.task.assigned_agent_id != agent.contract.agent_id:
+                    raise ValueError("unblocked Task must remain assigned to this Agent")
+            elif cause is AgentTransitionCause.TASK_FINISHED:
+                if task_record.task.state not in {
+                    TaskState.SUCCEEDED, TaskState.FAILED,
+                    TaskState.CANCELLED, TaskState.TIMED_OUT,
+                }:
+                    raise ValueError("Task Runtime must commit a terminal Task state before Agent deactivation")
+            elif cause is AgentTransitionCause.TASK_WAITING:
+                if task_record.task.state not in {
+                    TaskState.WAITING_EXTERNAL, TaskState.WAITING_USER,
+                }:
+                    raise ValueError("Task Runtime must commit a waiting Task state before Agent deactivation")
+            elif cause is AgentTransitionCause.TASK_DETACHED:
+                if task_record.task.assigned_agent_id == agent.contract.agent_id:
+                    raise ValueError("Task Runtime must detach or reassign the Task before the Agent transition")
         if agent.state is AgentState.TERMINATED:
             active_tasks = self.connection.execute(
                 """
