@@ -1,5 +1,6 @@
 import tempfile
 import unittest
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -64,8 +65,29 @@ class RecoverySchedulerTests(unittest.TestCase):
         )
 
     def persist(self, *tasks):
+        paths = {
+            TaskState.CREATED: (),
+            TaskState.PLANNED: (TaskState.PLANNED,),
+            TaskState.READY: (TaskState.PLANNED, TaskState.READY),
+            TaskState.ASSIGNED: (
+                TaskState.PLANNED, TaskState.READY, TaskState.QUEUED, TaskState.ASSIGNED,
+            ),
+            TaskState.RUNNING: (
+                TaskState.PLANNED, TaskState.READY, TaskState.QUEUED,
+                TaskState.ASSIGNED, TaskState.RUNNING,
+            ),
+            TaskState.FAILED: (
+                TaskState.PLANNED, TaskState.READY, TaskState.QUEUED,
+                TaskState.ASSIGNED, TaskState.RUNNING, TaskState.FAILED,
+            ),
+            TaskState.SUCCEEDED: (
+                TaskState.PLANNED, TaskState.READY, TaskState.QUEUED,
+                TaskState.ASSIGNED, TaskState.RUNNING, TaskState.SUCCEEDED,
+            ),
+        }
         with self.database.transaction() as unit_of_work:
-            for task in tasks:
+            for requested in tasks:
+                task = replace(requested, state=TaskState.CREATED)
                 unit_of_work.create_task(
                     task,
                     DomainEvent.now(
@@ -75,6 +97,27 @@ class RecoverySchedulerTests(unittest.TestCase):
                         workspace_id=self.workspace_id,
                     ),
                 )
+                version = 1
+                for next_state in paths[requested.state]:
+                    if next_state is TaskState.ASSIGNED and requested.assigned_agent_id is not None:
+                        task = replace(
+                            task,
+                            assigned_agent_id=requested.assigned_agent_id,
+                            attempt_id=requested.attempt_id,
+                            execution_session_id=requested.execution_session_id,
+                        )
+                    task = task.transition(next_state)
+                    version += 1
+                    unit_of_work.update_task(
+                        task,
+                        DomainEvent.now(
+                            event_type="task.state_changed", sequence=version,
+                            payload={"state": task.state.value},
+                            task_id=task.contract.task_id,
+                            workspace_id=self.workspace_id,
+                        ),
+                        expected_version=version - 1,
+                    )
 
     def test_ready_tasks_are_returned_in_deterministic_topological_order(self):
         first = self.make_task("first")
