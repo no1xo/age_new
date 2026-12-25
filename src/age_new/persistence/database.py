@@ -9,7 +9,7 @@ from typing import Iterator
 
 from age_new.domain.agents import Agent, AgentState, AgentTransitionCause
 from age_new.domain.events import DomainEvent
-from age_new.domain.ids import AgentId, CheckpointId, ConversationId, EventId, OperationId, TabId, TaskId, WorkflowId, WorkspaceId
+from age_new.domain.ids import AgentId, CheckpointId, ConversationId, EventId, LeaseId, OperationId, TabId, TaskId, WorkflowId, WorkspaceId
 from age_new.domain.tasks import Task, TaskState
 from age_new.task_graph import TaskGraphResolver
 from age_new.domain.graph import GraphEdge, GraphNode
@@ -450,20 +450,105 @@ class SQLiteUnitOfWork:
         self._enqueue_destinations(event.event_id, outbox_destinations)
         return record
 
+    def _require_execution_lease(
+        self,
+        task: Task,
+        lease_id: LeaseId | None,
+        fencing_token: int | None,
+        *,
+        lease_now: datetime | None = None,
+    ):
+        if task.assigned_agent_id is None:
+            return None
+        if lease_id is None or fencing_token is None:
+            raise ValueError("assigned Task execution requires a valid lease ID and fencing token")
+        now = lease_now or datetime.now(timezone.utc)
+        return self._task_leases.validate(
+            self.connection, task, lease_id, fencing_token, now=now,
+        )
+
+    def _revoke_task_lease(
+        self,
+        task_id: TaskId,
+        *,
+        at: datetime,
+        outbox_destinations: tuple[str, ...] = (),
+    ) -> None:
+        revoked = self._task_leases.revoke_active_for_task(
+            self.connection, task_id, at=at,
+        )
+        if revoked is None:
+            return
+        agent = self._agents.get(self.connection, revoked.lease.agent_id)
+        if agent is None:
+            raise ValueError("cannot revoke lease whose Agent record is missing")
+        contract = agent.agent.contract
+        event = DomainEvent.now(
+            event_type="task.lease_revoked",
+            sequence=self.next_task_event_sequence(task_id),
+            payload={
+                "lease_id": str(revoked.lease.lease_id),
+                "fencing_token": revoked.lease.fencing_token,
+                "status": revoked.lease.status.value,
+            },
+            workspace_id=contract.workspace_id,
+            tab_id=contract.tab_id,
+            conversation_id=contract.conversation_id,
+            task_id=task_id,
+            agent_id=contract.agent_id,
+        )
+        self.events.append(self.connection, event)
+        self._enqueue_destinations(event.event_id, outbox_destinations)
+
     def update_task(
         self,
         task: Task,
         event: DomainEvent,
         *,
         expected_version: int,
+        lease_id: LeaseId | None = None,
+        fencing_token: int | None = None,
+        lease_now: datetime | None = None,
         outbox_destinations: tuple[str, ...] = (),
     ) -> TaskRecord:
         self._validate_task_event(task, event)
+        current = self._tasks.get(self.connection, task.contract.task_id)
+        if current is None:
+            raise KeyError("task does not exist")
+        execution_states = {
+            TaskState.RUNNING, TaskState.CHECKPOINTING, TaskState.RECOVERING,
+        }
+        if task.state in execution_states and (
+            task.assigned_agent_id is None
+            or task.assigned_agent_id != current.task.assigned_agent_id
+        ):
+            raise ValueError("Task must retain its assigned Agent before entering execution")
+        if current.task.assigned_agent_id is not None and (
+            current.task.state in execution_states or task.state in execution_states
+        ):
+            self._require_execution_lease(
+                current.task, lease_id, fencing_token, lease_now=lease_now,
+            )
+        now = lease_now or datetime.now(timezone.utc)
         record = self._tasks.update(
             self.connection, task, expected_version=expected_version
         )
         self.events.append(self.connection, event)
         self._enqueue_destinations(event.event_id, outbox_destinations)
+        lease_holding_states = {
+            TaskState.ASSIGNED, TaskState.RUNNING,
+            TaskState.CHECKPOINTING, TaskState.RECOVERING,
+        }
+        ownership_changed = (
+            task.assigned_agent_id != current.task.assigned_agent_id
+            or task.attempt_id != current.task.attempt_id
+            or task.execution_session_id != current.task.execution_session_id
+        )
+        if task.state not in lease_holding_states or ownership_changed:
+            self._revoke_task_lease(
+                task.contract.task_id, at=now,
+                outbox_destinations=outbox_destinations,
+            )
         return record
 
     def get_task(self, task_id: TaskId) -> TaskRecord | None:
@@ -485,9 +570,19 @@ class SQLiteUnitOfWork:
         event: DomainEvent,
         *,
         expected_version: int,
+        lease_id: LeaseId | None = None,
+        fencing_token: int | None = None,
+        lease_now: datetime | None = None,
         outbox_destinations: tuple[str, ...] = (),
     ) -> TaskRecord:
         self._validate_task_event(task, event)
+        current = self._tasks.get(self.connection, task.contract.task_id)
+        if current is None:
+            raise KeyError("checkpoint task does not exist")
+        if current.task.assigned_agent_id is not None:
+            self._require_execution_lease(
+                current.task, lease_id, fencing_token, lease_now=lease_now,
+            )
         if not isinstance(checkpoint, Checkpoint):
             raise TypeError("checkpoint must be Checkpoint")
         if checkpoint.task_id != task.contract.task_id:
@@ -518,6 +613,9 @@ class SQLiteUnitOfWork:
         intent: OperationIntent,
         event: DomainEvent,
         *,
+        lease_id: LeaseId | None = None,
+        fencing_token: int | None = None,
+        lease_now: datetime | None = None,
         outbox_destinations: tuple[str, ...] = (),
     ) -> tuple[OperationRecord, bool]:
         if not isinstance(intent, OperationIntent):
@@ -528,6 +626,10 @@ class SQLiteUnitOfWork:
         if task_record is None:
             raise KeyError("operation task does not exist")
         self._validate_task_event(task_record.task, event)
+        if task_record.task.assigned_agent_id is not None:
+            self._require_execution_lease(
+                task_record.task, lease_id, fencing_token, lease_now=lease_now,
+            )
 
         record, created = self.operations.prepare(
             self.connection, intent, event_sequence=event.sequence
@@ -548,6 +650,9 @@ class SQLiteUnitOfWork:
         *,
         result_ref: str | None = None,
         error_code: str | None = None,
+        lease_id: LeaseId | None = None,
+        fencing_token: int | None = None,
+        lease_now: datetime | None = None,
         outbox_destinations: tuple[str, ...] = (),
     ) -> tuple[OperationRecord, bool]:
         current = self.operations.get(self.connection, operation_id)
@@ -557,6 +662,10 @@ class SQLiteUnitOfWork:
         if task_record is None:
             raise KeyError("operation task does not exist")
         self._validate_task_event(task_record.task, event)
+        if task_record.task.assigned_agent_id is not None:
+            self._require_execution_lease(
+                task_record.task, lease_id, fencing_token, lease_now=lease_now,
+            )
 
         record, changed = self.operations.complete(
             self.connection,
