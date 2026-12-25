@@ -468,6 +468,29 @@ class SQLitePersistenceTests(unittest.TestCase):
         self.assertEqual(metadata.schema_version, len(MIGRATIONS))
         self.assertEqual(metadata.artifact_manifest, ())
 
+    def test_backup_and_restore_fsync_published_directory_entries(self):
+        from unittest.mock import patch
+        from age_new.persistence import create_sqlite_backup, restore_sqlite_backup
+        from age_new.persistence import backup as backup_module
+
+        backup_path = Path(self.temp_dir.name) / "durable-snapshot.sqlite3"
+        restore_path = Path(self.temp_dir.name) / "durable-restore.sqlite3"
+        real_fsync_directory = backup_module._fsync_directory
+        synced_directories = []
+
+        def record_directory_sync(directory):
+            synced_directories.append(Path(directory))
+            return real_fsync_directory(directory)
+
+        with patch.object(backup_module, "_fsync_directory", side_effect=record_directory_sync):
+            create_sqlite_backup(self.database, backup_path, retention_class="test")
+            restore_sqlite_backup(backup_path, restore_path)
+
+        self.assertEqual(synced_directories, [Path(self.temp_dir.name), Path(self.temp_dir.name)])
+        self.assertTrue(backup_path.is_file())
+        self.assertTrue(Path(str(backup_path) + ".metadata.json").is_file())
+        self.assertTrue(restore_path.is_file())
+
     def test_backup_rejects_uninitialized_database_and_existing_destination(self):
         from age_new.persistence import create_sqlite_backup
 
