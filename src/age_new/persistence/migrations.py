@@ -764,7 +764,7 @@ MIGRATIONS = (
                 FOREIGN KEY (sha256) REFERENCES artifact_objects(sha256) ON DELETE RESTRICT
             )
             """,
-            "CREATE INDEX artifact_references_active_object_idx ON artifact_references(sha256, revoked_at, reference_id)",
+            "CREATE UNIQUE INDEX artifact_references_active_owner_idx ON artifact_references(owner_type, owner_id, purpose, sha256) WHERE revoked_at IS NULL",\n            "CREATE INDEX artifact_references_active_object_idx ON artifact_references(sha256, revoked_at, reference_id)",
             "CREATE INDEX artifact_references_owner_idx ON artifact_references(owner_type, owner_id, revoked_at)",
             """
             CREATE TRIGGER artifact_objects_immutable_metadata
