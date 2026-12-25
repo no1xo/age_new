@@ -8,6 +8,7 @@ grant capabilities, or authorize a Task/Agent.
 Configure these environment variables without committing credentials:
 
 - `AGE_NEW_DB_PATH`: file-backed Age New SQLite database path.
+- `AGE_NEW_TOMBSTONE_JOURNAL_PATH`: pre-provisioned append-only tombstone journal path. It must be in a persistent directory separate from the live database and backup directories. The service deliberately does not create a missing journal at startup.
 - `AGE_NEW_EXTENSION_ID`: exact 32-character Chrome extension ID from the installed extension.
 - `AGE_NEW_BROWSER_BRIDGE_TOKEN`: random pairing secret with at least 32 characters.
 - `AGE_NEW_WORKSPACE_ID`: existing, explicitly provisioned Workspace ID; required. The service never creates a Workspace automatically and never falls back to global scope.
@@ -78,3 +79,15 @@ idempotent. Tasks are not cancelled, reassigned, or modified.
 A different Chrome tab that exposes the same application conversation remains a
 different immutable TabId scope. It cannot inherit or rebind the previous tab's
 Agent; the existing conversation scope conflict remains HTTP 409.
+
+
+## Tombstone journal provisioning
+
+Provision the journal once, before starting the service, by calling
+`TombstoneJournal(path).initialize()` from a controlled deployment/bootstrap
+step after creating its parent directory. Do not run initialization as a normal
+startup action: if an existing journal or its head anchor is missing, startup
+must fail closed rather than silently create a new empty history.
+
+The journal and SQLite database must be backed up/replicated independently.
+A different directory on the same disk is not protection against total disk loss.
