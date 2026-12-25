@@ -785,10 +785,32 @@ MIGRATIONS = (
             END
             """,
             """
+            CREATE TRIGGER artifact_objects_purge_requires_no_active_references
+            BEFORE UPDATE OF state ON artifact_objects
+            WHEN NEW.state = 'purge_pending' AND EXISTS (
+                SELECT 1 FROM artifact_references
+                WHERE sha256 = OLD.sha256 AND revoked_at IS NULL
+            )
+            BEGIN
+                SELECT RAISE(ABORT, 'artifact with active references cannot enter purge_pending');
+            END
+            """,
+            """
             CREATE TRIGGER artifact_objects_no_delete
             BEFORE DELETE ON artifact_objects
             BEGIN
                 SELECT RAISE(ABORT, 'artifact object catalog rows are retained');
+            END
+            """,
+            """
+            CREATE TRIGGER artifact_references_require_available_object
+            BEFORE INSERT ON artifact_references
+            WHEN NOT EXISTS (
+                SELECT 1 FROM artifact_objects
+                WHERE sha256 = NEW.sha256 AND state = 'available'
+            )
+            BEGIN
+                SELECT RAISE(ABORT, 'artifact reference requires an available object');
             END
             """,
             """
