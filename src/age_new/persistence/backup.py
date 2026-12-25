@@ -124,6 +124,9 @@ def _validate_database(path: Path, expected_schema_version: int | None = None) -
         result = connection.execute("PRAGMA integrity_check").fetchone()
         if result is None or result[0] != "ok":
             raise BackupIntegrityError("SQLite integrity_check failed")
+        foreign_key_violation = connection.execute("PRAGMA foreign_key_check").fetchone()
+        if foreign_key_violation is not None:
+            raise BackupIntegrityError("SQLite foreign_key_check failed")
         version = _schema_version(connection)
         if expected_schema_version is not None and version != expected_schema_version:
             raise BackupIntegrityError("backup schema version does not match its metadata")
@@ -175,12 +178,14 @@ def create_sqlite_backup(
     temporary_metadata = Path(temporary_metadata_name)
     try:
         source = sqlite3.connect(source_path, timeout=database.busy_timeout_ms / 1000)
-        destination_connection = sqlite3.connect(temporary_backup)
         try:
-            source.backup(destination_connection)
-            destination_connection.commit()
+            destination_connection = sqlite3.connect(temporary_backup)
+            try:
+                source.backup(destination_connection)
+                destination_connection.commit()
+            finally:
+                destination_connection.close()
         finally:
-            destination_connection.close()
             source.close()
 
         schema_version = _validate_database(temporary_backup)
