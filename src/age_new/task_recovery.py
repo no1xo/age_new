@@ -18,6 +18,7 @@ from age_new.persistence.recovery import (
 )
 from age_new.persistence.task_lease_repository import TaskLeaseRecord
 from age_new.persistence.task_repository import TaskRecord
+from age_new.persistence.supervisor_inbox import SupervisorAction
 
 
 class TaskRecoveryError(RuntimeError):
@@ -125,6 +126,28 @@ class TaskRecoveryCoordinator:
                     "Supervisor must reconcile and release the expired Agent before recovery"
                 )
 
+            expiry_events = unit_of_work.events.list_for_task(
+                unit_of_work.connection, task_id,
+            )
+            expiry_event = next((
+                event for event in reversed(expiry_events)
+                if event.event_type == "task.lease_expired"
+                and event.payload.get("lease_id") == str(lease.lease_id)
+                and event.agent_id == lease.agent_id
+            ), None)
+            if expiry_event is None:
+                raise TaskRecoveryBlocked(
+                    "durable lease-expiry event for the latest lease is missing"
+                )
+            supervisor_record = unit_of_work.get_supervisor_decision(
+                expiry_event.event_id,
+            )
+            if supervisor_record is None:
+                raise TaskRecoveryBlocked(
+                    "Supervisor must consume the durable lease-expiry event before recovery"
+                )
+            supervisor_decision = supervisor_record.decision
+
             workflow_records = unit_of_work.list_tasks_for_workflow(
                 task.contract.workspace_id, task.workflow_id,
             )
@@ -149,6 +172,15 @@ class TaskRecoveryCoordinator:
             if plan.disposition not in self._SAFE_DISPOSITIONS or plan.checkpoint_id is not None:
                 raise TaskRecoveryBlocked(
                     f"recovery requires {plan.disposition.value}: {plan.reason}"
+                )
+            if (
+                supervisor_decision.action is not SupervisorAction.RECOVERY_CANDIDATE
+                or supervisor_decision.task_id != task_id
+                or supervisor_decision.task_state is not task.state
+                or supervisor_decision.observed_task_version != task_record.version
+            ):
+                raise TaskRecoveryBlocked(
+                    "Supervisor has not recorded a current recovery-candidate decision"
                 )
 
             current = task_record
