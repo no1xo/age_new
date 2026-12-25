@@ -126,14 +126,21 @@ class TaskSupervisor:
                 unit_of_work.get_active_task_lease(task.contract.task_id),
                 now,
             )
-            self._reconcile_agent(unit_of_work, task_record, now)
+            self._reconcile_agent(unit_of_work, task_record, now, event)
             if (
                 self.cancellation_registry is not None
-                and task.state not in self._EXECUTION_STATES
+                and (
+                    task.state not in self._EXECUTION_STATES
+                    or event.event_type == "task.lease_expired"
+                )
             ):
                 self.cancellation_registry.cancel(
                     task.contract.task_id,
-                    reason=f"task_state_{task.state.name.lower()}",
+                    reason=(
+                        "task_lease_expired"
+                        if event.event_type == "task.lease_expired"
+                        else f"task_state_{task.state.name.lower()}"
+                    ),
                 )
             decision = SupervisorDecision(
                 event_id=event.event_id,
@@ -151,7 +158,7 @@ class TaskSupervisor:
 
 
     @staticmethod
-    def _reconcile_agent(unit_of_work, task_record, now: datetime) -> None:
+    def _reconcile_agent(unit_of_work, task_record, now: datetime, event) -> None:
         task = task_record.task
         agent_id = task.assigned_agent_id
         if agent_id is None:
@@ -165,23 +172,32 @@ class TaskSupervisor:
 
         target = None
         cause = None
-        if task.state is TaskState.BLOCKED and agent.state is AgentState.ACTIVE:
+        if (
+            event.event_type == "task.lease_expired"
+            and task.state in TaskSupervisor._EXECUTION_STATES
+            and agent.state is AgentState.ACTIVE
+        ):
+            active_lease = unit_of_work.get_active_task_lease(task.contract.task_id)
+            if active_lease is None or now >= active_lease.lease.expires_at:
+                target = AgentState.DORMANT
+                cause = AgentTransitionCause.TASK_LEASE_EXPIRED
+        if target is None and task.state is TaskState.BLOCKED and agent.state is AgentState.ACTIVE:
             target = AgentState.BLOCKED
             cause = AgentTransitionCause.TASK_BLOCKED
-        elif task.state in {TaskState.WAITING_USER, TaskState.WAITING_EXTERNAL} and agent.state in {
+        elif target is None and task.state in {TaskState.WAITING_USER, TaskState.WAITING_EXTERNAL} and agent.state in {
             AgentState.ACTIVE, AgentState.BLOCKED,
         }:
             target = AgentState.DORMANT
             cause = AgentTransitionCause.TASK_WAITING
-        elif task.state in TaskSupervisor._TERMINAL_STATES and agent.state in {
+        elif target is None and task.state in TaskSupervisor._TERMINAL_STATES and agent.state in {
             AgentState.ACTIVE, AgentState.BLOCKED,
         }:
             target = AgentState.DORMANT
             cause = AgentTransitionCause.TASK_FINISHED
-        elif task.state in {TaskState.READY, TaskState.QUEUED} and agent.state is AgentState.ACTIVE:
+        elif target is None and task.state in {TaskState.READY, TaskState.QUEUED} and agent.state is AgentState.ACTIVE:
             target = AgentState.DORMANT
             cause = AgentTransitionCause.TASK_REQUEUED
-        elif task.state in {TaskState.READY, TaskState.QUEUED} and agent.state is AgentState.BLOCKED:
+        elif target is None and task.state in {TaskState.READY, TaskState.QUEUED} and agent.state is AgentState.BLOCKED:
             target = AgentState.DORMANT
             cause = AgentTransitionCause.TASK_UNBLOCKED
 
@@ -203,6 +219,7 @@ class TaskSupervisor:
             conversation_id=agent.contract.conversation_id,
             task_id=task.contract.task_id,
             agent_id=agent.contract.agent_id,
+            causation_id=event.event_id,
         )
         unit_of_work.update_agent(
             updated,

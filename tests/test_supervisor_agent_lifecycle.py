@@ -166,6 +166,9 @@ class SupervisorAgentLifecycleTests(unittest.TestCase):
 
     def test_expired_lease_outbox_delivery_creates_recovery_candidate_without_resuming(self):
         assignment = self.create_assigned_task("expired-recovery")
+        token = self.cancellation_registry.register(
+            assignment.task.task.contract.task_id,
+        )
         self.transition(assignment, TaskState.RUNNING, sequence_offset=1)
         expiry_clock = assignment.lease.lease.expires_at + timedelta(seconds=1)
         lease_manager = TaskLeaseManager(
@@ -199,6 +202,14 @@ class SupervisorAgentLifecycleTests(unittest.TestCase):
         self.assertEqual(
             decision.decision.action, SupervisorAction.RECOVERY_CANDIDATE,
         )
+        self.assertEqual(
+            self.agent_runtime.get_agent(
+                assignment.agent.agent.contract.agent_id,
+            ).agent.state,
+            AgentState.DORMANT,
+        )
+        self.assertTrue(token.is_cancelled)
+        self.assertEqual(token.reason, "task_lease_expired")
         with self.database.transaction() as unit_of_work:
             stored = unit_of_work.get_task(
                 assignment.task.task.contract.task_id,
