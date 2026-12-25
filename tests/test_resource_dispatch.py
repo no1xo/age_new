@@ -56,8 +56,8 @@ class ResourceDispatchTests(unittest.TestCase):
         models.register(model)
         providers.register(self.provider)
         base = InferenceDispatcher(models, providers)
-        quota = RateLimitManager(clock=lambda: 100.0)
-        self.rate_limited = RateLimitedInferenceDispatcher(base, quota)
+        self.quota_manager = RateLimitManager(clock=lambda: 100.0)
+        self.rate_limited = RateLimitedInferenceDispatcher(base, self.quota_manager)
         self.reservations = (QuotaReservation(
             QuotaScope("provider-a", "credential-ref"),
             RateLimitPolicy(max_concurrent=1),
@@ -83,11 +83,21 @@ class ResourceDispatchTests(unittest.TestCase):
         self.governor.release(occupied)
 
     def test_quota_rejection_releases_resource_reservation(self):
-        self.governor.acquire(self.resource_request)
-        # Saturate the provider quota while leaving resource governor capacity full.
+        quota_lease = self.quota_manager.acquire(self.reservations, estimated_tokens=0)
         with self.assertRaises(Exception):
             self.wrapper.dispatch(self.request, self.reservations, self.resource_request)
         self.assertEqual(self.provider.calls, 0)
+        # Quota admission failed after resource admission; the resource lease is still released.
+        resource_lease = self.governor.acquire(self.resource_request)
+        self.governor.release(resource_lease)
+        self.quota_manager.release(quota_lease)
+
+    def test_provider_exception_releases_resource_reservation(self):
+        self.provider.error = RuntimeError("provider failed")
+        with self.assertRaisesRegex(RuntimeError, "provider failed"):
+            self.wrapper.dispatch(self.request, self.reservations, self.resource_request)
+        resource_lease = self.governor.acquire(self.resource_request)
+        self.governor.release(resource_lease)
 
 
 if __name__ == "__main__":
