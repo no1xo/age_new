@@ -9,6 +9,7 @@ from .database import (
 )
 from .event_store import EventStore, OutboxLeaseConflict, OutboxRecord, OutboxRepository
 from .outbox_dispatcher import DispatchResult, EventTransport, OutboxDispatcher
+from .recovery import RecoveryDisposition, RecoveryPlan, RecoveryPlanner
 from .operation_journal import (
     IdempotencyConflict,
     OperationIntent,
@@ -39,6 +40,9 @@ __all__ = [
     "OutboxLeaseConflict",
     "OutboxRecord",
     "OutboxRepository",
+    "RecoveryDisposition",
+    "RecoveryPlan",
+    "RecoveryPlanner",
     "SQLiteDatabase",
     "SQLiteUnitOfWork",
     "SchemaVersionError",

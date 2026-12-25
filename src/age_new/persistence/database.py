@@ -223,7 +223,6 @@ class SQLiteUnitOfWork:
     def get_task(self, task_id: TaskId) -> TaskRecord | None:
         return self._tasks.get(self.connection, task_id)
 
-
     def save_checkpoint(
         self,
         checkpoint: Checkpoint,
@@ -314,6 +313,9 @@ class SQLiteUnitOfWork:
 
     def get_operation(self, operation_id: OperationId) -> OperationRecord | None:
         return self.operations.get(self.connection, operation_id)
+
+    def list_task_operations(self, task_id: TaskId) -> tuple[OperationRecord, ...]:
+        return self.operations.list_for_task(self.connection, task_id)
 
     def list_unresolved_operations(
         self, *, task_id: TaskId | None = None, limit: int = 100

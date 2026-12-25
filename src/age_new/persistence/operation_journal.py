@@ -233,6 +233,23 @@ class OperationJournal:
         ).fetchone()
         return self._from_row(row) if row is not None else None
 
+    def list_for_task(
+        self,
+        connection: sqlite3.Connection,
+        task_id: TaskId,
+    ) -> tuple[OperationRecord, ...]:
+        if not isinstance(task_id, TaskId):
+            raise TypeError("task_id must be TaskId")
+        rows = connection.execute(
+            """
+            SELECT * FROM operations
+            WHERE task_id = ?
+            ORDER BY created_at ASC, operation_id ASC
+            """,
+            (str(task_id),),
+        ).fetchall()
+        return tuple(self._from_row(row) for row in rows)
+
     def list_unresolved(
         self,
         connection: sqlite3.Connection,
