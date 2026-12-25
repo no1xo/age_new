@@ -287,7 +287,7 @@ class ArtifactAwareBackupTests(unittest.TestCase):
                 maintenance_catalog_database=self.database, maintenance_owner_id=owner,
             )
             self.assertEqual(lock.current_owner()[0], owner)
-            with self.database.transaction() as unit:
+            with self.maintenance_database.transaction() as unit:
                 with self.assertRaises(ArtifactMaintenanceError):
                     ArtifactMaintenanceLock.assert_unlocked(unit.connection)
             # The caller still owns the gate and can perform its deployment-
