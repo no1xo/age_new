@@ -15,7 +15,7 @@ from age_new.domain.events import DomainEvent
 from age_new.domain.graph import GraphNode, GraphNodeType, ScopeRef, ScopeType
 from age_new.domain.ids import GraphNodeId
 from age_new.persistence import (
-    GraphProjectionBatch, GraphProjectionRebuilder, SQLiteDatabase,
+    ArtifactMaintenanceDatabase, GraphProjectionBatch, GraphProjectionRebuilder, SQLiteDatabase,
     create_sqlite_backup, replay_tombstone_journal,
     restore_sqlite_backup_with_tombstone_replay,
 )
@@ -252,7 +252,8 @@ class TombstoneJournalTests(unittest.TestCase):
         restore_sqlite_backup_with_tombstone_replay(
             backup, restored_path, tombstone_journal=journal,
             artifact_backup=artifact_backup, artifact_target=artifact_target,
-            maintenance_database=database,
+            maintenance_database=ArtifactMaintenanceDatabase(backup_dir / 'maintenance-control.sqlite3'),
+            maintenance_catalog_database=database,
         )
         with artifact_target.open_verified(artifact_ref) as stream:
             self.assertEqual(stream.read(), artifact_bytes)
