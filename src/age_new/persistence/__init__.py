@@ -20,7 +20,10 @@ from .database import (
 )
 from .event_store import EventStore, OutboxLeaseConflict, OutboxRecord, OutboxRepository
 from .graph_repository import GraphRecordConflict, GraphRepository
-from .graph_projector import GraphProjectionBatch, GraphProjectionConflict, GraphProjector
+from .graph_projector import (
+    EventGraphProjectionBuilder, GraphProjectionBatch, GraphProjectionConflict,
+    GraphProjector,
+)
 from .graph_rebuild import (
     GraphProjectionGeneration, GraphProjectionRebuilder,
     ProjectionGenerationError, ProjectionGenerationIncomplete,
@@ -84,6 +87,7 @@ __all__ = [
     "GraphProjector",
     "GraphRecordConflict",
     "GraphRepository",
+    "EventGraphProjectionBuilder",
     "EventTransport",
     "IdempotencyConflict",
     "MemoryIdempotencyConflict",
