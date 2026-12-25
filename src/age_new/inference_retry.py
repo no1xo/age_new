@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 import math
 import random
+import re
 import time
 from typing import Callable
 
@@ -14,6 +15,7 @@ from age_new.inference_dispatch import (
 )
 from age_new.model_registry import InferenceRequest
 from age_new.rate_limits import QuotaReservation
+from age_new.telemetry import TelemetryEvent, TelemetryKind, TelemetrySink, record_telemetry
 
 
 class ProviderTransientError(RuntimeError):
@@ -37,8 +39,11 @@ class ProviderTransientError(RuntimeError):
             or retry_after_seconds < 0
         ):
             raise ValueError("retry_after_seconds must be a finite non-negative number")
-        if error_code is not None and (not isinstance(error_code, str) or not error_code.strip()):
-            raise ValueError("error_code must be non-empty when supplied")
+        if error_code is not None and (
+            not isinstance(error_code, str)
+            or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,64}", error_code)
+        ):
+            raise ValueError("error_code must be a short machine-readable code")
         self.retry_safe = retry_safe
         self.retry_after_seconds = retry_after_seconds
         self.error_code = error_code
@@ -83,6 +88,7 @@ class InferenceRetryDispatcher:
         sleeper: Callable[[float], None] = time.sleep,
         random_source: Callable[[], float] = random.random,
         clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
+        telemetry: TelemetrySink | None = None,
     ) -> None:
         if not isinstance(dispatcher, RateLimitedInferenceDispatcher):
             raise TypeError("dispatcher must be RateLimitedInferenceDispatcher")
@@ -94,6 +100,9 @@ class InferenceRetryDispatcher:
         self.policy = policy
         self.sleeper = sleeper
         self.random_source = random_source
+        if telemetry is not None and not callable(getattr(telemetry, "record", None)):
+            raise TypeError("telemetry must implement record(event)")
+        self.telemetry = telemetry
         self.clock = clock
 
     def _check_liveness(self, request: InferenceRequest) -> None:
@@ -143,5 +152,16 @@ class InferenceRetryDispatcher:
                 if request.deadline_at is not None and self.clock() + __import__("datetime").timedelta(seconds=delay) >= request.deadline_at:
                     raise InferenceCancelled("deadline cannot accommodate the provider retry delay") from error
                 self._check_liveness(request)
+                descriptor = self.dispatcher.dispatcher.models.get(request.model_id)
+                record_telemetry(self.telemetry, TelemetryEvent(
+                    kind=TelemetryKind.RETRY_SCHEDULED,
+                    observed_at=self.clock(),
+                    request_ref=request.request_ref,
+                    provider_ref=descriptor.provider_ref,
+                    model_ref=descriptor.provider_model_ref,
+                    retry_attempt=attempt + 1,
+                    retry_delay_ms=int(delay * 1000),
+                    error_code=error.error_code or type(error).__name__,
+                ))
                 self.sleeper(delay)
         raise RuntimeError("unreachable retry state")

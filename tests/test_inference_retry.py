@@ -16,6 +16,7 @@ from age_new.rate_limits import (
     QuotaExceeded, QuotaReservation, QuotaScope, RateLimitManager, RateLimitPolicy,
 )
 from age_new.token_usage import TokenUsageRecord, TokenUsageSource
+from age_new.telemetry import InMemoryTelemetrySink, TelemetryKind
 
 
 class FakeClock:
@@ -80,9 +81,11 @@ class InferenceRetryTests(unittest.TestCase):
         self.reservations = (QuotaReservation(self.scope, self.policy),)
         self.sleeps = []
         self.retry_policy = InferenceRetryPolicy(3, 0.5, 4.0, 0.0)
+        self.retry_telemetry = InMemoryTelemetrySink()
         self.retry = InferenceRetryDispatcher(
             self.rate_limited, self.retry_policy,
             sleeper=self.sleeps.append, random_source=lambda: 0.5, clock=self.clock,
+            telemetry=self.retry_telemetry,
         )
 
     def test_safe_transient_failures_retry_with_bounded_exponential_backoff(self):
@@ -95,6 +98,10 @@ class InferenceRetryTests(unittest.TestCase):
         self.assertEqual(self.provider.calls, 3)
         self.assertEqual(self.provider.request_refs, ["stable-request-1"] * 3)
         self.assertEqual(self.sleeps, [0.5, 1.0])
+        events = self.retry_telemetry.snapshot()
+        self.assertEqual([item.kind for item in events], [TelemetryKind.RETRY_SCHEDULED] * 2)
+        self.assertEqual([item.retry_attempt for item in events], [2, 3])
+        self.assertEqual([item.retry_delay_ms for item in events], [500, 1000])
 
     def test_unsafe_or_unknown_provider_outcome_is_never_retried(self):
         self.provider.failures = [
