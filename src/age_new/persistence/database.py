@@ -349,8 +349,16 @@ class SQLiteUnitOfWork:
                 if task_record.task.assigned_agent_id != agent.contract.agent_id:
                     raise ValueError("requeued Task must remain assigned to this Agent")
             elif cause is AgentTransitionCause.TASK_LEASE_EXPIRED:
-                if event.event_type != "task.lease_expired":
-                    raise ValueError("Agent lease-expiry transition requires a task.lease_expired event")
+                if event.causation_id is None:
+                    raise ValueError("Agent lease-expiry transition requires a causating Task event")
+                source_event = self.events.get(self.connection, event.causation_id)
+                if (
+                    source_event is None
+                    or source_event.event_type != "task.lease_expired"
+                    or source_event.task_id != task_record.task.contract.task_id
+                    or source_event.agent_id != agent.contract.agent_id
+                ):
+                    raise ValueError("Agent lease-expiry transition requires a matching durable task.lease_expired event")
                 if task_record.task.state not in {
                     TaskState.ASSIGNED, TaskState.RUNNING,
                     TaskState.CHECKPOINTING, TaskState.RECOVERING,
@@ -358,7 +366,7 @@ class SQLiteUnitOfWork:
                     raise ValueError("Task must remain in an execution state after lease expiry")
                 if task_record.task.assigned_agent_id != agent.contract.agent_id:
                     raise ValueError("expired lease Agent must still own the Task assignment")
-                payload = event.payload or {}
+                payload = source_event.payload or {}
                 lease_id = payload.get("lease_id")
                 if not isinstance(lease_id, str) or not lease_id:
                     raise ValueError("lease-expiry event must identify its durable lease")
@@ -375,7 +383,7 @@ class SQLiteUnitOfWork:
                 lease_expired_at = datetime.fromisoformat(lease_row["expires_at"])
                 if lease_row["status"] != "expired" and not (
                     lease_row["status"] == "active"
-                    and event.timestamp >= lease_expired_at
+                    and source_event.timestamp >= lease_expired_at
                 ):
                     raise ValueError("Task execution lease has not been durably expired")
         if agent.state is AgentState.TERMINATED:
