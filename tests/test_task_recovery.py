@@ -282,5 +282,34 @@ class TaskRecoveryCoordinatorTests(unittest.TestCase):
             self.coordinator.prepare(task_id)
 
 
+    def test_unrelated_dormant_agent_does_not_bypass_supervisor_recovery_decision(self):
+        from age_new.domain.agents import AgentTransitionCause
+
+        task_id, old_agent_id, _, _, lease = self.create_running_task(
+            "dormant-without-supervisor",
+        )
+        self.now = lease.expires_at + timedelta(seconds=1)
+        TaskLeaseManager(self.database, clock=lambda: self.now).expire_due()
+        self.agent_runtime.return_to_dormant(
+            old_agent_id,
+            task_id,
+            cause=AgentTransitionCause.TASK_DETACHED,
+        )
+
+        with self.assertRaisesRegex(
+            TaskRecoveryBlocked,
+            "Supervisor must consume the durable lease-expiry event",
+        ):
+            self.coordinator.prepare(task_id)
+
+        self.assertEqual(
+            self.agent_runtime.get_agent(old_agent_id).agent.state,
+            AgentState.DORMANT,
+        )
+        with self.database.transaction() as unit_of_work:
+            current = unit_of_work.get_task(task_id)
+        self.assertEqual(current.task.state, TaskState.RUNNING)
+
+
 if __name__ == "__main__":
     unittest.main()
