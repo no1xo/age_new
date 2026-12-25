@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Mapping
 
-from age_new.artifacts import ArtifactRef, ArtifactStorage
+from age_new.artifacts import ArtifactPurgeStorage, ArtifactRef
 
 from .artifact_retention import ArtifactRetentionEvaluator
 
@@ -41,7 +41,7 @@ class ArtifactPurgeWorker:
     def __init__(
         self,
         database,
-        storage: ArtifactStorage,
+        storage: ArtifactPurgeStorage,
         *,
         retention_periods: Mapping[str, timedelta],
         evaluator: ArtifactRetentionEvaluator | None = None,
@@ -129,7 +129,7 @@ class ArtifactPurgeWorker:
 
         purged = 0
         failures: list[ArtifactPurgeFailure] = []
-        for sha256, observed_state, byte_size in jobs:
+        for sha256, _observed_state, byte_size in jobs:
             try:
                 self._process_job(sha256, byte_size, now=evaluation_time)
                 with self.database.transaction() as unit:
