@@ -451,7 +451,7 @@ class BrowserObservationIngressTests(unittest.TestCase):
             )
 
         rebuilt = GraphProjectionRebuilder(self.database).rebuild(
-            BrowserObservationProjectionBuilder(), builder_version=1, page_size=1,
+            BrowserObservationProjectionBuilder(), builder_version=2, page_size=1,
         )
         with self.database.transaction() as unit:
             generation_id = unit.graph.active_generation_id(unit.connection)
@@ -465,7 +465,7 @@ class BrowserObservationIngressTests(unittest.TestCase):
             }
         self.assertEqual(rebuilt.generation_id, generation_id)
         self.assertEqual(rebuilt_counts, {
-            "Workspace": 1, "BrowserTab": 1, "Page": 1, "Observation": 2,
+            "Workspace": 1, "BrowserTab": 1, "Page": 1, "Observation": 2, "Event": 2,
         })
 
     def test_startup_does_not_bind_http_server_when_graph_recovery_fails(self):
