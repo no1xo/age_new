@@ -282,7 +282,7 @@ class TaskRecoveryCoordinatorTests(unittest.TestCase):
             self.coordinator.prepare(task_id)
 
 
-    def test_unrelated_dormant_agent_does_not_bypass_supervisor_recovery_decision(self):
+    def test_dormant_agent_without_supervisor_decision_cannot_be_recovered(self):
         from age_new.domain.agents import AgentTransitionCause
 
         task_id, old_agent_id, _, _, lease = self.create_running_task(
@@ -290,11 +290,43 @@ class TaskRecoveryCoordinatorTests(unittest.TestCase):
         )
         self.now = lease.expires_at + timedelta(seconds=1)
         TaskLeaseManager(self.database, clock=lambda: self.now).expire_due()
-        self.agent_runtime.return_to_dormant(
-            old_agent_id,
-            task_id,
-            cause=AgentTransitionCause.TASK_DETACHED,
-        )
+        with self.database.transaction() as unit_of_work:
+            events = unit_of_work.events.list_for_task(
+                unit_of_work.connection, task_id,
+            )
+            expiry_event = next(
+                item for item in events if item.event_type == "task.lease_expired"
+            )
+            current_agent = unit_of_work.get_agent(old_agent_id)
+            cause = AgentTransitionCause.TASK_LEASE_EXPIRED
+            dormant = current_agent.agent.transition(
+                AgentState.DORMANT,
+                cause=cause,
+                at=self.now,
+                task_id=task_id,
+            )
+            agent_event = DomainEvent.now(
+                event_type="agent.state_changed",
+                sequence=unit_of_work.next_task_event_sequence(task_id),
+                payload={
+                    "state": dormant.state.value,
+                    "version": dormant.version,
+                    "cause": cause.value,
+                },
+                workspace_id=self.workspace_id,
+                tab_id=dormant.contract.tab_id,
+                conversation_id=dormant.contract.conversation_id,
+                task_id=task_id,
+                agent_id=old_agent_id,
+                causation_id=expiry_event.event_id,
+            )
+            unit_of_work.update_agent(
+                dormant,
+                agent_event,
+                expected_version=current_agent.version,
+                cause=cause,
+                task_id=task_id,
+            )
 
         with self.assertRaisesRegex(
             TaskRecoveryBlocked,
