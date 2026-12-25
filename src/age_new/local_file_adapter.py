@@ -1,6 +1,7 @@
 """Fail-closed, root-confined local workspace file adapter."""
 from __future__ import annotations
 
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass
 from hashlib import sha256
 import errno
@@ -105,6 +106,7 @@ class LocalWorkspaceFileAdapter:
         *,
         expected_request_sha256: str,
         before_publish: Callable[[], None],
+        publication_guard: Callable[[], AbstractContextManager[object]] | None = None,
     ) -> FileWriteResult:
         parts = self._parts(relative_path)
         if not isinstance(payload, bytes):
@@ -120,6 +122,8 @@ class LocalWorkspaceFileAdapter:
             raise WorkspaceFileIntegrityError("policy/operation request digest does not match path and payload")
         if not callable(before_publish):
             raise TypeError("before_publish must be a trusted policy/lease revalidation callback")
+        if publication_guard is not None and not callable(publication_guard):
+            raise TypeError("publication_guard must be a trusted context-manager factory")
         self._ensure_open()
         digest = sha256(payload).hexdigest()
         before_publish()
@@ -148,27 +152,31 @@ class LocalWorkspaceFileAdapter:
             finally:
                 os.close(file_fd)
 
-            # The final policy/fencing check is adjacent to atomic publication.
-            before_publish()
-            try:
-                os.link(
-                    temporary_name,
-                    name,
-                    src_dir_fd=parent_fd,
-                    dst_dir_fd=parent_fd,
-                    follow_symlinks=False,
-                )
-            except FileExistsError:
-                existing = self._existing_result(
-                    parent_fd, name, relative_path, digest, len(payload), request_digest,
-                )
-                if existing is None:
-                    raise WorkspaceFileConflict("workspace target appeared during publication")
-                return existing
+            # A lease-backed caller holds the authoritative fencing transaction
+            # through link publication and directory durability. A callback alone
+            # cannot close the check-to-syscall race.
+            guard = publication_guard() if publication_guard is not None else nullcontext()
+            with guard:
+                before_publish()
+                try:
+                    os.link(
+                        temporary_name,
+                        name,
+                        src_dir_fd=parent_fd,
+                        dst_dir_fd=parent_fd,
+                        follow_symlinks=False,
+                    )
+                except FileExistsError:
+                    existing = self._existing_result(
+                        parent_fd, name, relative_path, digest, len(payload), request_digest,
+                    )
+                    if existing is None:
+                        raise WorkspaceFileConflict("workspace target appeared during publication")
+                    return existing
 
-            os.unlink(temporary_name, dir_fd=parent_fd)
-            temporary_created = False
-            os.fsync(parent_fd)
+                os.unlink(temporary_name, dir_fd=parent_fd)
+                temporary_created = False
+                os.fsync(parent_fd)
             return FileWriteResult(relative_path, digest, len(payload), request_digest, True)
         finally:
             if temporary_created:
