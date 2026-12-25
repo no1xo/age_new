@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from enum import StrEnum
 
-from age_new.domain.ids import TaskId, WorkflowId, WorkspaceId
+from age_new.domain.ids import CheckpointId, TaskId, WorkflowId, WorkspaceId
 from age_new.domain.tasks import TaskState
 from age_new.persistence.database import SQLiteDatabase
 from age_new.persistence.recovery import (
