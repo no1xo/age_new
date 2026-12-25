@@ -183,6 +183,8 @@ class LocalFilesystemArtifactStorage:
             info = os.fstat(descriptor)
             if not stat.S_ISREG(info.st_mode):
                 raise ArtifactIntegrityError("artifact object is not a regular file")
+            if info.st_nlink != 1:
+                raise ArtifactIntegrityError("artifact object has unexpected hard links")
             if info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) & 0o022:
                 raise ArtifactIntegrityError(
                     "artifact object must be owned by the service user and not group/world writable"
@@ -269,6 +271,9 @@ class LocalFilesystemArtifactStorage:
         try:
             descriptor = os.open(path, flags)
         except FileNotFoundError:
+            # A prior attempt may have unlinked the object but failed before
+            # directory fsync. Re-sync the namespace before accepting absence.
+            self._fsync_directory(path.parent)
             return False
         except OSError as exc:
             raise ArtifactIntegrityError("artifact object cannot be opened safely for purge") from exc
@@ -301,6 +306,7 @@ class LocalFilesystemArtifactStorage:
                 or not stat.S_ISREG(current.st_mode)
                 or current.st_dev != info.st_dev
                 or current.st_ino != info.st_ino
+                or current.st_nlink != 1
             ):
                 raise ArtifactIntegrityError("artifact path changed during purge verification")
             os.unlink(path)
