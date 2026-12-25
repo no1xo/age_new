@@ -173,6 +173,26 @@ class AgentRepository:
         )
         return AgentRecord(agent=agent, version=row["version"])
 
+    def find_primary_for_conversation(
+        self,
+        connection: sqlite3.Connection,
+        workspace_id: WorkspaceId,
+        conversation_id: ConversationId,
+    ) -> AgentRecord | None:
+        if not isinstance(workspace_id, WorkspaceId):
+            raise TypeError("workspace_id must be WorkspaceId")
+        if not isinstance(conversation_id, ConversationId):
+            raise TypeError("conversation_id must be ConversationId")
+        row = connection.execute(
+            """
+            SELECT agent_id FROM agents
+            WHERE workspace_id = ? AND conversation_id = ?
+              AND is_primary = 1 AND state <> 'terminated'
+            """,
+            (str(workspace_id), str(conversation_id)),
+        ).fetchone()
+        return self.get(connection, AgentId(row["agent_id"])) if row is not None else None
+
     def list_for_conversation(
         self,
         connection: sqlite3.Connection,
