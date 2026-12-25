@@ -78,7 +78,7 @@ The process initializes SQLite, replays and validates the journal, and verifies/
 
 ## Automated deployment smoke test
 
-GitHub-hosted CI runs `bash scripts/test-docker-compose.sh` on a Linux runner. The test uses an isolated Compose project name and a dedicated non-default loopback port. It validates the Compose model, builds the image, bootstraps a fresh tombstone journal, starts the actual ingress, checks the configured non-root/read-only/host-network properties, verifies the listener and durable DB/journal files, restarts the container, and repeats the runtime checks.
+GitHub-hosted CI runs `bash scripts/test-docker-compose.sh` on a Linux runner. The test uses an isolated Compose project name and a dedicated non-default loopback port. It validates the Compose model, builds the image, bootstraps a fresh tombstone journal, starts the actual ingress, checks the configured non-root/read-only/host-network properties, verifies the listener and durable DB/journal files, submits a synthetic authenticated browser observation, verifies its Event Store and active Context Graph receipt, restarts the container, and confirms the event/projection remain durable.
 
 The script refuses to overwrite an existing `.env` and removes only its uniquely named CI Compose project's containers and volumes. It validates SQLite integrity and the tombstone journal/head anchor before and after restart. It does not test host power-loss behavior, off-host backup recovery, physical purge, browser-extension pairing, or production storage durability. Those remain deployment acceptance exercises.
 
