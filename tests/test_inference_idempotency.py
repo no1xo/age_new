@@ -91,11 +91,11 @@ class InferenceIdempotencyTests(unittest.TestCase):
             self.rate_limited, self.store, clock=lambda: self.clock.wall,
         )
 
-    def dispatch(self, request=None, reservations=None):
+    def dispatch(self, request=None, reservations=None, task_scope_ref="task-1"):
         return self.dispatcher.dispatch(
             request or self.request,
             reservations or (self.reservation,),
-            task_scope_ref="task-1",
+            task_scope_ref=task_scope_ref,
         )
 
     def test_completed_duplicate_reuses_result_without_new_provider_call_or_quota_charge(self):
@@ -121,6 +121,18 @@ class InferenceIdempotencyTests(unittest.TestCase):
         )
         with self.assertRaises(IdempotencyConflict):
             self.dispatch(changed)
+        self.assertEqual(self.provider.calls, 1)
+
+    def test_task_scope_and_quota_policy_are_part_of_request_identity(self):
+        self.dispatch()
+        with self.assertRaises(IdempotencyConflict):
+            self.dispatch(task_scope_ref="task-2")
+        changed_policy = QuotaReservation(
+            self.reservation.scope,
+            RateLimitPolicy(max_concurrent=2, requests_per_minute=9, tokens_per_minute=100),
+        )
+        with self.assertRaises(IdempotencyConflict):
+            self.dispatch(reservations=(changed_policy,))
         self.assertEqual(self.provider.calls, 1)
 
     def test_unknown_provider_outcome_fails_closed(self):
@@ -166,7 +178,6 @@ class InferenceIdempotencyTests(unittest.TestCase):
             release.wait(timeout=2)
             return original_generate(descriptor, request)
         self.provider.generate = blocking_generate
-        errors = []
         worker = threading.Thread(
             target=lambda: self.dispatch()
         )
