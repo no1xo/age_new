@@ -619,6 +619,63 @@ class SQLiteUnitOfWork:
             )
         return record
 
+    def update_task_after_expired_lease(
+        self,
+        task: Task,
+        event: DomainEvent,
+        *,
+        expected_version: int,
+        lease_id: LeaseId,
+        now: datetime,
+        outbox_destinations: tuple[str, ...] = (),
+    ) -> TaskRecord:
+        """Apply only the two explicit recovery transitions under an expired lease."""
+        self._validate_task_event(task, event)
+        if not isinstance(lease_id, LeaseId):
+            raise TypeError("lease_id must be LeaseId")
+        if not isinstance(now, datetime) or now.tzinfo is None or now.utcoffset() is None:
+            raise ValueError("recovery time must be timezone-aware")
+        now = now.astimezone(timezone.utc)
+        current = self._tasks.get(self.connection, task.contract.task_id)
+        if current is None:
+            raise KeyError("task does not exist")
+        lease_record = self._task_leases.get(self.connection, lease_id)
+        if lease_record is None:
+            raise ValueError("recovery lease does not exist")
+        lease = lease_record.lease
+        if lease.status is not LeaseStatus.EXPIRED or now < lease.expires_at:
+            raise ValueError("recovery requires a durably expired Task lease")
+        if (
+            lease.task_id != current.task.contract.task_id
+            or lease.agent_id != current.task.assigned_agent_id
+            or lease.attempt_id != current.task.attempt_id
+            or lease.execution_session_id != current.task.execution_session_id
+        ):
+            raise ValueError("expired lease does not match current Task ownership")
+        if (
+            task.assigned_agent_id != current.task.assigned_agent_id
+            or task.attempt_id != current.task.attempt_id
+            or task.execution_session_id != current.task.execution_session_id
+        ):
+            raise ValueError("recovery transitions must preserve prior ownership until reconciliation")
+        execution_states = {
+            TaskState.ASSIGNED, TaskState.RUNNING,
+            TaskState.CHECKPOINTING, TaskState.RECOVERING,
+        }
+        if current.task.state not in execution_states:
+            raise ValueError("Task is not in a recoverable execution state")
+        if current.task.state is TaskState.RECOVERING:
+            if task.state is not TaskState.READY:
+                raise ValueError("RECOVERING Task may only transition to READY during preparation")
+        elif task.state is not TaskState.RECOVERING:
+            raise ValueError("expired execution Task must enter RECOVERING before READY")
+        record = self._tasks.update(
+            self.connection, task, expected_version=expected_version,
+        )
+        self.events.append(self.connection, event)
+        self._enqueue_destinations(event.event_id, outbox_destinations)
+        return record
+
     def get_task(self, task_id: TaskId) -> TaskRecord | None:
         return self._tasks.get(self.connection, task_id)
 
