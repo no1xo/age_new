@@ -216,6 +216,12 @@ class TaskLeaseManager:
                 unit_of_work.append_event(
                     event, outbox_destinations=outbox_destinations,
                 )
+                unit_of_work.revoke_resource_leases_for_task(
+                    expired.task_id,
+                    at=now,
+                    reason="task_lease_expired",
+                    outbox_destinations=outbox_destinations,
+                )
                 expired_records.append(updated)
         return tuple(expired_records)
 
