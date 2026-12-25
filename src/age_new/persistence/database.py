@@ -61,8 +61,14 @@ class SQLiteDatabase:
                 raise TypeError("tombstone_journal must be TombstoneJournal")
             if tombstone_journal.path.resolve() == self.path.resolve():
                 raise ValueError("tombstone journal must not be the SQLite database file")
-            if tombstone_journal.path.parent.resolve() == self.path.parent.resolve():
-                raise ValueError("tombstone journal must be outside the SQLite database directory")
+            journal_parent = tombstone_journal.path.parent.resolve()
+            database_parent = self.path.parent.resolve()
+            if (
+                journal_parent == database_parent
+                or journal_parent.is_relative_to(database_parent)
+                or database_parent.is_relative_to(journal_parent)
+            ):
+                raise ValueError("tombstone journal directory must be separate from the SQLite database directory")
         self.tombstone_journal = tombstone_journal
         self._initialized = False
         self._validate_migration_catalog(MIGRATIONS)
