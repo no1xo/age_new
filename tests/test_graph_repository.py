@@ -110,12 +110,20 @@ class GraphRepositoryTests(unittest.TestCase):
     def test_graph_records_are_append_only(self):
         with self.database.transaction() as uow:
             uow.graph.add_node(uow.connection, self.node_a)
+            generation_id = uow.graph.active_generation_id(uow.connection)
         with self.assertRaises(sqlite3.IntegrityError):
             with self.database.transaction() as uow:
-                uow.connection.execute("UPDATE graph_nodes SET lifecycle_state = 'tombstoned' WHERE node_id = 'node-a'")
+                uow.connection.execute(
+                    "UPDATE graph_generation_nodes SET lifecycle_state = 'tombstoned' "
+                    "WHERE generation_id = ? AND node_id = 'node-a'",
+                    (generation_id,),
+                )
         with self.assertRaises(sqlite3.IntegrityError):
             with self.database.transaction() as uow:
-                uow.connection.execute("DELETE FROM graph_nodes WHERE node_id = 'node-a'")
+                uow.connection.execute(
+                    "DELETE FROM graph_generation_nodes WHERE generation_id = ? AND node_id = 'node-a'",
+                    (generation_id,),
+                )
 
     def test_graph_writes_require_transaction(self):
         connection = self.database._connect()
