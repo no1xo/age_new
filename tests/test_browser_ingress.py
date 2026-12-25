@@ -1,7 +1,9 @@
 import json
+import os
 import tempfile
 import threading
 import unittest
+from unittest.mock import Mock, patch
 import urllib.error
 import urllib.request
 from datetime import datetime, timezone
@@ -13,6 +15,7 @@ from age_new.browser_ingress import (
     BrowserObservationProjectionBuilder,
     _recover_context_graph_before_serving,
     create_browser_ingress_server,
+    main,
 )
 from age_new.persistence import GraphProjectionRebuilder, SQLiteDatabase
 from age_new.domain.ids import AgentId, ConversationId, PageId, TabId, WorkspaceId
@@ -292,6 +295,33 @@ class BrowserObservationIngressTests(unittest.TestCase):
         self.assertEqual(rebuilt_counts, {
             "Workspace": 1, "BrowserTab": 1, "Page": 1, "Observation": 2,
         })
+
+    def test_startup_does_not_bind_http_server_when_graph_recovery_fails(self):
+        environment = {
+            "AGE_NEW_DB_PATH": "/tmp/age-new-test.sqlite3",
+            "AGE_NEW_TOMBSTONE_JOURNAL_PATH": "/tmp/age-new-test/tombstones.jsonl",
+            "AGE_NEW_EXTENSION_ID": "a" * 32,
+            "AGE_NEW_BROWSER_BRIDGE_TOKEN": "b" * 48,
+            "AGE_NEW_WORKSPACE_ID": "workspace-test",
+        }
+        database = Mock()
+        rebuilder = Mock()
+        rebuilder.is_current.return_value = False
+        rebuilder.rebuild.side_effect = RuntimeError("projection replay failed")
+
+        with (
+            patch.dict(os.environ, environment, clear=False),
+            patch("age_new.browser_ingress.TombstoneJournal"),
+            patch("age_new.browser_ingress.SQLiteDatabase", return_value=database),
+            patch("age_new.browser_ingress.GraphProjectionRebuilder", return_value=rebuilder),
+            patch("age_new.browser_ingress.create_browser_ingress_server") as create_server,
+        ):
+            with self.assertRaisesRegex(RuntimeError, "projection replay failed"):
+                main()
+
+        database.initialize.assert_called_once()
+        rebuilder.rebuild.assert_called_once()
+        create_server.assert_not_called()
 
     def test_loopback_http_ingress_persists_and_rebuilds_context_graph(self):
         server = create_browser_ingress_server(
