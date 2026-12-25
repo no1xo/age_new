@@ -2,7 +2,8 @@
 
 Object bytes must already be durably published and verified by ArtifactStorage
 before register_object() is called. This catalog does not authorize reads or
-perform storage I/O, retention evaluation, backup pinning, or physical purge.
+perform storage I/O, retention evaluation, backup pinning, or physical purge;
+those operations are owned by their separate service components.
 """
 from __future__ import annotations
 
