@@ -126,12 +126,10 @@ class GraphProjectionRebuilder:
                        LEFT JOIN graph_generation_receipts r
                          ON r.generation_id = ?
                         AND r.event_id = e.event_id
-                        AND r.projection_name = ?
-                        AND r.projection_version = ?
                        WHERE r.event_id IS NULL
                        ORDER BY e.rowid ASC
                        LIMIT ?""",
-                    (generation_id, projection_name, projection_version, page_size),
+                    (generation_id, page_size),
                 ).fetchall()
                 if not rows:
                     return
@@ -140,11 +138,7 @@ class GraphProjectionRebuilder:
                     batch = builder(event)
                     if not isinstance(batch, GraphProjectionBatch):
                         raise TypeError("projection builder must return GraphProjectionBatch")
-                    if (
-                        batch.event_id != event.event_id
-                        or batch.projection_name != projection_name
-                        or batch.projection_version != projection_version
-                    ):
+                    if batch.event_id != event.event_id:
                         raise ProjectionGenerationError(
                             "projection builder returned a batch outside the rebuild contract"
                         )
@@ -173,23 +167,23 @@ class GraphProjectionRebuilder:
                 "SELECT COUNT(*) AS count, COALESCE(MAX(rowid), 0) AS watermark FROM events"
             ).fetchone()
             receipt_state = connection.execute(
-                """SELECT COUNT(*) AS count FROM graph_generation_receipts
-                   WHERE generation_id = ? AND projection_name = ?
-                     AND projection_version = ?""",
-                (generation_id, projection_name, projection_version),
+                """SELECT COUNT(DISTINCT event_id) AS count
+                   FROM graph_generation_receipts WHERE generation_id = ?""",
+                (generation_id,),
             ).fetchone()
             if receipt_state["count"] != event_state["count"]:
                 raise ProjectionGenerationIncomplete(
                     "candidate generation is missing one or more canonical event receipts"
                 )
             receipts = connection.execute(
-                """SELECT event_id, content_hash FROM graph_generation_receipts
-                   WHERE generation_id = ? AND projection_name = ?
-                     AND projection_version = ? ORDER BY event_id ASC""",
-                (generation_id, projection_name, projection_version),
+                """SELECT event_id, projection_name, projection_version, content_hash
+                   FROM graph_generation_receipts
+                   WHERE generation_id = ?
+                   ORDER BY event_id ASC, projection_name ASC, projection_version ASC""",
+                (generation_id,),
             ).fetchall()
             material = "\n".join(
-                f"{row['event_id']}:{row['content_hash']}" for row in receipts
+                f"{row['event_id']}:{row['projection_name']}:{row['projection_version']}:{row['content_hash']}" for row in receipts
             ).encode("utf-8")
             content_hash = sha256(material).hexdigest()
             old_active = connection.execute(
