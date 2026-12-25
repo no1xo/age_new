@@ -402,6 +402,40 @@ class SQLitePersistenceTests(unittest.TestCase):
         with self.assertRaisesRegex(BackupMetadataError, "UTC"):
             SQLiteBackupMetadata.from_json(non_utc_timestamp)
 
+    def test_backup_rolls_back_snapshot_when_metadata_publication_fails(self):
+        import os
+        from unittest.mock import patch
+        from age_new.persistence import create_sqlite_backup
+
+        backup_path = Path(self.temp_dir.name) / "publication-failure.sqlite3"
+        real_link = os.link
+        link_calls = 0
+
+        def fail_metadata_publication(source, destination):
+            nonlocal link_calls
+            link_calls += 1
+            if link_calls == 1:
+                return real_link(source, destination)
+            raise OSError("simulated metadata publication failure")
+
+        with patch(
+            "age_new.persistence.backup.os.link",
+            side_effect=fail_metadata_publication,
+        ):
+            with self.assertRaisesRegex(OSError, "metadata publication"):
+                create_sqlite_backup(
+                    self.database, backup_path, retention_class="test",
+                )
+
+        self.assertEqual(link_calls, 2)
+        self.assertFalse(backup_path.exists())
+        self.assertFalse(Path(str(backup_path) + ".metadata.json").exists())
+        leftovers = [
+            path.name for path in Path(self.temp_dir.name).iterdir()
+            if path.name.startswith((".age-new-backup-", ".age-new-backup-metadata-"))
+        ]
+        self.assertEqual(leftovers, [])
+
     def test_online_backup_and_isolated_restore_preserve_committed_state(self):
         from age_new.persistence import create_sqlite_backup, restore_sqlite_backup
 
