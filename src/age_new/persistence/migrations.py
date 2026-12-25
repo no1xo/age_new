@@ -437,4 +437,27 @@ MIGRATIONS = (
             "CREATE INDEX task_leases_history_idx ON task_leases(task_id, fencing_token DESC)",
         ),
     ),
+
+    Migration(
+        version=11,
+        migration_id="011_supervisor_event_inbox",
+        statements=(
+            """
+            CREATE TABLE supervisor_inbox (
+                event_id TEXT PRIMARY KEY,
+                task_id TEXT NOT NULL,
+                event_sequence INTEGER NOT NULL CHECK (event_sequence >= 1),
+                observed_task_version INTEGER NOT NULL CHECK (observed_task_version >= 1),
+                task_state TEXT NOT NULL,
+                action TEXT NOT NULL,
+                reason TEXT NOT NULL,
+                ready_task_ids_json TEXT NOT NULL,
+                processed_at TEXT NOT NULL,
+                FOREIGN KEY (event_id) REFERENCES events(event_id) ON DELETE RESTRICT,
+                FOREIGN KEY (task_id) REFERENCES tasks(task_id) ON DELETE RESTRICT
+            )
+            """,
+            "CREATE INDEX supervisor_inbox_task_idx ON supervisor_inbox(task_id, event_sequence)",
+        ),
+    ),
 )
