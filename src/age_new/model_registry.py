@@ -8,7 +8,7 @@ from typing import Protocol
 import re
 
 from age_new.context_compiler import CompiledContext
-from age_new.ids import ModelId
+from age_new.domain.ids import ModelId
 from age_new.token_usage import TokenUsageRecord, TokenUsageSource
 
 

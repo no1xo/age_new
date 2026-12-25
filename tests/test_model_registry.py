@@ -2,7 +2,7 @@ import unittest
 from datetime import datetime, timezone
 
 from age_new.context_compiler import CompiledContext
-from age_new.ids import ModelId
+from age_new.domain.ids import ModelId
 from age_new.model_registry import (
     InferenceDispatcher, InferenceRequest, InferenceResponse,
     ModelCapability, ModelDescriptor, ModelModality, ModelRegistry,
