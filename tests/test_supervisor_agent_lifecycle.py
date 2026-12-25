@@ -9,10 +9,11 @@ from age_new.domain import (
     ExecutionSessionId, Task, TaskContract, TaskId, TaskState, TabId,
     WorkflowId, WorkspaceId,
 )
-from age_new.persistence import SQLiteDatabase, SupervisorAction
+from age_new.persistence import OutboxDispatcher, SQLiteDatabase, SupervisorAction
 from age_new.task_assignment import TaskAssignmentService
 from age_new.task_cancellation import TaskCancellationRegistry
-from age_new.task_supervisor import TaskSupervisor
+from age_new.task_leases import TaskLeaseManager
+from age_new.task_supervisor import TaskSupervisor, TaskSupervisorTransport
 
 
 class SupervisorAgentLifecycleTests(unittest.TestCase):
@@ -160,6 +161,52 @@ class SupervisorAgentLifecycleTests(unittest.TestCase):
         self.assertEqual(self.agent_runtime.get_agent(agent_id).agent.state, AgentState.DORMANT)
         self.assertTrue(token.is_cancelled)
         self.assertEqual(token.reason, "task_state_blocked")
+
+    def test_expired_lease_outbox_delivery_creates_recovery_candidate_without_resuming(self):
+        assignment = self.create_assigned_task("expired-recovery")
+        self.transition(assignment, TaskState.RUNNING, sequence_offset=1)
+        expiry_clock = assignment.lease.lease.expires_at + timedelta(seconds=1)
+        lease_manager = TaskLeaseManager(
+            self.database, clock=lambda: expiry_clock,
+        )
+        expired = lease_manager.expire_due(
+            limit=10,
+            outbox_destinations=(TaskSupervisorTransport.DESTINATION,),
+        )
+        self.assertEqual(len(expired), 1)
+        self.assertEqual(expired[0].lease.status.value, "expired")
+
+        with self.database.transaction() as unit_of_work:
+            events = unit_of_work.events.list_for_task(
+                unit_of_work.connection, assignment.task.task.contract.task_id,
+            )
+        expiry_event = next(
+            event for event in events if event.event_type == "task.lease_expired"
+        )
+        dispatcher = OutboxDispatcher(
+            self.database,
+            TaskSupervisorTransport(self.supervisor),
+            worker_id="recovery-supervisor-test",
+        )
+        dispatched = dispatcher.dispatch_once()
+        self.assertEqual(dispatched.claimed, 1)
+        self.assertEqual(dispatched.delivered, 1)
+
+        decision = self.supervisor.handle_event(expiry_event.event_id)
+        self.assertTrue(decision.duplicate)
+        self.assertEqual(
+            decision.decision.action, SupervisorAction.RECOVERY_CANDIDATE,
+        )
+        with self.database.transaction() as unit_of_work:
+            stored = unit_of_work.get_task(
+                assignment.task.task.contract.task_id,
+            )
+        # The Supervisor records a recovery decision; it never silently restarts work.
+        self.assertEqual(stored.task.state, TaskState.RUNNING)
+        self.assertEqual(
+            stored.task.assigned_agent_id,
+            assignment.agent.agent.contract.agent_id,
+        )
 
     def test_duplicate_task_event_does_not_repeat_agent_lifecycle_transition(self):
         assignment = self.create_assigned_task("duplicate")
