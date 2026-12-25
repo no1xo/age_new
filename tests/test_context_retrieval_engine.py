@@ -4,14 +4,14 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from age_new.domain import (
-    ContextQueryId, ContextRetrievalRequest, EvidenceGrade,
+    ContextQueryId, ContextRetrievalRequest, DomainEvent, EvidenceGrade,
     GraphEdgeId, GraphNodeId, WorkspaceId,
 )
 from age_new.domain.graph import (
     GraphEdge, GraphEdgeType, GraphLifecycleState, GraphNode, GraphNodeType,
     ScopeRef, ScopeType,
 )
-from age_new.persistence import SQLiteDatabase
+from age_new.persistence import GraphProjectionRebuilder, SQLiteDatabase
 
 
 class ContextRetrievalEngineTests(unittest.TestCase):
@@ -172,6 +172,56 @@ class ContextRetrievalEngineTests(unittest.TestCase):
             result = engine.retrieve(uow.connection, self.request(time_budget_ms=10))
         self.assertFalse(result.complete)
         self.assertEqual(result.incomplete_reason, "time_budget_exceeded")
+
+
+    def test_event_provenance_survives_restart_and_graph_rebuild(self):
+        workspace_id = WorkspaceId("provenance-workspace")
+        parent = DomainEvent.now(
+            event_type="task.created", sequence=1, payload={"state": "Created"},
+            workspace_id=workspace_id,
+        )
+        child = DomainEvent.now(
+            event_type="task.updated", sequence=2, payload={"state": "Running"},
+            workspace_id=workspace_id, parent_event_id=parent.event_id,
+        )
+        with self.database.transaction() as uow:
+            uow.append_event(parent)
+            uow.append_event(child)
+
+        restarted = SQLiteDatabase(self.database.path)
+        restarted.initialize()
+        self.database = restarted
+        rebuilt = GraphProjectionRebuilder(restarted).rebuild(
+            lambda event: (), builder_version=2, page_size=1,
+        )
+        self.assertEqual(rebuilt.source_event_count, 2)
+
+        scope = ScopeRef(ScopeType.WORKSPACE, workspace_id)
+        with restarted.transaction() as uow:
+            nodes = uow.graph.list_nodes(uow.connection, scope)
+            child_node = next(
+                node for node in nodes
+                if node.canonical_ref == f"event:{child.event_id}"
+            )
+            result = uow.retrieve_context(self.request(
+                scopes=(scope,), root_node_ids=(child_node.node_id,),
+            ))
+
+        self.assertTrue(result.complete)
+        self.assertEqual(
+            [fact.node.canonical_ref for fact in result.facts],
+            [f"event:{child.event_id}", f"event:{parent.event_id}"],
+        )
+        parent_fact = result.facts[1]
+        self.assertTrue(parent_fact.evidence_backed)
+        self.assertEqual(
+            [edge.source_ref for edge in parent_fact.path_edges],
+            [f"event:{child.event_id}"],
+        )
+        self.assertEqual(
+            [evidence.source_ref for evidence in parent_fact.evidence_refs],
+            [f"event:{child.event_id}"],
+        )
 
 
 if __name__ == "__main__":
