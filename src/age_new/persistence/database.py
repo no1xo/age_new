@@ -667,8 +667,13 @@ class SQLiteUnitOfWork:
         if current.task.state is TaskState.RECOVERING:
             if task.state is not TaskState.READY:
                 raise ValueError("RECOVERING Task may only transition to READY during preparation")
-        elif task.state is not TaskState.RECOVERING:
-            raise ValueError("expired execution Task must enter RECOVERING before READY")
+            if event.event_type != "task.state_changed":
+                raise ValueError("RECOVERING to READY must append a task.state_changed event")
+        else:
+            if task.state is not TaskState.RECOVERING:
+                raise ValueError("expired execution Task must enter RECOVERING before READY")
+            if event.event_type != "task.recovery_started":
+                raise ValueError("entering RECOVERING must append a task.recovery_started event")
         record = self._tasks.update(
             self.connection, task, expected_version=expected_version,
         )
