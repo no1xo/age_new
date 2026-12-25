@@ -6,7 +6,7 @@ from pathlib import Path
 
 from age_new.domain import DomainEvent, EventId, EvidenceGrade, GraphEdgeId, GraphNodeId, TaskId, WorkspaceId
 from age_new.domain.graph import GraphEdge, GraphEdgeType, GraphNode, GraphNodeType, ScopeRef, ScopeType
-from age_new.persistence import GraphProjectionBatch, GraphProjectionConflict, SQLiteDatabase
+from age_new.persistence import (\n    GraphProjectionBatch, GraphProjectionConflict, GraphProjectionRebuilder,\n    ProjectionGenerationError, SQLiteDatabase,\n)
 
 
 class GraphProjectionTests(unittest.TestCase):
@@ -87,6 +87,71 @@ class GraphProjectionTests(unittest.TestCase):
         with self.database.transaction() as uow:
             count = uow.connection.execute("SELECT COUNT(*) FROM graph_projection_receipts").fetchone()[0]
             self.assertEqual(count, 2)
+
+    def test_rebuild_activates_a_complete_isolated_generation(self):
+        second_event = DomainEvent.now(
+            event_type="page.observed", sequence=2, payload={"page_id": "page-2"},
+        )
+        with self.database.transaction() as uow:
+            uow.append_event(self.event)
+            uow.append_event(second_event)
+            uow.apply_graph_projection(self.batch())
+        with self.database.transaction() as uow:
+            old_generation = uow.graph.active_generation_id(uow.connection)
+
+        rebuilt_node = GraphNode(
+            GraphNodeId("node-rebuilt"), GraphNodeType.OBSERVATION, 1,
+            "observation:rebuilt", self.scope, self.now, self.now,
+        )
+
+        def builder(event):
+            if event.event_id == self.event.event_id:
+                return GraphProjectionBatch(
+                    event.event_id, "context-graph", 1,
+                    nodes=(rebuilt_node,), edges=(),
+                )
+            return GraphProjectionBatch(
+                event.event_id, "context-graph", 1, nodes=(), edges=(),
+            )
+
+        result = GraphProjectionRebuilder(self.database).rebuild(builder, page_size=1)
+        self.assertEqual(result.state, "active")
+        self.assertEqual(result.source_event_count, 2)
+        self.assertEqual(len(result.content_hash), 64)
+        with self.database.transaction() as uow:
+            self.assertEqual(uow.graph.active_generation_id(uow.connection), result.generation_id)
+            self.assertEqual(uow.graph.get_node(uow.connection, rebuilt_node.node_id), rebuilt_node)
+            self.assertIsNone(uow.graph.get_node(uow.connection, self.node_a.node_id))
+            old_node = uow.graph.get_node(
+                uow.connection, self.node_a.node_id, generation_id=old_generation,
+            )
+            self.assertEqual(old_node, self.node_a)
+            old_state = uow.connection.execute(
+                "SELECT state FROM graph_projection_generations WHERE generation_id = ?",
+                (old_generation,),
+            ).fetchone()["state"]
+            self.assertEqual(old_state, "retired")
+
+    def test_failed_rebuild_does_not_switch_active_generation(self):
+        with self.database.transaction() as uow:
+            uow.append_event(self.event)
+            old_generation = uow.graph.active_generation_id(uow.connection)
+
+        def invalid_builder(event):
+            return GraphProjectionBatch(
+                EventId("wrong-event"), "context-graph", 1, nodes=(), edges=(),
+            )
+
+        with self.assertRaises(ProjectionGenerationError):
+            GraphProjectionRebuilder(self.database).rebuild(invalid_builder)
+        with self.database.transaction() as uow:
+            self.assertEqual(uow.graph.active_generation_id(uow.connection), old_generation)
+            candidate = uow.connection.execute(
+                "SELECT generation_id, state FROM graph_projection_generations "
+                "WHERE state = 'building' AND projection_name = 'context-graph'"
+            ).fetchone()
+            self.assertIsNotNone(candidate)
+            self.assertEqual(candidate["state"], "building")
 
     def test_projection_writes_require_transaction(self):
         connection = self.database._connect()
