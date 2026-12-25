@@ -28,7 +28,7 @@ from .operation_journal import (
 )
 from .task_repository import TaskRecord
 from .agent_repository import AgentRecord
-from .tombstone_journal import TombstoneJournal, TombstoneJournalError
+from .tombstone_journal import (\n    TombstoneJournal, TombstoneJournalError, replay_tombstone_journal,\n)
 
 
 class MigrationError(RuntimeError):
@@ -154,6 +154,12 @@ class SQLiteDatabase:
             raise
         finally:
             connection.close()
+        if self.tombstone_journal is not None:
+            try:
+                replay_tombstone_journal(self, self.tombstone_journal)
+            except BaseException:
+                self._initialized = False
+                raise
 
     @contextmanager
     def transaction(self) -> Iterator[SQLiteUnitOfWork]:
