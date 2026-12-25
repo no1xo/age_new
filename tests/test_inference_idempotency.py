@@ -136,10 +136,14 @@ class InferenceIdempotencyTests(unittest.TestCase):
         self.assertEqual(self.provider.calls, 2)
 
     def test_quota_rejection_does_not_poison_idempotency_identity(self):
-        lease = self.manager.acquire((self.reservation,), estimated_tokens=1)
+        leases = (
+            self.manager.acquire((self.reservation,), estimated_tokens=1),
+            self.manager.acquire((self.reservation,), estimated_tokens=1),
+        )
         with self.assertRaises(QuotaExceeded):
             self.dispatcher.dispatch(self.request, (self.reservation,))
-        self.manager.release(lease, actual_tokens=1)
+        for lease in leases:
+            self.manager.release(lease, actual_tokens=1)
         result = self.dispatcher.dispatch(self.request, (self.reservation,))
         self.assertFalse(result.replayed)
         self.assertEqual(self.provider.calls, 1)
