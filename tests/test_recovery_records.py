@@ -514,7 +514,7 @@ class DurableRecoveryRecordTests(unittest.TestCase):
             )
             unit.connection.execute(
                 "UPDATE artifact_purge_jobs SET state = 'deleting', deletion_started_at = ? WHERE job_id = ?",
-                (self.now.isoformat(), job_id),
+                (datetime(2026, 12, 25, tzinfo=timezone.utc).isoformat(), job_id),
             )
             unit.connection.execute(
                 "UPDATE artifact_objects SET state = 'purged' WHERE sha256 = ?",
@@ -522,7 +522,7 @@ class DurableRecoveryRecordTests(unittest.TestCase):
             )
             unit.connection.execute(
                 "UPDATE artifact_purge_jobs SET state = 'completed', completed_at = ? WHERE job_id = ?",
-                (self.now.isoformat(), job_id),
+                (datetime(2026, 12, 25, tzinfo=timezone.utc).isoformat(), job_id),
             )
             record, changed = unit.complete_operation(
                 intent.operation_id, OperationStatus.SUCCEEDED,
