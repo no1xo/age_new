@@ -294,11 +294,11 @@ class TombstoneJournal:
             fcntl.flock(stream.fileno(), fcntl.LOCK_SH)
             try:
                 data = stream.read()
+                entries = self._decode(data)
+                self._validate_head(entries)
+                return entries
             finally:
                 fcntl.flock(stream.fileno(), fcntl.LOCK_UN)
-        entries = self._decode(data)
-        self._validate_head(entries)
-        return entries
 
     def append(
         self, tombstone: MemoryRecord, event: DomainEvent,
