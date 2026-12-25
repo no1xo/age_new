@@ -262,7 +262,7 @@ class ArtifactPurgeWorkerTests(unittest.TestCase):
         ):
             self.worker.run_once(now=self.now, max_objects=1)
 
-        lock = ArtifactMaintenanceLock(self.database)
+        lock = ArtifactMaintenanceLock(self.maintenance_database)
         with self.assertRaisesRegex(ArtifactMaintenanceError, "physical purge is in progress"):
             lock.acquire(catalog_database=self.database, now=self.now + timedelta(seconds=1))
         self.assertEqual(self.state(artifact), (ArtifactObjectState.PURGE_PENDING, "deleting"))
@@ -274,7 +274,7 @@ class ArtifactPurgeWorkerTests(unittest.TestCase):
 
     def test_maintenance_lock_is_owner_bound_and_stale_lock_fails_closed(self):
         lock = ArtifactMaintenanceLock(self.database)
-        owner = lock.acquire(now=self.now)
+        owner = lock.acquire(catalog_database=self.database, now=self.now)
         with self.assertRaisesRegex(ArtifactMaintenanceError, "not held by this owner"):
             lock.release("another-owner")
         with self.assertRaises(ArtifactMaintenanceError):
