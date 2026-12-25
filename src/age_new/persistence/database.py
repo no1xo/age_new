@@ -1119,7 +1119,7 @@ class SQLiteUnitOfWork:
                 error_code=error_code,
                 event_sequence=event.sequence,
             )
-            if record.result_ref is not None:
+            if changed and record.result_ref is not None:
                 self._register_artifact_reference_uri(
                     record.result_ref,
                     owner_type="operation",
