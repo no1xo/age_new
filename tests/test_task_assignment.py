@@ -1,0 +1,197 @@
+import tempfile
+import unittest
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+from age_new.agent_runtime import AgentRuntime
+from age_new.domain import (
+    AcceptanceCriterion, AgentState, ConversationId, DomainEvent,
+    ExecutionSessionId, AttemptId, Task, TaskContract, TaskId,
+    TaskState, TabId, WorkflowId, WorkspaceId,
+)
+from age_new.domain.leases import LeaseStatus
+from age_new.persistence import SQLiteDatabase
+from age_new.task_assignment import (
+    AgentUnavailable, TaskAlreadyOwned, TaskAssignmentDeadlineExpired,
+    TaskAssignmentService, TaskNotAdmissible,
+)
+
+
+class TaskAssignmentServiceTests(unittest.TestCase):
+    def setUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.database = SQLiteDatabase(Path(self.temp_dir.name) / "assignment.sqlite3")
+        self.database.initialize()
+        self.now = datetime.now(timezone.utc)
+        self.workspace_id = WorkspaceId("workspace-1")
+        self.workflow_id = WorkflowId("workflow-1")
+        self.agent_runtime = AgentRuntime(self.database)
+        self.service = TaskAssignmentService(
+            self.database, clock=lambda: self.now, max_lease_ttl_seconds=120,
+        )
+
+    def tearDown(self):
+        self.temp_dir.cleanup()
+
+    def create_agent(self, suffix="1", *, workspace_id=None):
+        record = self.agent_runtime.ensure_primary_agent(
+            workspace_id or self.workspace_id,
+            TabId(f"tab-{suffix}"),
+            ConversationId(f"conversation-{suffix}"),
+        )
+        return record.agent.contract.agent_id
+
+    def make_task(self, task_id, *, dependencies=(), deadline=None):
+        return Task(
+            TaskContract(
+                task_id=TaskId(task_id),
+                workspace_id=self.workspace_id,
+                goal=f"Assign {task_id}",
+                scope="Atomic assignment tests",
+                acceptance_criteria=(
+                    AcceptanceCriterion("required", "Task completes", ("test",)),
+                ),
+                deadline=deadline,
+            ),
+            workflow_id=self.workflow_id,
+            dependencies=tuple(TaskId(item) for item in dependencies),
+        )
+
+    def create_task(self, task):
+        with self.database.transaction() as unit_of_work:
+            unit_of_work.create_task(
+                task,
+                DomainEvent.now(
+                    event_type="task.created", sequence=1,
+                    payload={"state": task.state.value},
+                    task_id=task.contract.task_id,
+                    workspace_id=self.workspace_id,
+                ),
+            )
+        return task
+
+    def transition(self, task, state):
+        with self.database.transaction() as unit_of_work:
+            current = unit_of_work.get_task(task.contract.task_id)
+            updated = current.task.transition(state, at=self.now)
+            event = DomainEvent.now(
+                event_type="task.state_changed",
+                sequence=unit_of_work.next_task_event_sequence(task.contract.task_id),
+                payload={"state": updated.state.value},
+                task_id=task.contract.task_id,
+                workspace_id=self.workspace_id,
+            )
+            unit_of_work.update_task(
+                updated, event, expected_version=current.version,
+            )
+        return updated
+
+    def create_ready_task(self, task_id, *, dependencies=(), deadline=None):
+        task = self.create_task(self.make_task(
+            task_id, dependencies=dependencies, deadline=deadline,
+        ))
+        task = self.transition(task, TaskState.PLANNED)
+        return self.transition(task, TaskState.READY)
+
+    def assign(self, task, agent_id, *, suffix="1", ttl=30):
+        return self.service.assign(
+            task.contract.task_id,
+            agent_id,
+            AttemptId(f"attempt-{suffix}"),
+            ExecutionSessionId(f"session-{suffix}"),
+            lease_ttl_seconds=ttl,
+        )
+
+    def test_assignment_atomically_queues_assigns_activates_and_fences_task(self):
+        agent_id = self.create_agent()
+        task = self.create_ready_task("task-1")
+        result = self.assign(task, agent_id)
+        self.assertEqual(result.task.task.state, TaskState.ASSIGNED)
+        self.assertEqual(result.task.task.assigned_agent_id, agent_id)
+        self.assertEqual(result.agent.agent.state, AgentState.ACTIVE)
+        self.assertEqual(result.lease.lease.status, LeaseStatus.ACTIVE)
+        self.assertEqual(result.lease.lease.fencing_token, 1)
+        with self.database.transaction() as unit_of_work:
+            events = unit_of_work.events.list_for_task(
+                unit_of_work.connection, task.contract.task_id,
+            )
+        self.assertEqual(
+            tuple(event.event_type for event in events[-4:]),
+            (
+                "task.state_changed",
+                "task.state_changed",
+                "agent.state_changed",
+                "task.lease_acquired",
+            ),
+        )
+
+    def test_assignment_rejects_task_that_is_not_ready(self):
+        agent_id = self.create_agent()
+        task = self.create_task(self.make_task("not-ready"))
+        with self.assertRaises(TaskNotAdmissible):
+            self.assign(task, agent_id)
+        self.assertEqual(self.agent_runtime.get_agent(agent_id).agent.state, AgentState.DORMANT)
+
+    def test_assignment_rejects_unsucceeded_dependencies(self):
+        parent = self.create_task(self.make_task("parent"))
+        child = self.create_ready_task("child", dependencies=("parent",))
+        agent_id = self.create_agent()
+        with self.assertRaisesRegex(TaskNotAdmissible, "dependencies"):
+            self.assign(child, agent_id)
+        self.assertEqual(self.agent_runtime.get_agent(agent_id).agent.state, AgentState.DORMANT)
+
+    def test_assignment_requires_same_workspace_and_dormant_agent(self):
+        task = self.create_ready_task("task-scope")
+        wrong_agent = self.create_agent("wrong", workspace_id=WorkspaceId("workspace-other"))
+        with self.assertRaises(AgentUnavailable):
+            self.assign(task, wrong_agent)
+        agent_id = self.create_agent("active")
+        self.agent_runtime.activate_for_task(agent_id, task.contract.task_id)
+        with self.assertRaises(AgentUnavailable):
+            self.assign(task, agent_id)
+
+    def test_assignment_cannot_duplicate_task_ownership(self):
+        agent_id = self.create_agent()
+        task = self.create_ready_task("task-duplicate")
+        first = self.assign(task, agent_id)
+        with self.assertRaises(TaskNotAdmissible):
+            self.assign(task, agent_id, suffix="second")
+        self.assertEqual(first.lease.lease.fencing_token, 1)
+        with self.database.transaction() as unit_of_work:
+            leases = unit_of_work.connection.execute(
+                "SELECT COUNT(*) AS count FROM task_leases WHERE task_id = ?",
+                (str(task.contract.task_id),),
+            ).fetchone()["count"]
+        self.assertEqual(leases, 1)
+
+    def test_agent_cannot_be_assigned_a_second_nonterminal_task(self):
+        agent_id = self.create_agent()
+        first = self.create_ready_task("first-task")
+        second = self.create_ready_task("second-task")
+        self.assign(first, agent_id)
+        with self.assertRaises(AgentUnavailable):
+            self.assign(second, agent_id)
+
+    def test_expired_task_deadline_is_rejected_without_mutation(self):
+        agent_id = self.create_agent()
+        task = self.create_ready_task(
+            "deadline-task", deadline=self.now - timedelta(seconds=1),
+        )
+        with self.assertRaises(TaskAssignmentDeadlineExpired):
+            self.assign(task, agent_id)
+        with self.database.transaction() as unit_of_work:
+            stored = unit_of_work.get_task(task.contract.task_id)
+        self.assertEqual(stored.task.state, TaskState.READY)
+
+    def test_lease_ttl_is_bounded_before_any_state_change(self):
+        agent_id = self.create_agent()
+        task = self.create_ready_task("ttl-task")
+        with self.assertRaises(ValueError):
+            self.assign(task, agent_id, ttl=121)
+        with self.database.transaction() as unit_of_work:
+            stored = unit_of_work.get_task(task.contract.task_id)
+        self.assertEqual(stored.task.state, TaskState.READY)
+
+
+if __name__ == "__main__":
+    unittest.main()
