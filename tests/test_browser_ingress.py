@@ -258,8 +258,11 @@ class BrowserObservationIngressTests(unittest.TestCase):
         next_payload["observed_at"] = datetime.now(timezone.utc).isoformat()
         self.accept(next_payload)
         with self.database.transaction() as unit:
+            generation_id = unit.graph.active_generation_id(unit.connection)
             count = unit.connection.execute(
-                "SELECT node_type, COUNT(*) AS n FROM graph_nodes GROUP BY node_type"
+                "SELECT node_type, COUNT(*) AS n FROM graph_generation_nodes "
+                "WHERE generation_id = ? GROUP BY node_type",
+                (generation_id,),
             ).fetchall()
             counts = {row["node_type"]: row["n"] for row in count}
             self.assertEqual(counts, {
