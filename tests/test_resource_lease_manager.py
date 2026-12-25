@@ -1,8 +1,10 @@
 import tempfile
+import threading
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from unittest.mock import patch
 
 from age_new.agent_runtime import AgentRuntime
 from age_new.domain import (
@@ -11,6 +13,7 @@ from age_new.domain import (
     Task, TaskContract, TaskId, TaskState, TabId, WorkspaceId,
 )
 from age_new.persistence import SQLiteDatabase
+from age_new.local_file_adapter import LocalWorkspaceFileAdapter
 from age_new.resource_lease_manager import (
     ResourceLeaseConflict, ResourceLeaseManager, ResourceLeaseRequest,
     StaleResourceLease,
@@ -100,6 +103,100 @@ class ResourceLeaseManagerTests(unittest.TestCase):
             request,
             ttl_seconds=ttl,
         )
+
+    def test_publication_guard_orders_file_publish_before_concurrent_lease_release(self):
+        assignment = self.assigned_task("publication-fence")
+        resource = self.acquire(
+            assignment,
+            self.request("publication-target", ResourceAccessMode.EXCLUSIVE),
+        )
+        task_lease = assignment.lease.lease
+        target_root = Path(self.temp_dir.name) / "workspace"
+        target_root.mkdir(mode=0o700)
+        adapter = LocalWorkspaceFileAdapter(target_root, max_file_bytes=1024)
+
+        release_started = threading.Event()
+        release_completed = threading.Event()
+        release_errors = []
+
+        def revoke_lease():
+            release_started.set()
+            try:
+                self.manager.release(resource.lease.lease_id, resource.lease.fencing_token)
+            except BaseException as error:
+                release_errors.append(error)
+            finally:
+                release_completed.set()
+
+        real_link = __import__("os").link
+
+        def race_release_at_publish(*args, **kwargs):
+            worker = threading.Thread(target=revoke_lease)
+            worker.start()
+            self.assertTrue(release_started.wait(2))
+            # The release uses an independent SQLite connection and must not
+            # commit while the publication guard owns BEGIN IMMEDIATE.
+            self.assertFalse(release_completed.wait(0.2))
+            result = real_link(*args, **kwargs)
+            worker.join(5)
+            self.assertFalse(worker.is_alive())
+            self.assertTrue(release_completed.is_set())
+            return result
+
+        payload = b"fenced-publication"
+        request_hash = adapter.write_request_sha256("result.bin", payload)
+        guard = lambda: self.manager.publication_guard(
+            resource.lease.lease_id,
+            resource.lease.fencing_token,
+            task_lease.lease_id,
+            task_lease.fencing_token,
+        )
+        try:
+            with patch("age_new.local_file_adapter.os.link", side_effect=race_release_at_publish):
+                result = adapter.write_file(
+                    "result.bin",
+                    payload,
+                    expected_request_sha256=request_hash,
+                    before_publish=lambda: None,
+                    publication_guard=guard,
+                )
+        finally:
+            adapter.close()
+
+        self.assertTrue(result.created)
+        self.assertEqual((target_root / "result.bin").read_bytes(), payload)
+        self.assertEqual(release_errors, [])
+        with self.database.transaction() as unit_of_work:
+            final_lease = unit_of_work.get_resource_lease(resource.lease.lease_id)
+        self.assertEqual(final_lease.lease.status.value, "released")
+
+    def test_publication_guard_rejects_lease_revoked_before_publish(self):
+        assignment = self.assigned_task("publication-stale")
+        resource = self.acquire(
+            assignment,
+            self.request("publication-stale-target", ResourceAccessMode.EXCLUSIVE),
+        )
+        task_lease = assignment.lease.lease
+        self.manager.release(resource.lease.lease_id, resource.lease.fencing_token)
+
+        target_root = Path(self.temp_dir.name) / "stale-workspace"
+        target_root.mkdir(mode=0o700)
+        payload = b"must-not-publish"
+        with LocalWorkspaceFileAdapter(target_root, max_file_bytes=1024) as adapter:
+            with self.assertRaises(StaleResourceLease):
+                adapter.write_file(
+                    "result.bin",
+                    payload,
+                    expected_request_sha256=adapter.write_request_sha256("result.bin", payload),
+                    before_publish=lambda: None,
+                    publication_guard=lambda: self.manager.publication_guard(
+                        resource.lease.lease_id,
+                        resource.lease.fencing_token,
+                        task_lease.lease_id,
+                        task_lease.fencing_token,
+                    ),
+                )
+        self.assertFalse((target_root / "result.bin").exists())
 
     def test_shared_read_leases_coexist_with_distinct_fencing_tokens(self):
         first = self.assigned_task("shared-1")
