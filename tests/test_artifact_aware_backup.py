@@ -11,6 +11,7 @@ from age_new.domain.graph import ScopeRef, ScopeType
 from age_new.domain.ids import WorkspaceId
 from age_new.persistence import (
     ArtifactBackupPinStore,
+    ArtifactMaintenanceError,
     ArtifactMaintenanceLock,
     BackupError,
     BackupIntegrityError,
@@ -280,15 +281,11 @@ class ArtifactAwareBackupTests(unittest.TestCase):
                 maintenance_database=self.database, maintenance_owner_id=owner,
             )
             self.assertEqual(lock.current_owner()[0], owner)
-            with self.assertRaises(Exception):
-                # The caller still owns the gate and can now perform its
-                # deployment-specific active-store/database cutover.
-                from age_new.persistence import ArtifactPurgeWorker
-                worker = ArtifactPurgeWorker(
-                    self.database, self.source_store,
-                    retention_periods={"standard": __import__("datetime").timedelta(days=10)},
-                )
-                worker.run_once(now=datetime(2027, 1, 10, tzinfo=timezone.utc))
+            with self.database.transaction() as unit:
+                with self.assertRaises(ArtifactMaintenanceError):
+                    ArtifactMaintenanceLock.assert_unlocked(unit.connection)
+            # The caller still owns the gate and can perform its deployment-
+            # specific active-store/database cutover before leaving this scope.
 
         self.assertIsNone(lock.current_owner())
 
