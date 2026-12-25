@@ -412,6 +412,11 @@ class SQLiteUnitOfWork:
     def get_active_task_lease(self, task_id):
         return self._task_leases.active_for_task(self.connection, task_id)
 
+    def list_due_task_leases(self, *, now: datetime, limit: int):
+        return self._task_leases.list_due_active(
+            self.connection, now=now, limit=limit,
+        )
+
     def next_task_lease_fencing_token(self, task_id: TaskId) -> int:
         return self._task_leases.next_fencing_token(self.connection, task_id)
 
