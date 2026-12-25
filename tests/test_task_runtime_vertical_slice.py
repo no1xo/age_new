@@ -347,7 +347,13 @@ class TaskRuntimeVerticalSliceTests(unittest.TestCase):
                     lease_id=task_lease.lease_id,
                     fencing_token=task_lease.fencing_token,
                     lease_now=finished_at,
-                    outbox_destinations=(TaskSupervisorTransport.DESTINATION,),
+                )
+                # Route only the Task state event to the Task Supervisor. Lease
+                # revocation events have their own consumers and must not be
+                # delivered to a transport that accepts only task.* events.
+                unit.enqueue_outbox(
+                    succeeded_event.event_id,
+                    TaskSupervisorTransport.DESTINATION,
                 )
 
             terminal_delivery = dispatcher.dispatch_once()
