@@ -24,6 +24,86 @@ class GraphProjectionConflict(RuntimeError):
     """A projection key was replayed with content different from its first commit."""
 
 
+class EventGraphProjectionBuilder:
+    """Maps canonical events and their explicit causal references into typed graph records."""
+
+    PROJECTION_NAME = "domain-event-context-graph"
+    PROJECTION_VERSION = 1
+
+    def __init__(self) -> None:
+        self._event_nodes: dict[EventId, GraphNode] = {}
+
+    @staticmethod
+    def _node_id(event_id: EventId) -> GraphNodeId:
+        return GraphNodeId("event-" + sha256(str(event_id).encode("utf-8")).hexdigest()[:40])
+
+    @staticmethod
+    def _edge_id(event_id: EventId, relation: str, target_id: EventId) -> GraphEdgeId:
+        material = f"{event_id}:{relation}:{target_id}".encode("utf-8")
+        return GraphEdgeId("event-" + sha256(material).hexdigest()[:40])
+
+    @staticmethod
+    def _scope(event):
+        if event.workspace_id is not None:
+            return ScopeRef(ScopeType.WORKSPACE, event.workspace_id)
+        if event.task_id is not None:
+            return ScopeRef(ScopeType.TASK, event.task_id)
+        if event.agent_id is not None:
+            return ScopeRef(ScopeType.AGENT_LOCAL, event.agent_id)
+        return ScopeRef(ScopeType.GLOBAL)
+
+    def build(self, event, *, existing_node_lookup=None) -> "GraphProjectionBatch":
+        if event.event_id in self._event_nodes:
+            raise ValueError("event graph builder received a duplicate event")
+        scope = self._scope(event)
+        node = GraphNode(
+            node_id=self._node_id(event.event_id),
+            node_type=GraphNodeType.EVENT,
+            schema_version=1,
+            canonical_ref=f"event:{event.event_id}",
+            scope=scope,
+            created_at=event.timestamp,
+            observed_at=event.timestamp,
+        )
+        edges = []
+        relations = (
+            ("parent_event_id", GraphEdgeType.DERIVED_FROM, "parent"),
+            ("causation_id", GraphEdgeType.CAUSED_BY, "causation"),
+        )
+        for attribute, edge_type, relation in relations:
+            target_event_id = getattr(event, attribute)
+            if target_event_id is None:
+                continue
+            if target_event_id == event.event_id:
+                raise ValueError(f"{attribute} cannot reference the event itself")
+            target = self._event_nodes.get(target_event_id)
+            if target is None and existing_node_lookup is not None:
+                target = existing_node_lookup(self._node_id(target_event_id))
+            if target is None or target.node_type is not GraphNodeType.EVENT:
+                raise ValueError(f"{attribute} must reference a previously projected Event node")
+            if target.scope != scope:
+                raise ValueError(f"{attribute} must reference an Event in the same graph scope")
+            edges.append(GraphEdge(
+                edge_id=self._edge_id(event.event_id, relation, target_event_id),
+                edge_type=edge_type,
+                from_node=node.node_id,
+                to_node=target.node_id,
+                scope=scope,
+                schema_version=1,
+                observed_at=event.timestamp,
+                source_ref=f"event:{event.event_id}",
+                evidence_grade=EvidenceGrade("direct"),
+            ))
+        self._event_nodes[event.event_id] = node
+        return GraphProjectionBatch(
+            event_id=event.event_id,
+            projection_name=self.PROJECTION_NAME,
+            projection_version=self.PROJECTION_VERSION,
+            nodes=(node,),
+            edges=tuple(edges),
+        )
+
+
 def _id_value(value: OpaqueId | None) -> str | None:
     return str(value) if value is not None else None
 
