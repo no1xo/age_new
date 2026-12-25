@@ -10,6 +10,10 @@ from .backup import (
     restore_sqlite_backup_with_tombstone_replay,
 )
 from .agent_repository import AgentConcurrencyConflict, AgentRecord
+from .artifact_catalog import (
+    ArtifactCatalog, ArtifactCatalogConflict, ArtifactCatalogError,
+    ArtifactObjectRecord, ArtifactObjectState, ArtifactReferenceRecord,
+)
 from .checkpoint_store import Checkpoint, CheckpointIntegrityError, CheckpointStore
 from .database import (
     MigrationError,
@@ -61,6 +65,12 @@ from .supervisor_inbox import (
 )
 
 __all__ = [
+    "ArtifactCatalog",
+    "ArtifactCatalogConflict",
+    "ArtifactCatalogError",
+    "ArtifactObjectRecord",
+    "ArtifactObjectState",
+    "ArtifactReferenceRecord",
     "BackupError",
     "BackupIntegrityError",
     "BackupMetadataError",

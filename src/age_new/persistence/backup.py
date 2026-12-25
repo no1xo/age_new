@@ -178,8 +178,8 @@ def create_sqlite_backup(
 ) -> SQLiteBackupMetadata:
     """Create an online, integrity-checked snapshot and an adjacent JSON manifest.
 
-    The caller owns artifact consistency. This repository currently has no artifact
-    store, so its normal manifest is empty; this function never copies external files.
+    This is a SQLite-only primitive: it does not copy or verify external artifact
+    bytes. The caller-supplied manifest is metadata only; the default is empty.
     """
     source_path = Path(database.path)
     target = Path(destination)

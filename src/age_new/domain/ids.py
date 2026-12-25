@@ -138,6 +138,11 @@ class GraphEdgeId(OpaqueId):
 
 
 @dataclass(frozen=True, slots=True)
+class ArtifactReferenceId(OpaqueId):
+    pass
+
+
+@dataclass(frozen=True, slots=True)
 class EvidenceId(OpaqueId):
     pass
 

@@ -9,6 +9,7 @@ from .leases import LeaseStatus, TaskLease
 from .resource_leases import ResourceAccessMode, ResourceKind, ResourceLease
 from .ids import (
     AgentId,
+    ArtifactReferenceId,
     AttemptId,
     BrowserActionId,
     BrowserSessionId,
@@ -52,6 +53,7 @@ __all__ = [
     "AgentState",
     "AgentTransitionCause",
     "AgentId",
+    "ArtifactReferenceId",
     "AttemptId",
     "BrowserActionId",
     "BrowserSessionId",

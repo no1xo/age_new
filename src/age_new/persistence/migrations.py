@@ -711,4 +711,146 @@ MIGRATIONS = (
             """,
         ),
     ),
+
+    Migration(
+        version=14,
+        migration_id="014_artifact_catalog_references",
+        statements=(
+            """
+            CREATE TABLE artifact_objects (
+                sha256 TEXT PRIMARY KEY
+                    CHECK (
+                        length(sha256) = 64
+                        AND sha256 = lower(sha256)
+                        AND sha256 NOT GLOB '*[^0-9a-f]*'
+                    ),
+                byte_size INTEGER NOT NULL CHECK (byte_size >= 0),
+                media_type TEXT NOT NULL
+                    CHECK (length(trim(media_type)) BETWEEN 1 AND 255),
+                created_at TEXT NOT NULL,
+                retention_class TEXT NOT NULL
+                    CHECK (
+                        length(trim(retention_class)) BETWEEN 1 AND 64
+                        AND substr(retention_class, 1, 1) GLOB '[A-Za-z0-9]'
+                        AND retention_class NOT GLOB '*[^A-Za-z0-9_.:-]*'
+                    ),
+                state TEXT NOT NULL DEFAULT 'available'
+                    CHECK (state IN ('available', 'purge_pending', 'purged'))
+            )
+            """,
+            """
+            CREATE TABLE artifact_references (
+                reference_id TEXT PRIMARY KEY,
+                sha256 TEXT NOT NULL,
+                owner_type TEXT NOT NULL CHECK (owner_type IN (
+                    'checkpoint', 'event', 'evidence', 'execution_session',
+                    'media_asset', 'memory', 'observation', 'operation',
+                    'task', 'tool_invocation'
+                )),
+                owner_id TEXT NOT NULL CHECK (
+                    length(trim(owner_id)) BETWEEN 1 AND 128
+                    AND substr(owner_id, 1, 1) GLOB '[A-Za-z0-9]'
+                    AND owner_id NOT GLOB '*[^A-Za-z0-9._:-]*'
+                ),
+                purpose TEXT NOT NULL CHECK (purpose IN (
+                    'checkpoint_payload', 'event_payload', 'evidence_source',
+                    'execution_output', 'media_asset', 'memory_evidence',
+                    'observation_payload', 'operation_result', 'task_result',
+                    'tool_result'
+                )),
+                scope_type TEXT NOT NULL CHECK (scope_type IN (
+                    'agent_local', 'task', 'workspace', 'global'
+                )),
+                scope_id TEXT,
+                created_at TEXT NOT NULL,
+                revoked_at TEXT,
+                CHECK (
+                    (scope_type = 'global' AND scope_id IS NULL)
+                    OR (
+                        scope_type <> 'global' AND scope_id IS NOT NULL
+                        AND length(trim(scope_id)) BETWEEN 1 AND 128
+                        AND substr(scope_id, 1, 1) GLOB '[A-Za-z0-9]'
+                        AND scope_id NOT GLOB '*[^A-Za-z0-9._:-]*'
+                    )
+                ),
+                FOREIGN KEY (sha256) REFERENCES artifact_objects(sha256) ON DELETE RESTRICT
+            )
+            """,
+            "CREATE UNIQUE INDEX artifact_references_active_owner_idx ON artifact_references(owner_type, owner_id, purpose, sha256) WHERE revoked_at IS NULL",
+            "CREATE INDEX artifact_references_active_object_idx ON artifact_references(sha256, revoked_at, reference_id)",
+            "CREATE INDEX artifact_references_owner_idx ON artifact_references(owner_type, owner_id, revoked_at)",
+            """
+            CREATE TRIGGER artifact_objects_immutable_metadata
+            BEFORE UPDATE ON artifact_objects
+            WHEN OLD.sha256 <> NEW.sha256
+              OR OLD.byte_size <> NEW.byte_size
+              OR OLD.media_type <> NEW.media_type
+              OR OLD.created_at <> NEW.created_at
+              OR OLD.retention_class <> NEW.retention_class
+              OR NOT (
+                  OLD.state = NEW.state
+                  OR (OLD.state = 'available' AND NEW.state = 'purge_pending')
+                  OR (OLD.state = 'purge_pending' AND NEW.state = 'purged')
+                  OR (OLD.state = 'purged' AND NEW.state = 'available')
+              )
+            BEGIN
+                SELECT RAISE(ABORT, 'artifact object metadata is immutable or state transition is invalid');
+            END
+            """,
+            """
+            CREATE TRIGGER artifact_objects_purge_requires_no_active_references
+            BEFORE UPDATE OF state ON artifact_objects
+            WHEN NEW.state = 'purge_pending' AND EXISTS (
+                SELECT 1 FROM artifact_references
+                WHERE sha256 = OLD.sha256 AND revoked_at IS NULL
+            )
+            BEGIN
+                SELECT RAISE(ABORT, 'artifact with active references cannot enter purge_pending');
+            END
+            """,
+            """
+            CREATE TRIGGER artifact_objects_no_delete
+            BEFORE DELETE ON artifact_objects
+            BEGIN
+                SELECT RAISE(ABORT, 'artifact object catalog rows are retained');
+            END
+            """,
+            """
+            CREATE TRIGGER artifact_references_require_available_object
+            BEFORE INSERT ON artifact_references
+            WHEN NOT EXISTS (
+                SELECT 1 FROM artifact_objects
+                WHERE sha256 = NEW.sha256 AND state = 'available'
+            )
+            BEGIN
+                SELECT RAISE(ABORT, 'artifact reference requires an available object');
+            END
+            """,
+            """
+            CREATE TRIGGER artifact_references_revoke_only
+            BEFORE UPDATE ON artifact_references
+            WHEN OLD.reference_id <> NEW.reference_id
+              OR OLD.sha256 <> NEW.sha256
+              OR OLD.owner_type <> NEW.owner_type
+              OR OLD.owner_id <> NEW.owner_id
+              OR OLD.purpose <> NEW.purpose
+              OR OLD.scope_type <> NEW.scope_type
+              OR OLD.scope_id IS NOT NEW.scope_id
+              OR OLD.created_at <> NEW.created_at
+              OR OLD.revoked_at IS NOT NULL
+              OR NEW.revoked_at IS NULL
+              OR length(trim(NEW.revoked_at)) = 0
+            BEGIN
+                SELECT RAISE(ABORT, 'artifact references are immutable except one-way revocation');
+            END
+            """,
+            """
+            CREATE TRIGGER artifact_references_no_delete
+            BEFORE DELETE ON artifact_references
+            BEGIN
+                SELECT RAISE(ABORT, 'artifact reference rows are retained');
+            END
+            """,
+        ),
+    ),
 )
