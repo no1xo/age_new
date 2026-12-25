@@ -3,6 +3,7 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from age_new.local_file_adapter import (
     LocalWorkspaceFileAdapter,
@@ -70,6 +71,31 @@ class LocalWorkspaceFileAdapterTests(unittest.TestCase):
         self.assertEqual(len(calls), 2)
         self.assertFalse((self.root / "docs" / "denied.bin").exists())
         self.assertEqual(list((self.root / "docs").iterdir()), [])
+
+    @unittest.expectedFailure
+    def test_lease_revocation_between_final_gate_and_link_must_block_publish(self):
+        lease = {"active": True}
+
+        def gate():
+            if not lease["active"]:
+                raise PermissionError("lease was revoked")
+
+        real_link = os.link
+
+        def revoke_after_final_gate(*args, **kwargs):
+            # This runs after the adapter's final gate but before the actual
+            # filesystem publication syscall.
+            lease["active"] = False
+            return real_link(*args, **kwargs)
+
+        target = self.root / "docs" / "stale-worker.bin"
+        with LocalWorkspaceFileAdapter(self.root, max_file_bytes=1024) as adapter:
+            with patch("age_new.local_file_adapter.os.link", side_effect=revoke_after_final_gate):
+                self.write(adapter, "docs/stale-worker.bin", b"stale", before_publish=gate)
+
+        # Desired target-side fencing contract: a worker whose lease is no
+        # longer current must not publish, even if revocation races the syscall.
+        self.assertFalse(target.exists())
 
     def test_first_policy_check_denies_before_any_file_staging(self):
         def deny():
