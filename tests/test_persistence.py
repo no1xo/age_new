@@ -242,6 +242,56 @@ class SQLitePersistenceTests(unittest.TestCase):
         self.assertEqual(restored.task_id, task_id)
         self.assertEqual(restored.payload["details"]["attempt"], 1)
 
+    def test_parent_and_causation_event_references_survive_restart(self):
+        task_id = TaskId.new()
+        workspace_id = WorkspaceId.new()
+        parent = DomainEvent.now(
+            event_type="task.created", sequence=1, payload={"state": "Created"},
+            task_id=task_id, workspace_id=workspace_id,
+        )
+        cause = DomainEvent.now(
+            event_type="task.lease_expired", sequence=2, payload={"reason": "expired"},
+            task_id=task_id, workspace_id=workspace_id,
+        )
+        child = DomainEvent.now(
+            event_type="agent.state_changed", sequence=3,
+            payload={"state": "Dormant"},
+            task_id=task_id, workspace_id=workspace_id,
+            parent_event_id=parent.event_id,
+            causation_id=cause.event_id,
+        )
+        with self.database.transaction() as unit_of_work:
+            unit_of_work.append_event(parent)
+            unit_of_work.append_event(cause)
+            unit_of_work.append_event(child)
+
+        with self.database.transaction() as unit_of_work:
+            restored = unit_of_work.events.get(unit_of_work.connection, child.event_id)
+        self.assertEqual(restored, child)
+        self.assertEqual(restored.parent_event_id, parent.event_id)
+        self.assertEqual(restored.causation_id, cause.event_id)
+
+        restarted = SQLiteDatabase(self.database_path)
+        restarted.initialize()
+        with restarted.transaction() as unit_of_work:
+            after_restart = unit_of_work.events.get(
+                unit_of_work.connection, child.event_id,
+            )
+            self.assertEqual(after_restart.parent_event_id, parent.event_id)
+            self.assertEqual(after_restart.causation_id, cause.event_id)
+            self.assertEqual(
+                unit_of_work.events.get(
+                    unit_of_work.connection, after_restart.parent_event_id,
+                ).event_id,
+                parent.event_id,
+            )
+            self.assertEqual(
+                unit_of_work.events.get(
+                    unit_of_work.connection, after_restart.causation_id,
+                ).event_id,
+                cause.event_id,
+            )
+
     def test_event_and_outbox_writes_require_a_transaction(self):
         event = self.make_event()
         connection = self.database._connect()
