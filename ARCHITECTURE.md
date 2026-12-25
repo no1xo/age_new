@@ -1,6 +1,6 @@
 # Age New — Architecture & Engineering Charter
 
-> **Visual overview:** [Mermaid architecture diagrams](./ARCHITECTURE_DIAGRAM.md) — start here for the concise system view.
+> **Visual overview:** [Mermaid architecture diagrams](./ARCHITECTURE_DIAGRAM.md) — start here for the concise system view. [Diagram alignment and implementation status](./docs/architecture-alignment-status.md) records the verified implementation boundary and remaining acceptance gates.
 
 > **Belge durumu:** Dondurulmuş mimari (logical contracts frozen)  
 > **Depo:** no1xo/age_new  
