@@ -93,7 +93,7 @@ class ModelRegistryTests(unittest.TestCase):
         providers.register(provider)
         dispatcher = InferenceDispatcher(registry, providers)
         request = InferenceRequest("request-1", self.model.model_id, self.context(), 20)
-        with self.assertRaises(AttributeError):
+        with self.assertRaises(TypeError):
             dispatcher.dispatch(request)
         self.assertEqual(provider.calls, 1)
 
