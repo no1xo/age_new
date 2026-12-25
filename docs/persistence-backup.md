@@ -1,6 +1,6 @@
 # SQLite backup and restore
 
-The persistence package exposes a SQLite-only restore primitive and a deletion-aware restore path.
+The persistence package exposes an artifact-aware isolated restore primitive and a deletion-aware restore path. Both verify and stage required artifact bytes before publishing the database; the latter also replays the independent tombstone journal.
 
 ## Backup contract
 
@@ -8,12 +8,22 @@ The persistence package exposes a SQLite-only restore primitive and a deletion-a
 - Publishes a snapshot and adjacent `.metadata.json` sidecar without overwriting either destination; both file contents and the containing directory entries are synchronized before success is reported.
 - Metadata records snapshot ID, UTC timestamp, schema version, SHA-256, artifact manifest, and deployment-supplied retention class.
 - Validates SQLite `PRAGMA integrity_check` and the complete migration ID/checksum catalog before publication.
-- The repository now has a local immutable byte adapter, SQLite artifact catalog, and durable backup-set pin tables. This backup implementation remains SQLite-only: its default artifact manifest is empty, it does not copy or verify external artifact bytes, and it does not automatically create or complete backup pins.
+- Backup metadata uses a strict version-1 artifact manifest derived from the exact SQLite snapshot. Each unique live-referenced object records its SHA-256, byte size, media type, original creation time, and retention class. When live artifact references exist, backup requires both an `artifact_source` and an `artifact_backup` adapter; each source object is fully verified before copying and the destination identity is checked.
 
 ## Artifact Store contract
 
-The normative minimum object, reference, deletion, backup-manifest, and restore requirements are specified in [Artifact Store — Minimal Contract](./artifact-store-contract.md). The database now supports durable backup-set pins: `ArtifactBackupPinStore.begin_snapshot` pins the unique objects with active references; `complete_snapshot` retains those pins; `abort_snapshot` or retention-authorized `retire_snapshot` releases purge protection without deleting pin history. A database trigger rejects the transition to `purge_pending` while a pin belongs to a building or complete backup. This lifecycle is not yet integrated into `create_sqlite_backup`; artifact bytes are not yet copied or restored, and the default manifest remains empty.
+The normative minimum object, reference, deletion, backup-manifest, and restore requirements are specified in [Artifact Store — Minimal Contract](./artifact-store-contract.md). `create_sqlite_backup(...)` now creates durable pins before taking the SQLite snapshot, derives and validates the exact manifest from that snapshot, copies all referenced bytes to the backup adapter, publishes the SQLite file and metadata sidecar, and only then marks the pin set complete. While a set is building, database triggers prevent purge and prevent new references to objects not covered by every building pin set. A failed build is marked aborted when no backup set was published; an ambiguous post-publication failure leaves the building pin in place, which is safe but requires reconciliation.
 
+## Artifact-aware backup and restore
+
+- Configure `LocalFilesystemArtifactStorage` (or another `ArtifactStorage` implementation) for the live object store and a separate backup object store. Pass them as `artifact_source` and `artifact_backup` to `create_sqlite_backup`.
+- If the SQLite snapshot contains any non-revoked artifact reference, omitting either adapter fails closed. The caller cannot supply or override the manifest; it is derived from the immutable SQLite snapshot and sorted by digest.
+- The backup is complete only after all required object bytes pass full SHA-256/size verification, are immutably published to the backup store, and the SQLite snapshot plus metadata sidecar are durably published. The metadata sidecar identifies manifest schema version 1.
+- The completed backup set retains its object pins for as long as that backup is retained. When retention policy expires and the backup files/objects are retired, call `ArtifactBackupPinStore.retire_snapshot(...)` transactionally. Do not retire pins while the backup remains a supported restore point.
+- Restore a version-1 backup by supplying `artifact_backup` and `artifact_target` to `restore_sqlite_backup(...)` or `restore_sqlite_backup_with_tombstone_replay(...)`. The restore validates that the manifest exactly matches the snapshot's live-reference set and that every required digest is covered by its backup pins. It verifies and publishes all required object bytes to the target store before publishing the restored SQLite database.
+- Version-0 metadata without a manifest remains accepted only when the snapshot itself has no live artifact references. A legacy manifest cannot prove artifact completeness and is rejected if non-empty or inconsistent with the snapshot.
+- A failed restore may leave already-published immutable but unreferenced target objects; it never publishes a database that requires an object that was not verified. Such orphans are safe to reconcile later.
+- No physical purge worker is implemented. The database guards provide the required safety boundary, but they do not perform retention evaluation, file deletion, or backup-set reconciliation automatically.
 ## Durable memory deletion
 
 - A deployment provisions a `TombstoneJournal` in a persistent directory separate from both the live SQLite database directory and the SQLite backup directory.
@@ -26,8 +36,8 @@ The normative minimum object, reference, deletion, backup-manifest, and restore 
 
 ## Restore contract
 
-- `restore_sqlite_backup` is deliberately a SQLite-only primitive. It verifies the snapshot hash, SQLite integrity, schema version, and migration checksums, then publishes the database file and synchronizes the destination directory. It does not replay deletions.
-- Use `restore_sqlite_backup_with_tombstone_replay` for deletion-aware recovery. It validates the journal before staging, restores into an isolated file, replays tombstones/events/Outbox rows, checkpoints SQLite, and only then atomically publishes the destination.
+- `restore_sqlite_backup` verifies the snapshot hash, SQLite integrity, schema version, migration checksums, exact artifact manifest, and backup-pin coverage. For a version-1 manifest it verifies and publishes every required artifact to the target store before publishing the database file. It does not replay deletions.
+- Use `restore_sqlite_backup_with_tombstone_replay` for deletion-aware recovery. It passes the artifact stores through the same verified staging path, validates the journal, replays tombstones/events/Outbox rows, checkpoints SQLite, and only then atomically publishes the destination.
 - If journal verification or replay fails, the deletion-aware restore does not publish the destination.
 - Application startup must use the deletion-aware restore path whenever recovering from a SQLite backup. A raw SQLite-only restore is not a ready-to-serve recovery.
 - Journal and backup storage must be independently durable. A journal on a different directory of the same disk does not protect against total disk loss.

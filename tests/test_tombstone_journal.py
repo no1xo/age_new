@@ -1,11 +1,12 @@
 from hashlib import sha256
+import io
 import tempfile
 import unittest
 from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 
-from age_new.artifacts import ArtifactRef
+from age_new.artifacts import ArtifactRef, LocalFilesystemArtifactStorage
 from age_new.domain import (
     EvidenceGrade, EvidenceId, EvidenceRef, EventId, MemoryId, MemoryRecord,
     MemoryRecordType, MemoryStatus, WorkspaceId,
@@ -214,6 +215,16 @@ class TombstoneJournalTests(unittest.TestCase):
         )
         artifact_bytes = b"backup memory evidence artifact"
         artifact_ref = ArtifactRef(sha256(artifact_bytes).hexdigest(), len(artifact_bytes))
+        artifact_source = LocalFilesystemArtifactStorage(
+            backup_dir / "source-artifacts", max_bytes=4096,
+        )
+        artifact_backup = LocalFilesystemArtifactStorage(
+            backup_dir / "backup-artifacts", max_bytes=4096,
+        )
+        artifact_target = LocalFilesystemArtifactStorage(
+            restore_dir / "restored-artifacts", max_bytes=4096,
+        )
+        self.assertEqual(artifact_source.put(io.BytesIO(artifact_bytes)), artifact_ref)
         with database.transaction() as uow:
             uow.memories.append(uow.connection, live_record)
             uow.artifacts.register_object(
@@ -227,7 +238,10 @@ class TombstoneJournalTests(unittest.TestCase):
                 scope=live_record.scope, created_at=self.now,
             )
         backup = backup_dir / "before-delete.sqlite3"
-        create_sqlite_backup(database, backup, retention_class="test")
+        create_sqlite_backup(
+            database, backup, retention_class="test",
+            artifact_source=artifact_source, artifact_backup=artifact_backup,
+        )
         with database.transaction() as uow:
             uow.delete_memory(
                 live_record.memory_id, at=self.now, reason="user request",
@@ -237,7 +251,10 @@ class TombstoneJournalTests(unittest.TestCase):
         restored_path = restore_dir / "recovered.sqlite3"
         restore_sqlite_backup_with_tombstone_replay(
             backup, restored_path, tombstone_journal=journal,
+            artifact_backup=artifact_backup, artifact_target=artifact_target,
         )
+        with artifact_target.open_verified(artifact_ref) as stream:
+            self.assertEqual(stream.read(), artifact_bytes)
         restored = SQLiteDatabase(restored_path)
         restored.initialize()
         with restored.transaction() as uow:
