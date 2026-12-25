@@ -238,83 +238,13 @@ class BrowserObservationIngress:
         return identifier_type(f"{prefix}-{digest}")
 
     def _project_observation(self, unit, event: DomainEvent, observation: BrowserObservation) -> None:
-        """Project one accepted observation into its configured workspace atomically."""
-        scope = ScopeRef(ScopeType.WORKSPACE, self._workspace_id)
-        observed_at = observation.observed_at
-        workspace_node_id = self._graph_identifier("browser-workspace", str(self._workspace_id), GraphNodeId)
-        tab_node_id = self._graph_identifier("browser-tab", f"{self._workspace_id}:{observation.tab_id}", GraphNodeId)
-        page_node_id = self._graph_identifier("browser-page", f"{self._workspace_id}:{observation.tab_id}:{observation.page_id}", GraphNodeId)
-        observation_node_id = self._graph_identifier("browser-observation", str(event.event_id), GraphNodeId)
-        conversation_node_id = (
-            self._graph_identifier("browser-conversation", f"{self._workspace_id}:{observation.conversation_id}", GraphNodeId)
-            if observation.conversation_id is not None else None
+        """Project one accepted observation using the replayable projection builder."""
+        builder = BrowserObservationProjectionBuilder()
+        batch = builder.build(
+            event, observation,
+            existing_node_lookup=lambda node_id: unit.graph.get_node(unit.connection, node_id),
         )
-
-        def stable_node(node_id: GraphNodeId, node_type: GraphNodeType, canonical_ref: str) -> GraphNode:
-            existing = unit.graph.get_node(unit.connection, node_id)
-            if existing is not None:
-                if existing.scope != scope or existing.node_type is not node_type or existing.canonical_ref != canonical_ref:
-                    raise BrowserIngressError("browser_graph_identity_conflict")
-                return existing
-            return GraphNode(
-                node_id=node_id, node_type=node_type, schema_version=1,
-                canonical_ref=canonical_ref, scope=scope,
-                created_at=observed_at, observed_at=observed_at,
-            )
-
-        workspace_node = stable_node(workspace_node_id, GraphNodeType.WORKSPACE, f"workspace:{self._workspace_id}")
-        tab_node = stable_node(tab_node_id, GraphNodeType.BROWSER_TAB, f"browser-tab:{self._workspace_id}:{observation.tab_id}")
-        page_node = stable_node(page_node_id, GraphNodeType.PAGE, f"browser-page:{self._workspace_id}:{observation.tab_id}:{observation.page_id}")
-        conversation_node = (
-            stable_node(conversation_node_id, GraphNodeType.CONVERSATION, f"conversation:{observation.conversation_id}")
-            if conversation_node_id is not None else None
-        )
-        observation_node = GraphNode(
-            node_id=observation_node_id, node_type=GraphNodeType.OBSERVATION,
-            schema_version=1, canonical_ref=f"browser-observation:{event.event_id}",
-            scope=scope, created_at=observed_at, observed_at=observed_at,
-        )
-
-        source_ref = f"event:{event.event_id}"
-        edges = [
-            GraphEdge(
-                edge_id=self._graph_identifier(f"browser-workspace-edge-{event.event_id}", str(tab_node_id), GraphEdgeId),
-                edge_type=GraphEdgeType.BELONGS_TO, from_node=tab_node_id, to_node=workspace_node_id,
-                scope=scope, schema_version=1, observed_at=observed_at,
-                source_ref=source_ref, evidence_grade=EvidenceGrade("direct"),
-            ),
-            GraphEdge(
-                edge_id=self._graph_identifier(f"browser-tab-edge-{event.event_id}", str(page_node_id), GraphEdgeId),
-                edge_type=GraphEdgeType.BELONGS_TO, from_node=page_node_id, to_node=tab_node_id,
-                scope=scope, schema_version=1, observed_at=observed_at,
-                source_ref=source_ref, evidence_grade=EvidenceGrade("direct"),
-            ),
-            GraphEdge(
-                edge_id=self._graph_identifier(f"browser-observation-edge-{event.event_id}", str(observation_node_id), GraphEdgeId),
-                edge_type=GraphEdgeType.OBSERVED_IN, from_node=observation_node_id, to_node=page_node_id,
-                scope=scope, schema_version=1, observed_at=observed_at,
-                source_ref=source_ref, evidence_grade=EvidenceGrade("direct"),
-            ),
-        ]
-        nodes = [workspace_node, tab_node, page_node, observation_node]
-        if conversation_node is not None and conversation_node_id is not None:
-            nodes.append(conversation_node)
-            edges.append(GraphEdge(
-                edge_id=self._graph_identifier(f"browser-conversation-edge-{event.event_id}", str(conversation_node_id), GraphEdgeId),
-                edge_type=GraphEdgeType.BELONGS_TO, from_node=conversation_node_id, to_node=tab_node_id,
-                scope=scope, schema_version=1, observed_at=observed_at,
-                source_ref=source_ref, evidence_grade=EvidenceGrade("direct"),
-            ))
-            edges.append(GraphEdge(
-                edge_id=self._graph_identifier(f"browser-observation-conversation-edge-{event.event_id}", str(observation_node_id), GraphEdgeId),
-                edge_type=GraphEdgeType.OBSERVED_IN, from_node=observation_node_id, to_node=conversation_node_id,
-                scope=scope, schema_version=1, observed_at=observed_at,
-                source_ref=source_ref, evidence_grade=EvidenceGrade("direct"),
-            ))
-        unit.apply_graph_projection(GraphProjectionBatch(
-            event_id=event.event_id, projection_name="browser-observation-context-graph",
-            projection_version=1, nodes=tuple(nodes), edges=tuple(edges),
-        ))
+        unit.apply_graph_projection(batch)
 
     @staticmethod
     def _parse_observation(payload: object) -> BrowserObservation:
@@ -421,6 +351,140 @@ class BrowserObservationIngress:
         if stored_hash != observation.snapshot_hash:
             raise BrowserIngressError("stored_observation_integrity_failure")
         return observation
+
+
+class BrowserObservationProjectionBuilder:
+    """Deterministically rebuild browser-observation graph batches from Event Store events.
+
+    The builder is stateful by design. GraphProjectionRebuilder invokes it for the
+    complete ordered event history on every run, including events with prior receipts.
+    """
+
+    def __init__(self) -> None:
+        self._stable_nodes: dict[GraphNodeId, GraphNode] = {}
+
+    def __call__(self, event: DomainEvent):
+        if event.event_type != _EVENT_TYPE:
+            return ()
+        observation = BrowserObservationIngress._observation_from_event(event)
+        return (self.build(event, observation),)
+
+    def build(
+        self, event: DomainEvent, observation: BrowserObservation, *,
+        existing_node_lookup=None,
+    ) -> GraphProjectionBatch:
+        if event.event_type != _EVENT_TYPE:
+            raise ValueError("event must be a browser observation event")
+        if event.workspace_id is None or event.workspace_id != self._workspace_id(observation, event):
+            raise BrowserIngressError("stored_observation_workspace_mismatch")
+        if event.conversation_id != observation.conversation_id:
+            raise BrowserIngressError("stored_observation_conversation_mismatch")
+
+        workspace_id = event.workspace_id
+        scope = ScopeRef(ScopeType.WORKSPACE, workspace_id)
+        observed_at = observation.observed_at
+        identifier = BrowserObservationIngress._graph_identifier
+        workspace_node_id = identifier("browser-workspace", str(workspace_id), GraphNodeId)
+        tab_node_id = identifier("browser-tab", f"{workspace_id}:{observation.tab_id}", GraphNodeId)
+        page_node_id = identifier(
+            "browser-page", f"{workspace_id}:{observation.tab_id}:{observation.page_id}", GraphNodeId,
+        )
+        observation_node_id = identifier("browser-observation", str(event.event_id), GraphNodeId)
+        conversation_node_id = (
+            identifier("browser-conversation", f"{workspace_id}:{observation.conversation_id}", GraphNodeId)
+            if observation.conversation_id is not None else None
+        )
+
+        def stable_node(node_id: GraphNodeId, node_type: GraphNodeType, canonical_ref: str) -> GraphNode:
+            existing = self._stable_nodes.get(node_id)
+            if existing is None and existing_node_lookup is not None:
+                existing = existing_node_lookup(node_id)
+            if existing is not None:
+                if (
+                    existing.scope != scope or existing.node_type is not node_type
+                    or existing.canonical_ref != canonical_ref
+                ):
+                    raise BrowserIngressError("browser_graph_identity_conflict")
+                self._stable_nodes[node_id] = existing
+                return existing
+            node = GraphNode(
+                node_id=node_id, node_type=node_type, schema_version=1,
+                canonical_ref=canonical_ref, scope=scope,
+                created_at=observed_at, observed_at=observed_at,
+            )
+            self._stable_nodes[node_id] = node
+            return node
+
+        workspace_node = stable_node(
+            workspace_node_id, GraphNodeType.WORKSPACE, f"workspace:{workspace_id}",
+        )
+        tab_node = stable_node(
+            tab_node_id, GraphNodeType.BROWSER_TAB,
+            f"browser-tab:{workspace_id}:{observation.tab_id}",
+        )
+        page_node = stable_node(
+            page_node_id, GraphNodeType.PAGE,
+            f"browser-page:{workspace_id}:{observation.tab_id}:{observation.page_id}",
+        )
+        conversation_node = (
+            stable_node(
+                conversation_node_id, GraphNodeType.CONVERSATION,
+                f"conversation:{observation.conversation_id}",
+            )
+            if conversation_node_id is not None else None
+        )
+        observation_node = GraphNode(
+            node_id=observation_node_id, node_type=GraphNodeType.OBSERVATION,
+            schema_version=1, canonical_ref=f"browser-observation:{event.event_id}",
+            scope=scope, created_at=observed_at, observed_at=observed_at,
+        )
+        source_ref = f"event:{event.event_id}"
+        edges = [
+            GraphEdge(
+                edge_id=identifier(f"browser-workspace-edge-{event.event_id}", str(tab_node_id), GraphEdgeId),
+                edge_type=GraphEdgeType.BELONGS_TO, from_node=tab_node_id, to_node=workspace_node_id,
+                scope=scope, schema_version=1, observed_at=observed_at,
+                source_ref=source_ref, evidence_grade=EvidenceGrade("direct"),
+            ),
+            GraphEdge(
+                edge_id=identifier(f"browser-tab-edge-{event.event_id}", str(page_node_id), GraphEdgeId),
+                edge_type=GraphEdgeType.BELONGS_TO, from_node=page_node_id, to_node=tab_node_id,
+                scope=scope, schema_version=1, observed_at=observed_at,
+                source_ref=source_ref, evidence_grade=EvidenceGrade("direct"),
+            ),
+            GraphEdge(
+                edge_id=identifier(f"browser-observation-edge-{event.event_id}", str(observation_node_id), GraphEdgeId),
+                edge_type=GraphEdgeType.OBSERVED_IN, from_node=observation_node_id, to_node=page_node_id,
+                scope=scope, schema_version=1, observed_at=observed_at,
+                source_ref=source_ref, evidence_grade=EvidenceGrade("direct"),
+            ),
+        ]
+        nodes = [workspace_node, tab_node, page_node, observation_node]
+        if conversation_node is not None and conversation_node_id is not None:
+            nodes.append(conversation_node)
+            edges.extend((
+                GraphEdge(
+                    edge_id=identifier(f"browser-conversation-edge-{event.event_id}", str(conversation_node_id), GraphEdgeId),
+                    edge_type=GraphEdgeType.BELONGS_TO, from_node=conversation_node_id, to_node=tab_node_id,
+                    scope=scope, schema_version=1, observed_at=observed_at,
+                    source_ref=source_ref, evidence_grade=EvidenceGrade("direct"),
+                ),
+                GraphEdge(
+                    edge_id=identifier(f"browser-observation-conversation-edge-{event.event_id}", str(observation_node_id), GraphEdgeId),
+                    edge_type=GraphEdgeType.OBSERVED_IN, from_node=observation_node_id, to_node=conversation_node_id,
+                    scope=scope, schema_version=1, observed_at=observed_at,
+                    source_ref=source_ref, evidence_grade=EvidenceGrade("direct"),
+                ),
+            ))
+        return GraphProjectionBatch(
+            event_id=event.event_id,
+            projection_name="browser-observation-context-graph",
+            projection_version=1, nodes=tuple(nodes), edges=tuple(edges),
+        )
+
+    @staticmethod
+    def _workspace_id(observation: BrowserObservation, event: DomainEvent) -> WorkspaceId | None:
+        return event.workspace_id
 
 
 def create_browser_ingress_server(
