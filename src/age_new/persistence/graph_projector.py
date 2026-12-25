@@ -134,8 +134,7 @@ class GraphProjector:
         changed = False
         for target in targets:
             generation = connection.execute(
-                "SELECT state, projection_name, projection_version "
-                "FROM graph_projection_generations WHERE generation_id = ?",
+                "SELECT state FROM graph_projection_generations WHERE generation_id = ?",
                 (target,),
             ).fetchone()
             if generation is None or generation["state"] not in {"active", "building"}:
