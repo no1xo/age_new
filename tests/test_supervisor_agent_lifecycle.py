@@ -5,7 +5,7 @@ from pathlib import Path
 
 from age_new.agent_runtime import AgentRuntime
 from age_new.domain import (
-    AcceptanceCriterion, AgentState, AttemptId, ConversationId, DomainEvent,
+    AcceptanceCriterion, AgentId, AgentState, AttemptId, ConversationId, DomainEvent,
     ExecutionSessionId, Task, TaskContract, TaskId, TaskState, TabId,
     WorkflowId, WorkspaceId,
 )
@@ -38,11 +38,13 @@ class SupervisorAgentLifecycleTests(unittest.TestCase):
     def tearDown(self):
         self.temp_dir.cleanup()
 
-    def create_assigned_task(self, task_id):
-        agent = self.agent_runtime.ensure_primary_agent(
-            self.workspace_id, TabId(f"tab-{task_id}"),
-            ConversationId(f"conversation-{task_id}"),
-        )
+    def create_assigned_task(self, task_id, *, agent_id=None):
+        if agent_id is None:
+            agent = self.agent_runtime.ensure_primary_agent(
+                self.workspace_id, TabId(f"tab-{task_id}"),
+                ConversationId(f"conversation-{task_id}"),
+            )
+            agent_id = agent.agent.contract.agent_id
         task = Task(
             TaskContract(
                 task_id=TaskId(task_id),
@@ -79,7 +81,7 @@ class SupervisorAgentLifecycleTests(unittest.TestCase):
                 unit_of_work.update_task(updated, event, expected_version=current.version)
         result = self.assignment.assign(
             task.contract.task_id,
-            agent.agent.contract.agent_id,
+            agent_id,
             AttemptId(f"attempt-{task_id}"),
             ExecutionSessionId(f"session-{task_id}"),
             lease_ttl_seconds=60,
@@ -269,6 +271,73 @@ class SupervisorAgentLifecycleTests(unittest.TestCase):
         self.assertFalse(first.duplicate)
         self.assertTrue(second.duplicate)
         self.assertEqual(version_after_first, version_after_second)
+
+
+    def test_two_agents_in_one_conversation_reconcile_independent_tasks_without_cross_mutation(self):
+        primary = self.agent_runtime.ensure_primary_agent(
+            self.workspace_id, TabId("tab-shared"),
+            ConversationId("conversation-shared"),
+        )
+        subordinate = self.agent_runtime.create_subordinate_agent(
+            primary.agent.contract.agent_id,
+            agent_id=AgentId("agent-subordinate"),
+            capability_refs=("task.execute",),
+        )
+        primary_id = primary.agent.contract.agent_id
+        subordinate_id = subordinate.agent.contract.agent_id
+
+        agents = self.agent_runtime.list_agents(
+            self.workspace_id, TabId("tab-shared"),
+            ConversationId("conversation-shared"),
+        )
+        self.assertEqual({item.agent.contract.agent_id for item in agents},
+                         {primary_id, subordinate_id})
+
+        primary_task = self.create_assigned_task(
+            "multi-agent-primary-task", agent_id=primary_id,
+        )
+        subordinate_task = self.create_assigned_task(
+            "multi-agent-subordinate-task", agent_id=subordinate_id,
+        )
+        self.assertEqual(primary_task.task.task.assigned_agent_id, primary_id)
+        self.assertEqual(subordinate_task.task.task.assigned_agent_id, subordinate_id)
+        self.assertEqual(self.agent_runtime.get_agent(primary_id).agent.state, AgentState.ACTIVE)
+        self.assertEqual(self.agent_runtime.get_agent(subordinate_id).agent.state, AgentState.ACTIVE)
+
+        self.transition(primary_task, TaskState.RUNNING, sequence_offset=1)
+        self.transition(subordinate_task, TaskState.RUNNING, sequence_offset=1)
+        primary_waiting = self.transition(
+            primary_task, TaskState.WAITING_USER, sequence_offset=2,
+        )
+        self.supervisor.handle_event(primary_waiting.event_id)
+
+        self.assertEqual(self.agent_runtime.get_agent(primary_id).agent.state, AgentState.DORMANT)
+        self.assertEqual(self.agent_runtime.get_agent(subordinate_id).agent.state, AgentState.ACTIVE)
+
+        subordinate_blocked = self.transition(
+            subordinate_task, TaskState.BLOCKED, sequence_offset=2,
+        )
+        self.supervisor.handle_event(subordinate_blocked.event_id)
+        self.assertEqual(self.agent_runtime.get_agent(subordinate_id).agent.state, AgentState.BLOCKED)
+        self.assertEqual(self.agent_runtime.get_agent(primary_id).agent.state, AgentState.DORMANT)
+
+        subordinate_ready = self.transition(
+            subordinate_task, TaskState.READY, sequence_offset=3,
+        )
+        self.supervisor.handle_event(subordinate_ready.event_id)
+        self.assertEqual(self.agent_runtime.get_agent(subordinate_id).agent.state, AgentState.DORMANT)
+
+        with self.database.transaction() as unit_of_work:
+            stored_primary = unit_of_work.get_task(
+                primary_task.task.task.contract.task_id,
+            )
+            stored_subordinate = unit_of_work.get_task(
+                subordinate_task.task.task.contract.task_id,
+            )
+        self.assertEqual(stored_primary.task.state, TaskState.WAITING_USER)
+        self.assertEqual(stored_primary.task.assigned_agent_id, primary_id)
+        self.assertEqual(stored_subordinate.task.state, TaskState.READY)
+        self.assertEqual(stored_subordinate.task.assigned_agent_id, subordinate_id)
 
 
 if __name__ == "__main__":
