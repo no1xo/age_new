@@ -1,4 +1,5 @@
 import hashlib
+from contextlib import nullcontext
 import os
 import tempfile
 import unittest
@@ -25,13 +26,14 @@ class LocalWorkspaceFileAdapterTests(unittest.TestCase):
     def gate(self):
         return lambda: None
 
-    def write(self, adapter, path, payload, *, before_publish=None):
+    def write(self, adapter, path, payload, *, before_publish=None, publication_guard=None):
         request_digest = adapter.write_request_sha256(path, payload)
         return adapter.write_file(
             path,
             payload,
             expected_request_sha256=request_digest,
             before_publish=before_publish or self.gate(),
+            publication_guard=publication_guard or nullcontext,
         )
 
     def test_write_is_atomic_no_replace_and_idempotent_for_identical_bytes(self):
@@ -70,6 +72,22 @@ class LocalWorkspaceFileAdapterTests(unittest.TestCase):
         self.assertEqual(len(calls), 2)
         self.assertFalse((self.root / "docs" / "denied.bin").exists())
         self.assertEqual(list((self.root / "docs").iterdir()), [])
+
+    def test_idempotent_write_still_requires_a_current_publication_guard(self):
+        with LocalWorkspaceFileAdapter(self.root, max_file_bytes=1024) as adapter:
+            self.write(adapter, "docs/result.bin", b"same")
+            with self.assertRaisesRegex(PermissionError, "lease revoked"):
+                self.write(
+                    adapter,
+                    "docs/result.bin",
+                    b"same",
+                    publication_guard=lambda: self._denied_guard(),
+                )
+        self.assertEqual((self.root / "docs" / "result.bin").read_bytes(), b"same")
+
+    @staticmethod
+    def _denied_guard():
+        raise PermissionError("lease revoked")
 
     def test_first_policy_check_denies_before_any_file_staging(self):
         def deny():
@@ -138,6 +156,7 @@ class LocalWorkspaceFileAdapterTests(unittest.TestCase):
                     b"same",
                     expected_request_sha256=left,
                     before_publish=self.gate(),
+                    publication_guard=nullcontext,
                 )
         self.assertFalse((self.root / "docs" / "right.bin").exists())
 
