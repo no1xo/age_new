@@ -21,3 +21,13 @@ jobs:
         env:
           PYTHONPATH: src
         run: python -m unittest discover -s tests -v
+      - name: Run Context Graph load/stress regression
+        if: startsWith(github.head_ref, 'stress/')
+        env:
+          PYTHONPATH: src
+          AGE_NEW_RUN_STRESS: "1"
+          AGE_NEW_STRESS_WRITERS: "4"
+          AGE_NEW_STRESS_EVENTS_PER_WRITER: "2500"
+          AGE_NEW_STRESS_BATCH_SIZE: "50"
+          AGE_NEW_STRESS_BUSY_TIMEOUT_MS: "10000"
+        run: python -m unittest discover -s tests -p "test_context_graph_stress.py" -v
