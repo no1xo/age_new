@@ -113,6 +113,16 @@ class PolicyRuntimeTests(unittest.TestCase):
                 active_resource_lease_id="tab-lease-1", active_resource_fencing_token=9,
             )
 
+    def test_rejects_forged_decision_with_extended_expiry(self):
+        decision = self.runtime.authorize(self.principal, self.request, now=self.now)
+        forged = replace(decision, expires_at=decision.expires_at + timedelta(hours=1))
+        with self.assertRaisesRegex(PolicyDenied, "authenticity or expiry"):
+            self.runtime.revalidate(
+                forged, self.principal, self.request, now=self.now + timedelta(seconds=1),
+                active_task_lease_id="task-lease-1", active_task_fencing_token=4,
+                active_resource_lease_id="tab-lease-1", active_resource_fencing_token=9,
+            )
+
     def test_rejects_stale_task_or_resource_fencing_tokens(self):
         decision = self.runtime.authorize(self.principal, self.request, now=self.now)
         with self.assertRaisesRegex(PolicyDenied, "task lease"):
