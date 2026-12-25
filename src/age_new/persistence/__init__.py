@@ -65,6 +65,12 @@ from .supervisor_inbox import (
 )
 
 __all__ = [
+    "ArtifactCatalog",
+    "ArtifactCatalogConflict",
+    "ArtifactCatalogError",
+    "ArtifactObjectRecord",
+    "ArtifactObjectState",
+    "ArtifactReferenceRecord",
     "BackupError",
     "BackupIntegrityError",
     "BackupMetadataError",
