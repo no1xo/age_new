@@ -228,7 +228,7 @@ class ArtifactCatalog:
                 reference_id, sha256, owner_type, owner_id, purpose,
                 scope_type, scope_id, created_at
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-            ON CONFLICT(owner_type, owner_id, purpose, sha256) DO NOTHING
+            ON CONFLICT(owner_type, owner_id, purpose, sha256) WHERE revoked_at IS NULL DO NOTHING
             """,
             (
                 str(reference_id), reference.sha256, owner_type, owner_id, purpose,
