@@ -30,7 +30,9 @@ from age_new.domain.events import DomainEvent
 from age_new.domain.evidence import EvidenceGrade
 from age_new.domain.graph import GraphEdge, GraphEdgeType, GraphNode, GraphNodeType, ScopeRef, ScopeType
 from age_new.domain.ids import ContextId, ConversationId, GraphEdgeId, GraphNodeId, ModelId, PageId, TabId, WorkspaceId
-from age_new.persistence import GraphProjectionBatch, GraphProjectionRebuilder
+from age_new.persistence import (
+    EventGraphProjectionBuilder, GraphProjectionBatch, GraphProjectionRebuilder,
+)
 from age_new.agent_runtime import AgentRuntime, AgentScopeConflict
 from age_new.persistence import SQLiteDatabase, TombstoneJournal
 
@@ -378,12 +380,14 @@ class BrowserObservationProjectionBuilder:
 
     def __init__(self) -> None:
         self._stable_nodes: dict[GraphNodeId, GraphNode] = {}
+        self._event_graph_builder = EventGraphProjectionBuilder()
 
     def __call__(self, event: DomainEvent):
+        event_batch = self._event_graph_builder.build(event)
         if event.event_type != _EVENT_TYPE:
-            return ()
+            return (event_batch,)
         observation = BrowserObservationIngress._observation_from_event(event)
-        return (self.build(event, observation),)
+        return (event_batch, self.build(event, observation))
 
     def build(
         self, event: DomainEvent, observation: BrowserObservation, *,
@@ -693,10 +697,10 @@ def create_browser_ingress_server(
 def _recover_context_graph_before_serving(database):
     """Rebuild the Event Store-derived Context Graph before exposing ingress."""
     rebuilder = GraphProjectionRebuilder(database)
-    if rebuilder.is_current():
+    if rebuilder.is_current(builder_version=2):
         return None
     return rebuilder.rebuild(
-        BrowserObservationProjectionBuilder(), builder_version=1,
+        BrowserObservationProjectionBuilder(), builder_version=2,
     )
 
 
