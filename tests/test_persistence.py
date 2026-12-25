@@ -180,7 +180,7 @@ class SQLitePersistenceTests(unittest.TestCase):
     def test_migrations_are_idempotent(self):
         self.database.initialize()
         row = self.query_one("SELECT COUNT(*) AS count FROM schema_migrations")
-        self.assertEqual(row["count"], 16)
+        self.assertEqual(row["count"], 17)
 
     def test_domain_state_event_and_outbox_commit_together(self):
         task_id = TaskId.new()
