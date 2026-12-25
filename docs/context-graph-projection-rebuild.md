@@ -44,3 +44,10 @@ The builder should be a deterministic mapping from a canonical event to zero or 
 ## Scope boundary
 
 This implementation does not add search, embeddings, summary projections, an artifact store, or a new event taxonomy. It does not delete retired generations or implement retention/garbage collection. Those require separate retention and backup policy. The digest is an integrity fingerprint of the built receipts, not a cryptographic signature or an independently trusted attestation.
+
+
+## Rebuild telemetry
+
+Callers may pass an existing telemetry sink to GraphProjectionRebuilder. A successful rebuild emits a bounded, content-free event with elapsed milliseconds, projection name, canonical event count, and source rowid watermark. A failed rebuild emits elapsed milliseconds and the exception class as a stable machine-readable error code, then re-raises the original exception. Telemetry delivery is best-effort and cannot change rebuild or activation outcomes.
+
+The repository's default InMemoryTelemetrySink is bounded and session-scoped. This instrumentation does not create persistent traces, a durable security audit log, a metrics exporter, or automatic application-wide telemetry wiring. Callers must explicitly inject a sink; no event payloads, generation IDs, task IDs, or user content are recorded.
