@@ -176,7 +176,7 @@ class SQLitePersistenceTests(unittest.TestCase):
         self.assertIn("task_leases", tables)
         self.assertIn("supervisor_inbox", tables)
         self.assertIn("resource_leases", tables)
-        self.assertEqual(version, 17)
+        self.assertEqual(version, 18)
 
     def test_migrations_are_idempotent(self):
         self.database.initialize()
