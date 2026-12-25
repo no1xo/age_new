@@ -95,3 +95,13 @@ class EventId(OpaqueId):
 @dataclass(frozen=True, slots=True)
 class ExecutionSessionId(OpaqueId):
     pass
+
+
+@dataclass(frozen=True, slots=True)
+class GraphNodeId(OpaqueId):
+    pass
+
+
+@dataclass(frozen=True, slots=True)
+class GraphEdgeId(OpaqueId):
+    pass
