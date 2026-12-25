@@ -8,7 +8,7 @@ The persistence package exposes a SQLite-only restore primitive and a deletion-a
 - Publishes a snapshot and adjacent `.metadata.json` sidecar without overwriting either destination; both file contents and the containing directory entries are synchronized before success is reported.
 - Metadata records snapshot ID, UTC timestamp, schema version, SHA-256, artifact manifest, and deployment-supplied retention class.
 - Validates SQLite `PRAGMA integrity_check` and the complete migration ID/checksum catalog before publication.
-- The current repository has no external artifact store; consequently the default artifact manifest is empty. This implementation does not back up external artifacts.
+- The repository now has a local immutable byte adapter and SQLite artifact catalog, but this backup implementation remains SQLite-only. Its default artifact manifest is empty, and it does not copy or verify external artifact bytes.
 
 ## Artifact Store contract
 
