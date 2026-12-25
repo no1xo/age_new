@@ -154,6 +154,8 @@ class TaskLeaseRepository:
         if now.tzinfo is None or now.utcoffset() is None:
             raise ValueError("lease validation time must be timezone-aware")
         now = now.astimezone(timezone.utc)
+        if now < lease.issued_at:
+            raise ValueError("Task lease is not yet valid")
         if now >= lease.expires_at:
             raise ValueError("Task lease has expired")
         if (
