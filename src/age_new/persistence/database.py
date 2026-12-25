@@ -463,6 +463,8 @@ class SQLiteUnitOfWork:
         if lease_id is None or fencing_token is None:
             raise ValueError("assigned Task execution requires a valid lease ID and fencing token")
         now = lease_now or datetime.now(timezone.utc)
+        if task.contract.deadline is not None and now >= task.contract.deadline:
+            raise ValueError("Task deadline has expired")
         return self._task_leases.validate(
             self.connection, task, lease_id, fencing_token, now=now,
         )
