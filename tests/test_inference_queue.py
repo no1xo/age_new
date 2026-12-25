@@ -11,6 +11,7 @@ from age_new.model_registry import (
     InferenceRequest, ModelCapability, ModelDescriptor, ModelModality, ModelRegistry,
 )
 from age_new.rate_limits import QuotaReservation, QuotaScope, RateLimitPolicy
+from age_new.telemetry import InMemoryTelemetrySink, TelemetryKind
 
 
 class FakeClock:
@@ -51,10 +52,11 @@ class InferenceQueueTests(unittest.TestCase):
             QuotaScope("provider-a", "credential-ref", "provider-model-a"),
             RateLimitPolicy(max_concurrent=2),
         )
+        self.telemetry = InMemoryTelemetrySink()
         self.queue = InferenceQueue(
             self.models, max_pending=4, max_pending_per_provider=4,
             max_pending_per_task_scope=2, aging_interval_seconds=10,
-            clock=self.clock, wall_clock=self.clock.wall_now,
+            clock=self.clock, wall_clock=self.clock.wall_now, telemetry=self.telemetry,
         )
 
     def enqueue(self, ref, scope="task-a", priority=InferencePriority.NORMAL):
@@ -69,6 +71,19 @@ class InferenceQueueTests(unittest.TestCase):
         self.assertEqual(self.queue.claim_next().request.request_ref, "critical")
         self.assertEqual(self.queue.claim_next().request.request_ref, "normal")
         self.assertEqual(self.queue.claim_next().request.request_ref, "low")
+
+    def test_queue_telemetry_records_depth_wait_and_expiry(self):
+        self.enqueue("telemetry")
+        self.clock.advance(1.25)
+        claimed = self.queue.claim_next()
+        self.assertEqual(claimed.request.request_ref, "telemetry")
+        events = self.telemetry.snapshot()
+        self.assertEqual([item.kind for item in events], [
+            TelemetryKind.QUEUE_ENQUEUED, TelemetryKind.QUEUE_CLAIMED,
+        ])
+        self.assertEqual(events[0].queue_depth, 1)
+        self.assertEqual(events[1].queue_depth, 0)
+        self.assertEqual(events[1].queue_wait_ms, 1250)
 
     def test_priority_aging_prevents_indefinite_low_priority_starvation(self):
         self.enqueue("low", priority=InferencePriority.LOW)
@@ -115,6 +130,7 @@ class InferenceQueueTests(unittest.TestCase):
         self.enqueue("same")
         with self.assertRaises(InferenceQueueConflict):
             self.enqueue("same")
+        self.assertEqual(self.telemetry.snapshot()[-1].kind, TelemetryKind.QUEUE_REJECTED)
 
     def test_provider_and_model_quota_scope_must_match_selected_model(self):
         wrong = QuotaReservation(
@@ -144,6 +160,9 @@ class InferenceQueueTests(unittest.TestCase):
         self.assertEqual({item.reason for item in discarded}, {"cancelled", "deadline_expired"})
         self.assertIsNone(self.queue.claim_next())
         self.assertEqual(len(self.queue), 0)
+        kinds = [item.kind for item in self.telemetry.snapshot()]
+        self.assertIn(TelemetryKind.QUEUE_CANCELLED, kinds)
+        self.assertIn(TelemetryKind.QUEUE_EXPIRED, kinds)
 
     def test_cancel_removes_only_pending_request(self):
         self.enqueue("one")
