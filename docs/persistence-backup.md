@@ -28,6 +28,18 @@ The persistence package exposes a SQLite-only restore primitive and a deletion-a
 - Application startup must use the deletion-aware restore path whenever recovering from a SQLite backup. A raw SQLite-only restore is not a ready-to-serve recovery.
 - Journal and backup storage must be independently durable. A journal on a different directory of the same disk does not protect against total disk loss.
 
+## Context Graph recovery
+
+A deletion-aware SQLite restore is not yet ready for application traffic. The Context Graph is a derived projection and must be rebuilt from the restored Event Store before serving graph-backed context:
+
+1. Restore with `restore_sqlite_backup_with_tombstone_replay(...)`; do not substitute the SQLite-only restore primitive.
+2. Open and initialize the restored database.
+3. Supply a deterministic event-to-graph builder to `GraphProjectionRebuilder(restored_database).rebuild(builder, builder_version=...)`. The browser observation mapping is provided by `BrowserObservationProjectionBuilder`; other graph-producing event families must provide their own explicit mappings.
+4. Treat rebuild failure, missing event receipts, or projection conflicts as a recovery failure. The active generation changes only after complete event coverage is verified and the new generation is activated transactionally.
+5. Only expose the restored database after the required graph builder(s) have completed and deployment-specific checks have passed.
+
+The rebuild API replays the ordered Event Store, verifies live dual-written projection receipts against builder output, records per-event completion receipts and a deterministic digest, and atomically switches the active generation. Previous generations remain available as retired snapshots. This is a library/API workflow; automatic startup or CLI orchestration is not currently provided. The regression suite covers deletion-aware restore followed by graph rebuild and checks that the restored graph node, tombstone, Outbox row, and event receipts are consistent.
+
 ## Explicit limitations
 
-This is not a complete deployment recovery controller. Projection rebuild/watermark checks, artifact-store verification and purge, bounded retention enforcement, journal replication policy, and RPO/RTO measurement remain unimplemented. Tombstones immediately deny normal memory reads; this implementation does not claim physical erasure from unexpired immutable backups or from external artifacts. A successful deletion-aware SQLite restore is not proof that projections or artifact cleanup have completed.
+This is not a complete deployment recovery controller. Automatic startup/CLI recovery orchestration, artifact-store verification and purge, bounded retention enforcement, journal replication policy, and RPO/RTO measurement remain unimplemented. Tombstones immediately deny normal memory reads; this implementation does not claim physical erasure from unexpired immutable backups or from external artifacts. A successful deletion-aware SQLite restore is not proof that projections or artifact cleanup have completed.
