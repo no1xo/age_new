@@ -10,6 +10,7 @@ Configure these environment variables without committing credentials:
 - `AGE_NEW_DB_PATH`: file-backed Age New SQLite database path.
 - `AGE_NEW_EXTENSION_ID`: exact 32-character Chrome extension ID from the installed extension.
 - `AGE_NEW_BROWSER_BRIDGE_TOKEN`: random pairing secret with at least 32 characters.
+- `AGE_NEW_WORKSPACE_ID`: existing, explicitly provisioned Workspace ID; required. The service never creates a Workspace automatically and never falls back to global scope.
 - `AGE_NEW_BROWSER_BRIDGE_PORT`: optional port (default `8766`).
 
 Generate a pairing secret with Python's standard library:
@@ -23,6 +24,8 @@ Start the service from the repository root:
 ```sh
 PYTHONPATH=src python -m age_new.browser_ingress
 ```
+
+Each accepted observation is appended with this `workspace_id` and projected atomically into the Context Graph as Workspace, BrowserTab, Page, and Observation nodes. All nodes and provenance edges use the same workspace scope. Missing or invalid workspace configuration prevents startup; no global fallback is permitted.
 
 The service binds only to `127.0.0.1`. It rejects unexpected Host and Origin
 headers, requires the exact configured extension Origin and a Bearer pairing
@@ -57,4 +60,4 @@ unredacted credential or personal-data values are not accepted by this contract.
 
 Successful intake returns HTTP 202 with the accepted sequence, revision, and
 sanitized snapshot hash. This acknowledges durable observation intake only; it
-does not mean an Agent processed the observation or that any browser action ran.
+does not mean an Agent processed the observation or that any browser action ran. Graph projection is an idempotent, same-transaction projection of the accepted event.
