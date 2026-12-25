@@ -432,12 +432,18 @@ def restore_sqlite_backup(
     destination: str | Path,
     *,
     metadata_path: str | Path | None = None,
+    artifact_backup: ArtifactStorage | None = None,
+    artifact_target: ArtifactStorage | None = None,
+    artifact_pin_store: ArtifactBackupPinStore | None = None,
 ) -> SQLiteBackupMetadata:
-    """Validate a backup in isolation, then atomically publish a new database file.
+    """Verify all backup components, stage artifact bytes, then publish SQLite.
 
-    Existing destinations are never overwritten. The returned database is not
-    initialized or opened for application traffic by this operation.
+    A version-1 manifest must match the exact live-reference set in the SQLite
+    snapshot and be covered by that snapshot's durable backup pins. Artifact
+    bytes are fully verified and published before the restored database file.
     """
+    from .database import SQLiteDatabase
+
     backup = Path(backup_path)
     target = Path(destination)
     manifest_path = Path(metadata_path) if metadata_path is not None else metadata_path_for(backup)
@@ -447,6 +453,8 @@ def restore_sqlite_backup(
         raise BackupError("restore destination directory must already exist")
     if target.exists():
         raise FileExistsError("restore destination already exists")
+    if (artifact_backup is None) != (artifact_target is None):
+        raise ValueError("artifact_backup and artifact_target must be supplied together")
 
     try:
         raw = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -456,6 +464,20 @@ def restore_sqlite_backup(
     if _sha256(backup) != metadata.integrity_sha256:
         raise BackupIntegrityError("backup SHA-256 does not match metadata")
     _validate_database(backup, metadata.schema_version)
+
+    actual_manifest = _artifact_manifest_from_snapshot(backup)
+    if metadata.artifact_manifest_version == 0:
+        if metadata.artifact_manifest or actual_manifest:
+            raise BackupIntegrityError("legacy backup metadata cannot prove artifact completeness")
+    else:
+        _validate_artifact_manifest(metadata.artifact_manifest)
+        if metadata.artifact_manifest != actual_manifest:
+            raise BackupIntegrityError("artifact manifest does not match the SQLite snapshot reference set")
+        _validate_backup_pin_coverage(backup, metadata.snapshot_id, actual_manifest)
+        if actual_manifest and artifact_backup is None:
+            raise BackupError("artifact-aware restore requires artifact_backup and artifact_target stores")
+        if actual_manifest:
+            _copy_artifact_manifest(actual_manifest, artifact_backup, artifact_target)
 
     staging = _temporary_path(target.parent, ".age-new-restore-")
     try:
@@ -468,6 +490,14 @@ def restore_sqlite_backup(
             restored.close()
             source.close()
         _validate_database(staging, metadata.schema_version)
+
+        if metadata.artifact_manifest_version == 1:
+            restored_database = SQLiteDatabase(staging)
+            restored_database.initialize()
+            pin_store = artifact_pin_store or ArtifactBackupPinStore()
+            with restored_database.transaction() as unit_of_work:
+                pin_store.complete_snapshot(unit_of_work.connection, metadata.snapshot_id)
+
         os.link(staging, target)
         try:
             _fsync_directory(target.parent)
@@ -481,7 +511,6 @@ def restore_sqlite_backup(
         return metadata
     finally:
         _remove_temporary_database(staging)
-
 
 
 def _restore_sqlite_backup_with_tombstone_entries(
