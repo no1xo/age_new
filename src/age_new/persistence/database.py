@@ -159,11 +159,13 @@ class SQLiteUnitOfWork:
     def __init__(self, connection: sqlite3.Connection) -> None:
         from .event_store import EventStore, OutboxRepository
         from .graph_repository import GraphRepository
+        from .graph_projector import GraphProjector
         from .task_repository import TaskRepository
 
         self.connection = connection
         self.events = EventStore()
         self.graph = GraphRepository()
+        self.graph_projector = GraphProjector(self.graph)
         self.outbox = OutboxRepository()
         self.checkpoints = CheckpointStore()
         self.operations = OperationJournal()
@@ -171,6 +173,9 @@ class SQLiteUnitOfWork:
 
     def append_event(self, event: DomainEvent) -> EventId:
         return self.events.append(self.connection, event)
+
+    def apply_graph_projection(self, batch) -> bool:
+        return self.graph_projector.apply(self.connection, batch)
 
     def enqueue_outbox(self, event_id: EventId, destination: str) -> bool:
         return self.outbox.enqueue(self.connection, event_id, destination)

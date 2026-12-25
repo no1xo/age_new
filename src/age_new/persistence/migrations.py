@@ -265,4 +265,32 @@ MIGRATIONS = (
             """,
         ),
     ),
+    Migration(
+        version=7,
+        migration_id="007_graph_projection_receipts",
+        statements=(
+            """
+            CREATE TABLE graph_projection_receipts (
+                event_id TEXT NOT NULL,
+                projection_name TEXT NOT NULL CHECK (length(trim(projection_name)) BETWEEN 1 AND 128),
+                projection_version INTEGER NOT NULL CHECK (projection_version >= 1),
+                content_hash TEXT NOT NULL CHECK (length(content_hash) = 64),
+                projected_at TEXT NOT NULL,
+                PRIMARY KEY (event_id, projection_name, projection_version),
+                FOREIGN KEY (event_id) REFERENCES events(event_id) ON DELETE RESTRICT
+            )
+            """,
+            "CREATE INDEX graph_projection_name_idx ON graph_projection_receipts(projection_name, projection_version, event_id)",
+            """
+            CREATE TRIGGER graph_projection_receipts_append_only_update
+            BEFORE UPDATE ON graph_projection_receipts
+            BEGIN SELECT RAISE(ABORT, 'graph projection receipts are append-only'); END
+            """,
+            """
+            CREATE TRIGGER graph_projection_receipts_append_only_delete
+            BEFORE DELETE ON graph_projection_receipts
+            BEGIN SELECT RAISE(ABORT, 'graph projection receipts are append-only'); END
+            """,
+        ),
+    ),
 )
