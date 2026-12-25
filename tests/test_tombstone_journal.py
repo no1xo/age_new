@@ -42,6 +42,7 @@ class TombstoneJournalTests(unittest.TestCase):
             },
         )
         self.journal = TombstoneJournal(self.path)
+        self.journal.initialize()
 
     def tearDown(self):
         self.temp_dir.cleanup()
@@ -77,6 +78,7 @@ class TombstoneJournalTests(unittest.TestCase):
             self.journal.read_all()
 
     def test_missing_and_empty_journal_fail_closed_on_read(self):
+        self.path.unlink()
         with self.assertRaises(TombstoneJournalError):
             self.journal.read_all()
         self.path.touch()
