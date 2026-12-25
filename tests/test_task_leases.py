@@ -7,7 +7,7 @@ from age_new.agent_runtime import AgentRuntime
 from age_new.domain import (
     AcceptanceCriterion, AgentId, AgentState, AttemptId, ConversationId,
     DomainEvent, ExecutionSessionId, LeaseStatus, Task, TaskContract, TaskId,
-    TaskState, TabId, WorkspaceId,
+    OperationId, TaskState, TabId, WorkspaceId,
 )
 from age_new.persistence import OperationIntent, OperationStatus, SQLiteDatabase
 from age_new.task_leases import (
@@ -241,7 +241,7 @@ class TaskLeaseManagerTests(unittest.TestCase):
     def test_side_effect_operation_requires_current_task_fence(self):
         lease = self.acquire().lease
         intent = OperationIntent(
-            operation_id=__import__("age_new.domain", fromlist=["OperationId"]).OperationId("operation-1"),
+            operation_id=OperationId("operation-1"),
             task_id=self.task_id,
             attempt_id=self.attempt_id,
             idempotency_key="task-lease-op-1",
