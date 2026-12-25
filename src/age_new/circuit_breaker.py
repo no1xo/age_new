@@ -87,7 +87,8 @@ class ProviderCircuitBreaker:
             if state.state is CircuitState.CLOSED:
                 return
             if state.state is CircuitState.OPEN:
-                remaining = self.policy.reset_timeout_seconds - (now - (state.opened_at or now))
+                opened_at = state.opened_at if state.opened_at is not None else now
+                remaining = self.policy.reset_timeout_seconds - (now - opened_at)
                 if remaining > 0:
                     raise CircuitOpen(provider_ref, remaining)
                 state.state = CircuitState.HALF_OPEN

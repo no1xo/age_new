@@ -44,7 +44,7 @@ class CircuitBreakerDispatchTests(unittest.TestCase):
             (ModelModality.TEXT,), (ModelModality.TEXT,),
         )
         context = CompiledContext(
-            "hello", ("runtime",), (), (), (), (), 1, 80, 10, 10,
+            "hello", ("runtime",), (), (), (), (), (), 1, 80, 10, 10,
             "tokenizer-v1", True, True, None,
         )
         self.request = InferenceRequest("request-circuit", model.model_id, context, 10)
