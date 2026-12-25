@@ -164,21 +164,3 @@ done
 assert_runtime
 assert_event_persisted
 echo "Docker Compose runtime and authenticated-ingress E2E smoke test passed."
- the same DB and journal volumes and recover before listening.
-compose restart age-new
-for attempt in $(seq 1 45); do
-  container_id="$(compose ps -q age-new)"
-  health="$(docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{else}}missing{{end}}' "$container_id")"
-  if [[ "$health" == "healthy" ]]; then
-    break
-  fi
-  if [[ "$attempt" == "45" ]]; then
-    compose logs age-new
-    echo "service did not become healthy after restart (health=$health)" >&2
-    exit 1
-  fi
-  sleep 2
-done
-
-assert_runtime
-echo "Docker Compose runtime smoke test passed."
