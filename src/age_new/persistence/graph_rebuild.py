@@ -40,9 +40,9 @@ ProjectionBuilder = Callable[[DomainEvent], GraphProjectionBatch | Iterable[Grap
 class GraphProjectionRebuilder:
     """Rebuilds an isolated graph generation and atomically switches active reads.
 
-    The caller supplies the deterministic event-to-graph builder. This layer does
-    not infer domain semantics from event names or payloads. Exactly one batch is
-    required per event; empty batches explicitly mark events with no graph effect.
+    The caller supplies deterministic domain-specific mappings. The persistence
+    layer adds the canonical Event/causality batch for every event, then validates
+    and applies all returned batches without inferring payload semantics.
     """
 
     def __init__(self, database) -> None:
