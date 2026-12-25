@@ -6,12 +6,12 @@ Context Graph is a rebuildable read projection; canonical domain records and the
 
 Use `GraphProjectionRebuilder(database).rebuild(builder, ...)` with an explicit projection builder:
 
-- The builder receives one canonical `DomainEvent` and returns exactly one `GraphProjectionBatch` with the same event ID. The batch retains its own projection name/version; `builder_version` separately versions the complete event-to-graph mapping.
-- Events that do not change the graph must return an empty batch. A separate per-event completion receipt records that the builder considered the event, including when live projection consumers had already dual-written its graph batch.
+- The builder receives one canonical `DomainEvent` and returns zero or more `GraphProjectionBatch` values; every returned batch must reference that event. Each batch retains its own projection name/version; `builder_version` separately versions the complete event-to-graph mapping.
+- Events that do not change the graph return an empty iterable. A separate per-event completion receipt records that the builder considered the event, including when live projection consumers had already dual-written one or more graph batches.
 - The persistence layer does not infer event semantics from event names or arbitrary payload fields. The caller owns and versions the event-to-graph mapping.
 - Replay proceeds in bounded pages. A failed builder leaves the previous active generation untouched and leaves the candidate in `building` state so the same generation can be resumed with the same projection contract.
 - Live projection writes are applied to the active generation and any compatible building generation in the same SQLite transaction. A conflicting replay receipt fails closed.
-- Activation takes a write transaction, verifies one receipt per canonical event for the requested projection version, computes a deterministic digest over the receipts, records the current Event Store rowid watermark, and switches the active-generation pointer atomically.
+- Activation takes a write transaction, verifies one completion receipt per canonical event, computes a deterministic digest over the receipts, records the current Event Store rowid watermark, and switches the active-generation pointer atomically.
 - The previous generation is retained as `retired`; graph records and receipts are append-only. Normal retrieval reads only the active generation. Retired generations are available for explicit read-only inspection.
 
 ## Operational example
@@ -27,7 +27,7 @@ result = GraphProjectionRebuilder(database).rebuild(
 )
 ```
 
-The application must supply `projection_builder`. It should be a deterministic mapping from a canonical event to graph records; increment `builder_version` whenever its semantics change. It must not read untrusted event payloads as executable instructions or invent provenance. Any external artifact references used by graph records must already satisfy the artifact subsystem's integrity contract.
+The application must supply `projection_builder`. It should be a deterministic mapping from a canonical event to zero or more graph batches; increment `builder_version` whenever its semantics change. It must not read untrusted event payloads as executable instructions or invent provenance. Any external artifact references used by graph records must already satisfy the artifact subsystem's integrity contract.
 
 ## Failure and concurrency behavior
 
