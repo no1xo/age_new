@@ -91,16 +91,23 @@ class InferenceIdempotencyTests(unittest.TestCase):
             self.rate_limited, self.store, clock=lambda: self.clock.wall,
         )
 
+    def dispatch(self, request=None, reservations=None):
+        return self.dispatcher.dispatch(
+            request or self.request,
+            reservations or (self.reservation,),
+            task_scope_ref="task-1",
+        )
+
     def test_completed_duplicate_reuses_result_without_new_provider_call_or_quota_charge(self):
-        first = self.dispatcher.dispatch(self.request, (self.reservation,))
-        second = self.dispatcher.dispatch(self.request, (self.reservation,))
+        first = self.dispatch()
+        second = self.dispatch()
         self.assertFalse(first.replayed)
         self.assertTrue(second.replayed)
         self.assertIs(first.dispatch_result, second.dispatch_result)
         self.assertEqual(self.provider.calls, 1)
 
     def test_same_request_reference_with_changed_semantic_payload_conflicts(self):
-        self.dispatcher.dispatch(self.request, (self.reservation,))
+        self.dispatch()
         changed = InferenceRequest(
             "request-1", self.model.model_id,
             CompiledContext(
@@ -113,15 +120,15 @@ class InferenceIdempotencyTests(unittest.TestCase):
             ), 20,
         )
         with self.assertRaises(IdempotencyConflict):
-            self.dispatcher.dispatch(changed, (self.reservation,))
+            self.dispatch(changed)
         self.assertEqual(self.provider.calls, 1)
 
     def test_unknown_provider_outcome_fails_closed(self):
         self.provider.error = RuntimeError("connection lost after submit")
         with self.assertRaisesRegex(RuntimeError, "connection lost"):
-            self.dispatcher.dispatch(self.request, (self.reservation,))
+            self.dispatch()
         with self.assertRaises(InferenceOutcomeUnknown):
-            self.dispatcher.dispatch(self.request, (self.reservation,))
+            self.dispatch()
         self.assertEqual(self.provider.calls, 1)
 
     def test_provider_explicitly_safe_retry_releases_reservation(self):
@@ -129,9 +136,9 @@ class InferenceIdempotencyTests(unittest.TestCase):
             retry_safe = True
         self.provider.error = SafeRetryError("provider confirms not accepted")
         with self.assertRaises(SafeRetryError):
-            self.dispatcher.dispatch(self.request, (self.reservation,))
+            self.dispatch()
         self.provider.error = None
-        result = self.dispatcher.dispatch(self.request, (self.reservation,))
+        result = self.dispatch()
         self.assertFalse(result.replayed)
         self.assertEqual(self.provider.calls, 2)
 
@@ -141,10 +148,10 @@ class InferenceIdempotencyTests(unittest.TestCase):
             self.manager.acquire((self.reservation,), estimated_tokens=1),
         )
         with self.assertRaises(QuotaExceeded):
-            self.dispatcher.dispatch(self.request, (self.reservation,))
+            self.dispatch()
         for lease in leases:
             self.manager.release(lease, actual_tokens=1)
-        result = self.dispatcher.dispatch(self.request, (self.reservation,))
+        result = self.dispatch()
         self.assertFalse(result.replayed)
         self.assertEqual(self.provider.calls, 1)
 
@@ -161,19 +168,19 @@ class InferenceIdempotencyTests(unittest.TestCase):
         self.provider.generate = blocking_generate
         errors = []
         worker = threading.Thread(
-            target=lambda: self.dispatcher.dispatch(self.request, (self.reservation,))
+            target=lambda: self.dispatch()
         )
         worker.start()
         self.assertTrue(entered.wait(timeout=1))
         with self.assertRaises(InferenceRequestInProgress):
-            self.dispatcher.dispatch(self.request, (self.reservation,))
+            self.dispatch()
         release.set()
         worker.join(timeout=2)
         self.assertFalse(worker.is_alive())
         self.assertEqual(self.provider.calls, 1)
 
     def test_cancellation_is_checked_before_replay(self):
-        self.dispatcher.dispatch(self.request, (self.reservation,))
+        self.dispatch()
         token = CancellationToken()
         token.cancel("stop")
         cancelled = InferenceRequest(
@@ -181,16 +188,16 @@ class InferenceIdempotencyTests(unittest.TestCase):
             cancellation_token=token,
         )
         with self.assertRaises(InferenceCancelled):
-            self.dispatcher.dispatch(cancelled, (self.reservation,))
+            self.dispatch(cancelled)
 
     def test_expiry_and_explicit_invalidation_allow_a_new_attempt(self):
-        self.dispatcher.dispatch(self.request, (self.reservation,))
+        self.dispatch()
         self.clock.advance(11)
-        result = self.dispatcher.dispatch(self.request, (self.reservation,))
+        result = self.dispatch()
         self.assertFalse(result.replayed)
         self.assertEqual(self.provider.calls, 2)
         self.assertTrue(self.store.invalidate("request-1"))
-        third = self.dispatcher.dispatch(self.request, (self.reservation,))
+        third = self.dispatch()
         self.assertFalse(third.replayed)
         self.assertEqual(self.provider.calls, 3)
 
