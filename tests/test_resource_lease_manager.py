@@ -1,0 +1,308 @@
+import tempfile
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+from age_new.agent_runtime import AgentRuntime
+from age_new.domain import (
+    AcceptanceCriterion, AgentId, AttemptId, ConversationId, DomainEvent,
+    ExecutionSessionId, ResourceAccessMode, ResourceId, ResourceKind,
+    Task, TaskContract, TaskId, TaskState, TabId, WorkspaceId,
+)
+from age_new.persistence import SQLiteDatabase
+from age_new.resource_lease_manager import (
+    ResourceLeaseConflict, ResourceLeaseManager, ResourceLeaseRequest,
+    StaleResourceLease,
+)
+from age_new.task_assignment import TaskAssignmentService
+from age_new.task_leases import TaskLeaseManager
+
+
+class ResourceLeaseManagerTests(unittest.TestCase):
+    def setUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.database = SQLiteDatabase(Path(self.temp_dir.name) / "resources.sqlite3")
+        self.database.initialize()
+        self.now = datetime.now(timezone.utc) + timedelta(seconds=10)
+        self.workspace_id = WorkspaceId("workspace-1")
+        self.agent_runtime = AgentRuntime(self.database)
+        self.assignment_service = TaskAssignmentService(
+            self.database, clock=lambda: self.now,
+        )
+        self.manager = ResourceLeaseManager(
+            self.database, clock=lambda: self.now + timedelta(seconds=1),
+            max_ttl_seconds=120, max_resources_per_request=8,
+        )
+
+    def tearDown(self):
+        self.temp_dir.cleanup()
+
+    def assigned_task(self, suffix, *, workspace_id=None):
+        workspace = workspace_id or self.workspace_id
+        agent = self.agent_runtime.ensure_primary_agent(
+            workspace, TabId(f"tab-{suffix}"), ConversationId(f"conversation-{suffix}"),
+        )
+        task_id = TaskId(f"task-{suffix}")
+        task = Task(
+            TaskContract(
+                task_id=task_id,
+                workspace_id=workspace,
+                goal=f"Resource lease task {suffix}",
+                scope="Shared/exclusive resource arbitration tests",
+                acceptance_criteria=(
+                    AcceptanceCriterion("required", "Task completes", ("test",)),
+                ),
+            ),
+        )
+        with self.database.transaction() as unit_of_work:
+            unit_of_work.create_task(
+                task,
+                DomainEvent.now(
+                    event_type="task.created", sequence=1,
+                    payload={"state": task.state.value},
+                    task_id=task_id, workspace_id=workspace,
+                ),
+            )
+        for state in (TaskState.PLANNED, TaskState.READY):
+            with self.database.transaction() as unit_of_work:
+                current = unit_of_work.get_task(task_id)
+                updated = current.task.transition(state, at=self.now - timedelta(seconds=2))
+                unit_of_work.update_task(
+                    updated,
+                    DomainEvent.now(
+                        event_type="task.state_changed",
+                        sequence=unit_of_work.next_task_event_sequence(task_id),
+                        payload={"state": updated.state.value},
+                        task_id=task_id, workspace_id=workspace,
+                    ),
+                    expected_version=current.version,
+                )
+        return self.assignment_service.assign(
+            task_id, agent.agent.contract.agent_id,
+            AttemptId(f"attempt-{suffix}"),
+            ExecutionSessionId(f"session-{suffix}"),
+            lease_ttl_seconds=90,
+        )
+
+    def request(self, resource_id, mode, kind=ResourceKind.FILE):
+        return ResourceLeaseRequest(ResourceId(resource_id), kind, mode)
+
+    def acquire(self, assignment, request, *, ttl=30):
+        lease = assignment.lease.lease
+        return self.manager.acquire(
+            assignment.task.task.contract.task_id,
+            assignment.agent.agent.contract.agent_id,
+            lease.attempt_id,
+            lease.execution_session_id,
+            lease.lease_id,
+            lease.fencing_token,
+            request,
+            ttl_seconds=ttl,
+        )
+
+    def test_shared_read_leases_coexist_with_distinct_fencing_tokens(self):
+        first = self.assigned_task("shared-1")
+        second = self.assigned_task("shared-2")
+        request = self.request("workspace-file-1", ResourceAccessMode.SHARED_READ)
+        one = self.acquire(first, request)
+        two = self.acquire(second, request)
+        self.assertEqual(one.lease.access_mode, ResourceAccessMode.SHARED_READ)
+        self.assertEqual(two.lease.access_mode, ResourceAccessMode.SHARED_READ)
+        self.assertEqual((one.lease.fencing_token, two.lease.fencing_token), (1, 2))
+        for assignment, record in ((first, one), (second, two)):
+            self.assertEqual(
+                self.manager.validate(
+                    record.lease.lease_id, record.lease.fencing_token,
+                    assignment.lease.lease.lease_id,
+                    assignment.lease.lease.fencing_token,
+                ).lease.lease_id,
+                record.lease.lease_id,
+            )
+
+    def test_exclusive_lease_conflicts_with_shared_and_exclusive_owners(self):
+        first = self.assigned_task("exclusive-1")
+        second = self.assigned_task("exclusive-2")
+        third = self.assigned_task("exclusive-3")
+        resource = self.request("terminal-1", ResourceAccessMode.EXCLUSIVE, ResourceKind.TERMINAL)
+        self.acquire(first, resource)
+        with self.assertRaises(ResourceLeaseConflict):
+            self.acquire(second, self.request("terminal-1", ResourceAccessMode.SHARED_READ, ResourceKind.TERMINAL))
+        with self.assertRaises(ResourceLeaseConflict):
+            self.acquire(third, resource)
+
+    def test_shared_lease_conflicts_with_later_exclusive_lease(self):
+        first = self.assigned_task("shared-conflict-1")
+        second = self.assigned_task("shared-conflict-2")
+        self.acquire(
+            first, self.request("browser-tab-1", ResourceAccessMode.SHARED_READ, ResourceKind.BROWSER_TAB),
+        )
+        with self.assertRaises(ResourceLeaseConflict):
+            self.acquire(
+                second, self.request("browser-tab-1", ResourceAccessMode.EXCLUSIVE, ResourceKind.BROWSER_TAB),
+            )
+
+    def test_identical_owner_request_is_idempotent(self):
+        assignment = self.assigned_task("idempotent")
+        request = self.request("worktree-1", ResourceAccessMode.EXCLUSIVE, ResourceKind.WORKTREE)
+        first = self.acquire(assignment, request)
+        second = self.acquire(assignment, request)
+        self.assertEqual(first.lease.lease_id, second.lease.lease_id)
+        self.assertEqual(first.lease.fencing_token, second.lease.fencing_token)
+        self.assertEqual(first.version, second.version)
+
+    def test_multi_resource_acquisition_is_sorted_and_atomic_on_conflict(self):
+        first = self.assigned_task("multi-owner")
+        second = self.assigned_task("multi-contender")
+        held = self.acquire(
+            first, self.request("resource-z", ResourceAccessMode.EXCLUSIVE),
+        )
+        with self.assertRaises(ResourceLeaseConflict):
+            self.manager.acquire_many(
+                second.task.task.contract.task_id,
+                second.agent.agent.contract.agent_id,
+                second.lease.lease.attempt_id,
+                second.lease.lease.execution_session_id,
+                second.lease.lease.lease_id,
+                second.lease.lease.fencing_token,
+                (
+                    self.request("resource-a", ResourceAccessMode.EXCLUSIVE),
+                    self.request("resource-z", ResourceAccessMode.EXCLUSIVE),
+                ),
+            )
+        with self.database.transaction() as unit_of_work:
+            self.assertEqual(
+                unit_of_work.active_resource_leases(
+                    self.workspace_id, ResourceId("resource-a"),
+                ),
+                (),
+            )
+            self.assertEqual(
+                len(unit_of_work.active_resource_leases(
+                    self.workspace_id, ResourceId("resource-z"),
+                )),
+                1,
+            )
+        self.assertEqual(held.lease.resource_id, ResourceId("resource-z"))
+
+        ordered = self.manager.acquire_many(
+            second.task.task.contract.task_id,
+            second.agent.agent.contract.agent_id,
+            second.lease.lease.attempt_id,
+            second.lease.lease.execution_session_id,
+            second.lease.lease.lease_id,
+            second.lease.lease.fencing_token,
+            (
+                self.request("resource-y", ResourceAccessMode.EXCLUSIVE),
+                self.request("resource-x", ResourceAccessMode.EXCLUSIVE),
+            ),
+        )
+        self.assertEqual(
+            tuple(item.lease.resource_id for item in ordered),
+            (ResourceId("resource-x"), ResourceId("resource-y")),
+        )
+
+    def test_expired_resource_lease_is_closed_before_reacquisition(self):
+        first = self.assigned_task("expiry-1")
+        second = self.assigned_task("expiry-2")
+        old = self.acquire(
+            first, self.request("expiring-file", ResourceAccessMode.EXCLUSIVE), ttl=2,
+        )
+        self.now += timedelta(seconds=3)
+        new = self.acquire(
+            second, self.request("expiring-file", ResourceAccessMode.EXCLUSIVE), ttl=20,
+        )
+        self.assertEqual(old.lease.fencing_token, 1)
+        self.assertEqual(new.lease.fencing_token, 2)
+        with self.database.transaction() as unit_of_work:
+            old_record = unit_of_work.get_resource_lease(old.lease.lease_id)
+        self.assertEqual(old_record.lease.status.value, "expired")
+
+    def test_task_lease_loss_invalidates_and_lazily_revokes_resource_lease(self):
+        first = self.assigned_task("owner-lost")
+        second = self.assigned_task("new-owner")
+        resource = self.request("session-1", ResourceAccessMode.EXCLUSIVE, ResourceKind.EXECUTION_SESSION)
+        old = self.acquire(first, resource)
+        task_lease_manager = TaskLeaseManager(
+            self.database, clock=lambda: self.now + timedelta(seconds=2),
+        )
+        task_lease_manager.release(
+            first.lease.lease.lease_id, first.lease.lease.fencing_token,
+        )
+        with self.assertRaises(StaleResourceLease):
+            self.manager.validate(
+                old.lease.lease_id, old.lease.fencing_token,
+                first.lease.lease.lease_id, first.lease.lease.fencing_token,
+            )
+        new = self.acquire(second, resource)
+        self.assertEqual(new.lease.fencing_token, 2)
+        with self.database.transaction() as unit_of_work:
+            old_record = unit_of_work.get_resource_lease(old.lease.lease_id)
+        self.assertEqual(old_record.lease.status.value, "revoked")
+
+    def test_resource_kind_is_immutable_for_a_workspace_resource_id(self):
+        first = self.assigned_task("kind-1")
+        second = self.assigned_task("kind-2")
+        self.acquire(
+            first, self.request("same-resource", ResourceAccessMode.EXCLUSIVE, ResourceKind.FILE),
+        )
+        self.manager.release(
+            self.manager.validate(
+                self.acquire(
+                    first, self.request("same-resource", ResourceAccessMode.EXCLUSIVE, ResourceKind.FILE),
+                ).lease.lease_id,
+                1,
+                first.lease.lease.lease_id,
+                first.lease.lease.fencing_token,
+            ).lease.lease_id,
+            1,
+        )
+        with self.assertRaises(ResourceLeaseConflict):
+            self.acquire(
+                second, self.request("same-resource", ResourceAccessMode.EXCLUSIVE, ResourceKind.TERMINAL),
+            )
+
+    def test_due_expiry_scheduler_is_bounded_and_emits_terminal_status(self):
+        assignment = self.assigned_task("due-expiry")
+        lease = self.acquire(
+            assignment, self.request("due-resource", ResourceAccessMode.EXCLUSIVE), ttl=2,
+        )
+        self.now += timedelta(seconds=3)
+        expired = self.manager.expire_due(limit=10)
+        self.assertEqual(len(expired), 1)
+        self.assertEqual(expired[0].lease.lease_id, lease.lease.lease_id)
+        self.assertEqual(expired[0].lease.status.value, "expired")
+
+    def test_concurrent_exclusive_acquisition_has_one_winner(self):
+        first = self.assigned_task("race-1")
+        second = self.assigned_task("race-2")
+        request = self.request("race-resource", ResourceAccessMode.EXCLUSIVE)
+
+        def attempt(assignment):
+            try:
+                return self.acquire(assignment, request)
+            except ResourceLeaseConflict:
+                return None
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = tuple(pool.map(attempt, (first, second)))
+        self.assertEqual(sum(result is not None for result in results), 1)
+        with self.database.transaction() as unit_of_work:
+            active = unit_of_work.active_resource_leases(
+                self.workspace_id, ResourceId("race-resource"),
+            )
+        self.assertEqual(len(active), 1)
+
+    def test_resource_identity_is_workspace_scoped(self):
+        first = self.assigned_task("scope-1")
+        second = self.assigned_task("scope-2", workspace_id=WorkspaceId("workspace-2"))
+        resource = self.request("shared-name", ResourceAccessMode.EXCLUSIVE)
+        one = self.acquire(first, resource)
+        two = self.acquire(second, resource)
+        self.assertNotEqual(one.lease.lease_id, two.lease.lease_id)
+        self.assertEqual(one.lease.fencing_token, 1)
+        self.assertEqual(two.lease.fencing_token, 1)
+
+
+if __name__ == "__main__":
+    unittest.main()
