@@ -1,8 +1,8 @@
-"""Integrated durable Task lifecycle slice with test-only policy and adapter boundaries.
+"""Integrated durable Task lifecycle slice with a trusted test principal.
 
-This test composes the deterministic PolicyRuntime with durable Task/Agent/lease/
-operation/verification primitives. The principal and filesystem adapter are synthetic
-fixtures, not production authentication or Execution Environment implementations.
+This test composes PolicyRuntime, durable Task/Agent/lease/operation/verification
+primitives and the root-confined LocalWorkspaceFileAdapter. Principal construction
+remains a synthetic fixture; no production authentication service is claimed.
 """
 from datetime import datetime, timezone
 from hashlib import sha256
@@ -22,6 +22,7 @@ from age_new.domain.events import DomainEvent
 from age_new.domain.ids import ResourceId
 from age_new.domain.resource_leases import ResourceAccessMode, ResourceKind
 from age_new.fair_scheduler import FairTaskScheduler, PriorityClass
+from age_new.local_file_adapter import LocalWorkspaceFileAdapter
 from age_new.persistence import (
     OperationIntent, OperationStatus, OutboxDispatcher, SQLiteDatabase,
 )
@@ -34,24 +35,6 @@ from age_new.resource_lease_manager import (
 from age_new.task_assignment import TaskAssignmentService
 from age_new.task_leases import TaskLeaseManager
 from age_new.task_supervisor import TaskSupervisor, TaskSupervisorTransport
-
-
-class _TemporaryFilesystemAdapter:
-    """Idempotent test adapter whose only side effect is inside TemporaryDirectory."""
-
-    def __init__(self, path: Path):
-        self.path = path
-
-    def execute(self, payload: bytes) -> bytes:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        try:
-            with self.path.open("xb") as stream:
-                stream.write(payload)
-                stream.flush()
-        except FileExistsError:
-            if self.path.read_bytes() != payload:
-                raise RuntimeError("idempotency conflict: existing test output differs")
-        return self.path.read_bytes()
 
 
 class TaskRuntimeVerticalSliceTests(unittest.TestCase):
@@ -270,30 +253,40 @@ class TaskRuntimeVerticalSliceTests(unittest.TestCase):
             self.assertTrue(created)
             self.assertEqual(prepared.status, OperationStatus.PREPARED)
 
-            # Re-read authoritative lease snapshots and revalidate the exact
-            # policy-bound action immediately before the adapter side effect.
-            active_task_lease = TaskLeaseManager(database).validate(
-                task_lease.lease_id, task_lease.fencing_token,
-            )
-            active_resource_lease = resource_manager.validate(
-                resource.lease.lease_id,
-                resource.lease.fencing_token,
-                task_lease.lease_id,
-                task_lease.fencing_token,
-            )
-            policy_runtime.revalidate(
-                policy_decision,
-                policy_principal,
-                policy_request,
-                now=datetime.now(timezone.utc),
-                active_task_lease_id=str(active_task_lease.lease.lease_id),
-                active_task_fencing_token=active_task_lease.lease.fencing_token,
-                active_resource_lease_id=str(active_resource_lease.lease.lease_id),
-                active_resource_fencing_token=active_resource_lease.lease.fencing_token,
-            )
+            # The real local-file adapter calls this gate both before access and
+            # immediately before atomic publication; lease facts are re-read each time.
+            def revalidate_policy():
+                active_task_lease = TaskLeaseManager(database).validate(
+                    task_lease.lease_id, task_lease.fencing_token,
+                )
+                active_resource_lease = resource_manager.validate(
+                    resource.lease.lease_id,
+                    resource.lease.fencing_token,
+                    task_lease.lease_id,
+                    task_lease.fencing_token,
+                )
+                policy_runtime.revalidate(
+                    policy_decision,
+                    policy_principal,
+                    policy_request,
+                    now=datetime.now(timezone.utc),
+                    active_task_lease_id=str(active_task_lease.lease.lease_id),
+                    active_task_fencing_token=active_task_lease.lease.fencing_token,
+                    active_resource_lease_id=str(active_resource_lease.lease.lease_id),
+                    active_resource_fencing_token=active_resource_lease.lease.fencing_token,
+                )
 
-            adapter = _TemporaryFilesystemAdapter(root / "workspace" / "result.txt")
-            result_bytes = adapter.execute(payload)
+            workspace_root = root / "workspace"
+            workspace_root.mkdir(mode=0o700)
+            with LocalWorkspaceFileAdapter(workspace_root, max_file_bytes=4096) as adapter:
+                write_result = adapter.write_file(
+                    "result.txt", payload, before_publish=revalidate_policy,
+                )
+                result_bytes = adapter.read_verified(
+                    "result.txt",
+                    expected_sha256=write_result.sha256,
+                    before_read=revalidate_policy,
+                )
             self.assertEqual(result_bytes, payload)
 
             artifact_storage = LocalFilesystemArtifactStorage(
