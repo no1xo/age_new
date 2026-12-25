@@ -9,7 +9,9 @@ from uuid import uuid4
 
 from age_new.domain.events import DomainEvent
 
-from .graph_projector import GraphProjectionBatch, GraphProjectionConflict
+from .graph_projector import (
+    EventGraphProjectionBuilder, GraphProjectionBatch, GraphProjectionConflict,
+)
 
 
 class ProjectionGenerationError(RuntimeError):
@@ -38,9 +40,9 @@ ProjectionBuilder = Callable[[DomainEvent], GraphProjectionBatch | Iterable[Grap
 class GraphProjectionRebuilder:
     """Rebuilds an isolated graph generation and atomically switches active reads.
 
-    The caller supplies the deterministic event-to-graph builder. This layer does
-    not infer domain semantics from event names or payloads. Exactly one batch is
-    required per event; empty batches explicitly mark events with no graph effect.
+    The caller supplies deterministic domain-specific mappings. The persistence
+    layer adds the canonical Event/causality batch for every event, then validates
+    and applies all returned batches without inferring payload semantics.
     """
 
     def __init__(self, database) -> None:
@@ -57,7 +59,7 @@ class GraphProjectionRebuilder:
         if isinstance(page_size, bool) or not isinstance(page_size, int) or not 1 <= page_size <= 1_000:
             raise ValueError("page_size must be between 1 and 1000")
 
-    def is_current(self) -> bool:
+    def is_current(self, *, builder_version: int | None = None) -> bool:
         """Return whether the active generation covers the complete Event Store watermark.
 
         A missing digest or incomplete event-receipt set forces a rebuild, including
@@ -66,7 +68,8 @@ class GraphProjectionRebuilder:
         with self.database.transaction() as uow:
             connection = uow.connection
             generation = connection.execute(
-                """SELECT g.source_event_count, g.source_high_watermark, g.content_hash
+                """SELECT g.source_event_count, g.source_high_watermark, g.content_hash,
+                          g.builder_version
                    FROM graph_projection_active AS a
                    JOIN graph_projection_generations AS g
                      ON g.generation_id = a.generation_id
@@ -87,6 +90,10 @@ class GraphProjectionRebuilder:
             ).fetchone()
             return (
                 generation["content_hash"] is not None
+                and (
+                    builder_version is None
+                    or generation["builder_version"] == builder_version
+                )
                 and generation["source_event_count"] == event_state["count"]
                 and generation["source_high_watermark"] == event_state["watermark"]
                 and receipt_state["count"] == event_state["count"]
@@ -155,6 +162,7 @@ class GraphProjectionRebuilder:
         from .event_store import EventStore
 
         last_rowid = 0
+        event_graph_builder = EventGraphProjectionBuilder()
         while True:
             with self.database.transaction() as uow:
                 rows = uow.connection.execute(
@@ -176,6 +184,8 @@ class GraphProjectionRebuilder:
                             raise TypeError(
                                 "projection builder must return a batch or an iterable of batches"
                             ) from exc
+                    event_batch = event_graph_builder.build(event)
+                    batches = (event_batch, *batches)
                     if any(not isinstance(batch, GraphProjectionBatch) for batch in batches):
                         raise TypeError("projection builder iterable must contain GraphProjectionBatch values")
                     expected = {}

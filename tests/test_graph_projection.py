@@ -32,6 +32,97 @@ class GraphProjectionTests(unittest.TestCase):
         values.update(overrides)
         return GraphProjectionBatch(**values)
 
+    def test_event_store_projects_event_nodes_and_causal_edges_live_and_on_rebuild(self):
+        from age_new.domain.graph import GraphNodeType
+
+        workspace_id = WorkspaceId("causal-workspace")
+        task_id = TaskId("causal-task")
+        parent = DomainEvent.now(
+            event_type="task.created", sequence=1, payload={"state": "Created"},
+            workspace_id=workspace_id, task_id=task_id,
+        )
+        cause = DomainEvent.now(
+            event_type="task.lease_expired", sequence=2, payload={"state": "Expired"},
+            workspace_id=workspace_id, task_id=task_id,
+        )
+        child = DomainEvent.now(
+            event_type="agent.state_changed", sequence=3, payload={"state": "Dormant"},
+            workspace_id=workspace_id, task_id=task_id,
+            parent_event_id=parent.event_id, causation_id=cause.event_id,
+        )
+
+        with self.database.transaction() as uow:
+            for event in (parent, cause, child):
+                uow.append_event(event)
+            scope = ScopeRef(ScopeType.WORKSPACE, workspace_id)
+            nodes = uow.graph.list_nodes(uow.connection, scope)
+            event_nodes = {
+                node.canonical_ref: node for node in nodes
+                if node.node_type is GraphNodeType.EVENT
+            }
+            self.assertEqual(
+                set(event_nodes),
+                {f"event:{parent.event_id}", f"event:{cause.event_id}", f"event:{child.event_id}"},
+            )
+            child_node = event_nodes[f"event:{child.event_id}"]
+            edges = uow.graph.list_edges_for_node(
+                uow.connection, child_node.node_id, direction="outbound",
+            )
+            self.assertEqual(
+                {edge.edge_type for edge in edges},
+                {GraphEdgeType.DERIVED_FROM, GraphEdgeType.CAUSED_BY},
+            )
+            target_refs = {
+                uow.graph.get_node(uow.connection, edge.to_node).canonical_ref
+                for edge in edges
+            }
+            self.assertEqual(
+                target_refs,
+                {f"event:{parent.event_id}", f"event:{cause.event_id}"},
+            )
+
+        rebuilt = GraphProjectionRebuilder(self.database).rebuild(
+            lambda event: (), builder_version=2, page_size=1,
+        )
+        self.assertEqual(rebuilt.source_event_count, 3)
+        with self.database.transaction() as uow:
+            nodes = uow.graph.list_nodes(
+                uow.connection, ScopeRef(ScopeType.WORKSPACE, workspace_id),
+            )
+            self.assertEqual(
+                {node.canonical_ref for node in nodes if node.node_type is GraphNodeType.EVENT},
+                {f"event:{parent.event_id}", f"event:{cause.event_id}", f"event:{child.event_id}"},
+            )
+            child_node = next(
+                node for node in nodes if node.canonical_ref == f"event:{child.event_id}"
+            )
+            edges = uow.graph.list_edges_for_node(
+                uow.connection, child_node.node_id, direction="outbound",
+            )
+            self.assertEqual(
+                {edge.edge_type for edge in edges},
+                {GraphEdgeType.DERIVED_FROM, GraphEdgeType.CAUSED_BY},
+            )
+        self.assertTrue(GraphProjectionRebuilder(self.database).is_current(builder_version=2))
+
+    def test_event_causal_reference_cannot_cross_graph_scope(self):
+        parent = DomainEvent.now(
+            event_type="task.created", sequence=1,
+            payload={"state": "Created"}, workspace_id=WorkspaceId("workspace-a"),
+        )
+        child = DomainEvent.now(
+            event_type="task.updated", sequence=2,
+            payload={"state": "Running"}, workspace_id=WorkspaceId("workspace-b"),
+            parent_event_id=parent.event_id,
+        )
+        with self.database.transaction() as uow:
+            uow.append_event(parent)
+        with self.assertRaisesRegex(ValueError, "same graph scope"):
+            with self.database.transaction() as uow:
+                uow.append_event(child)
+        with self.database.transaction() as uow:
+            self.assertIsNone(uow.events.get(uow.connection, child.event_id))
+
     def test_projection_requires_source_event(self):
         with self.assertRaises(ValueError):
             with self.database.transaction() as uow:
@@ -55,7 +146,7 @@ class GraphProjectionTests(unittest.TestCase):
         with self.database.transaction() as uow:
             self.assertFalse(uow.apply_graph_projection(batch))
             count = uow.connection.execute("SELECT COUNT(*) AS n FROM graph_projection_receipts").fetchone()["n"]
-        self.assertEqual(count, 1)
+        self.assertEqual(count, 2)
 
     def test_projection_key_with_changed_content_fails_closed(self):
         batch = self.batch()
@@ -89,7 +180,7 @@ class GraphProjectionTests(unittest.TestCase):
             self.assertTrue(uow.apply_graph_projection(second))
         with self.database.transaction() as uow:
             count = uow.connection.execute("SELECT COUNT(*) FROM graph_projection_receipts").fetchone()[0]
-            self.assertEqual(count, 2)
+            self.assertEqual(count, 3)
 
     def test_rebuild_activates_a_complete_isolated_generation(self):
         second_event = DomainEvent.now(
@@ -280,7 +371,7 @@ class GraphProjectionTests(unittest.TestCase):
                 uow.connection.execute(
                     "SELECT COUNT(*) FROM graph_projection_receipts"
                 ).fetchone()[0],
-                1,
+                2,
             )
             self.assertEqual(
                 uow.graph.get_node(uow.connection, self.node_a.node_id),

@@ -150,11 +150,11 @@ class BrowserObservationIngressTests(unittest.TestCase):
             )
             self.assertEqual(
                 {node.node_type.value for node in nodes},
-                {"Workspace", "BrowserTab", "Page", "Observation"},
+                {"Workspace", "BrowserTab", "Page", "Observation", "Event"},
             )
             self.assertEqual(
                 unit.connection.execute("SELECT COUNT(*) FROM graph_projection_receipts").fetchone()[0],
-                1,
+                2,
             )
 
     def test_explicit_conversation_reference_creates_scoped_conversation_and_primary_tab_agent(self):
@@ -441,16 +441,17 @@ class BrowserObservationIngressTests(unittest.TestCase):
                 (generation_id,),
             ).fetchall()
             counts = {row["node_type"]: row["n"] for row in count}
+            # Canonical Event nodes are persisted alongside browser-specific nodes.
             self.assertEqual(counts, {
-                "Workspace": 1, "BrowserTab": 1, "Page": 1, "Observation": 2,
+                "Workspace": 1, "BrowserTab": 1, "Page": 1, "Observation": 2, "Event": 2,
             })
             self.assertEqual(
                 unit.connection.execute("SELECT COUNT(*) FROM graph_projection_receipts").fetchone()[0],
-                2,
+                4,
             )
 
         rebuilt = GraphProjectionRebuilder(self.database).rebuild(
-            BrowserObservationProjectionBuilder(), builder_version=1, page_size=1,
+            BrowserObservationProjectionBuilder(), builder_version=2, page_size=1,
         )
         with self.database.transaction() as unit:
             generation_id = unit.graph.active_generation_id(unit.connection)
@@ -464,7 +465,7 @@ class BrowserObservationIngressTests(unittest.TestCase):
             }
         self.assertEqual(rebuilt.generation_id, generation_id)
         self.assertEqual(rebuilt_counts, {
-            "Workspace": 1, "BrowserTab": 1, "Page": 1, "Observation": 2,
+            "Workspace": 1, "BrowserTab": 1, "Page": 1, "Observation": 2, "Event": 2,
         })
 
     def test_startup_does_not_bind_http_server_when_graph_recovery_fails(self):
@@ -560,7 +561,7 @@ class BrowserObservationIngressTests(unittest.TestCase):
                     (original_generation,),
                 ).fetchall()
             )
-            self.assertEqual(len(original_nodes), 4)
+            self.assertEqual(len(original_nodes), 5)
             self.assertEqual(len(original_edges), 3)
             self.assertTrue(all(
                 row[8] == f"event:{event['event_id']}" for row in original_edges

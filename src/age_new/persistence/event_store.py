@@ -10,6 +10,9 @@ from uuid import uuid4
 from typing import Any
 
 from age_new.domain.events import DomainEvent, JSONValue
+from .graph_projector import EventGraphProjectionBuilder, GraphProjector
+from .graph_repository import GraphRepository
+
 from age_new.domain.ids import (
     AgentId,
     ContextId,
@@ -106,6 +109,16 @@ class EventStore:
                 payload_json,
                 event.payload_ref,
             ),
+        )
+        event_batch = EventGraphProjectionBuilder().build(
+            event,
+            existing_node_lookup=lambda node_id: GraphRepository().get_node(
+                connection, node_id,
+            ),
+        )
+        GraphProjector().apply(
+            connection, event_batch,
+            generation_id=GraphRepository.active_generation_id(connection),
         )
         return event.event_id
 

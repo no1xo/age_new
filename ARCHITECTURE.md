@@ -102,7 +102,7 @@ Olası graph entity'leri:
 
 - User, Workspace, Goal, Task
 - Agent, BrowserTab, Page
-- Conversation, Context, Model
+- Conversation, Context, Model, Event
 - Observation, ToolInvocation, MediaAsset
 - Evidence, Artifact
 
@@ -117,6 +117,8 @@ Aşağıdaki ayrımlar zorunludur:
 - model_id seçili model/provider configuration kimliğidir.
 
 Model seçiminin değişmesi tek başına yeni conversation veya context oluşturmaz. Bir page birden fazla conversation içerebilir. Conversation ile model context aynı kavram değildir.
+
+Her canonical DomainEvent, Event Store ile aynı transaction içinde Context Graph'e typed `Event` node olarak dual-write edilir. `parent_event_id`, child Event'ten parent Event'e `DERIVED_FROM`; `causation_id`, child Event'ten causating Event'e `CAUSED_BY` kenarı üretir. Bu kenarlar yalnızca aynı graph scope içindeki, daha önce append edilmiş ve Event node'u bulunan referanslara kurulabilir; eksik veya scope dışı referans sessizce atlanmaz, transaction fail-closed olur. Event node payload içeriğini değil, event kimliği, scope ve timestamp metadata'sını taşır. Projection rebuild aynı mapping'i Event Store sırasıyla yeniden üretir.
 
 Sistem; seçili model, görünür conversation history, page lifecycle, browser event'leri ve uygulamanın sunduğu identifier'lar gibi gözlemlenebilir sinyalleri kaydedebilir. Uygulama internal context identifier sunmuyorsa sistem kendi observed-context identity'sini açıkça bu şekilde etiketlemelidir. Bu kimlik modelin gizli internal context'iymiş gibi sunulamaz.
 
