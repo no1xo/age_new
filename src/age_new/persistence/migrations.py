@@ -743,7 +743,7 @@ MIGRATIONS = (
                     'media_asset', 'memory', 'observation', 'operation',
                     'task', 'tool_invocation'
                 )),
-                owner_id TEXT NOT NULL CHECK (length(trim(owner_id)) BETWEEN 1 AND 128),
+                owner_id TEXT NOT NULL CHECK (\n                    length(trim(owner_id)) BETWEEN 1 AND 128\n                    AND substr(owner_id, 1, 1) GLOB '[A-Za-z0-9]'\n                    AND owner_id NOT GLOB '*[^A-Za-z0-9._:-]*'\n                ),
                 purpose TEXT NOT NULL CHECK (purpose IN (
                     'checkpoint_payload', 'event_payload', 'evidence_source',
                     'execution_output', 'media_asset', 'memory_evidence',
