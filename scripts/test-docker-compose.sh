@@ -136,10 +136,15 @@ with sqlite3.connect(f"file:{database_path}?mode=ro", uri=True) as connection:
     ).fetchone()
     assert generation is not None
     receipt_count = connection.execute(
-        "SELECT COUNT(*) FROM graph_generation_event_receipts WHERE generation_id = ?",
-        (generation[0],),
+        "SELECT COUNT(*) FROM graph_projection_receipts"
     ).fetchone()[0]
-    assert receipt_count == 1, receipt_count
+    assert receipt_count == 2, receipt_count
+    event_nodes = connection.execute(
+        "SELECT COUNT(*) FROM graph_generation_nodes "
+        "WHERE generation_id = ? AND node_type = ?",
+        (generation[0], "Event"),
+    ).fetchone()[0]
+    assert event_nodes == 1, event_nodes
 '
 }
 
