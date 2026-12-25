@@ -289,11 +289,11 @@ def restore_sqlite_backup(
 
 
 
-def restore_sqlite_backup_with_tombstone_replay(
+def _restore_sqlite_backup_with_tombstone_entries(
     backup_path: str | Path,
     destination: str | Path,
     *,
-    tombstone_journal,
+    tombstone_entries,
     metadata_path: str | Path | None = None,
 ) -> SQLiteBackupMetadata:
     """Publish a restored database only after the external deletion journal replays.
@@ -303,20 +303,9 @@ def restore_sqlite_backup_with_tombstone_replay(
     checkpoints the database before atomically publishing the destination.
     """
     from .database import SQLiteDatabase
-    from .tombstone_journal import TombstoneJournal, replay_tombstone_journal
+    from .tombstone_journal import _replay_tombstone_entries
 
-    if not isinstance(tombstone_journal, TombstoneJournal):
-        raise TypeError("tombstone_journal must be TombstoneJournal")
     target = Path(destination)
-    backup = Path(backup_path)
-    if tombstone_journal.path.parent.resolve() in {
-        backup.parent.resolve(), target.parent.resolve(),
-    }:
-        raise ValueError("tombstone journal must be outside backup and restore directories")
-    if tombstone_journal.path.resolve() in {backup.resolve(), target.resolve()}:
-        raise ValueError("tombstone journal must not overlap a database file")
-    # Verify the complete journal before creating or publishing a restored database.
-    tombstone_journal.read_all()
     if not target.parent.is_dir():
         raise BackupError("restore destination directory must already exist")
     if target.exists():
@@ -331,7 +320,7 @@ def restore_sqlite_backup_with_tombstone_replay(
         )
         restored_database = SQLiteDatabase(staging)
         restored_database.initialize()
-        replay_tombstone_journal(restored_database, tombstone_journal)
+        _replay_tombstone_entries(restored_database, tombstone_entries)
 
         connection = sqlite3.connect(staging, timeout=5.0, isolation_level=None)
         try:
@@ -363,3 +352,31 @@ def restore_sqlite_backup_with_tombstone_replay(
         raise
     finally:
         _remove_temporary_database(staging)
+
+
+
+def restore_sqlite_backup_with_tombstone_replay(
+    backup_path: str | Path,
+    destination: str | Path,
+    *,
+    tombstone_journal,
+    metadata_path: str | Path | None = None,
+) -> SQLiteBackupMetadata:
+    """Publish only after replay while holding the journal against concurrent deletion."""
+    from .tombstone_journal import TombstoneJournal
+
+    if not isinstance(tombstone_journal, TombstoneJournal):
+        raise TypeError("tombstone_journal must be TombstoneJournal")
+    target = Path(destination)
+    backup = Path(backup_path)
+    if tombstone_journal.path.parent.resolve() in {
+        backup.parent.resolve(), target.parent.resolve(),
+    }:
+        raise ValueError("tombstone journal must be outside backup and restore directories")
+    if tombstone_journal.path.resolve() in {backup.resolve(), target.resolve()}:
+        raise ValueError("tombstone journal must not overlap a database file")
+    with tombstone_journal.locked_entries() as entries:
+        return _restore_sqlite_backup_with_tombstone_entries(
+            backup_path, destination, tombstone_entries=entries,
+            metadata_path=metadata_path,
+        )
