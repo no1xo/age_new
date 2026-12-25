@@ -384,6 +384,17 @@ class SQLiteUnitOfWork:
             self.connection, workspace_id, tab_id, conversation_id,
         )
 
+    def append_event(
+        self,
+        event: DomainEvent,
+        *,
+        outbox_destinations: tuple[str, ...] = (),
+    ) -> None:
+        if not isinstance(event, DomainEvent):
+            raise TypeError("event must be DomainEvent")
+        self.events.append(self.connection, event)
+        self._enqueue_destinations(event.event_id, outbox_destinations)
+
     def create_task_lease(self, lease):
         return self._task_leases.create(self.connection, lease)
 
