@@ -1,4 +1,5 @@
 import io
+import os
 import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
@@ -117,6 +118,23 @@ class ArtifactPurgeWorkerTests(unittest.TestCase):
         self.assertEqual(len(result.failed), 1)
         self.assertEqual(self.state(artifact), (ArtifactObjectState.PURGE_PENDING, "claimed"))
         self.assertTrue(self.object_path(artifact).exists())
+
+    def test_hardlinked_object_is_retained_for_manual_reconciliation(self):
+        artifact = self.register(b"hardlinked object")
+        external_link = self.root / "external-hardlink"
+        os.link(self.object_path(artifact), external_link)
+
+        result = self.worker.run_once(now=self.now)
+        self.assertEqual(result.purged, 0)
+        self.assertEqual(len(result.failed), 1)
+        self.assertEqual(self.state(artifact), (ArtifactObjectState.PURGE_PENDING, "deleting"))
+        self.assertTrue(self.object_path(artifact).is_file())
+        self.assertTrue(external_link.is_file())
+
+        external_link.unlink()
+        retried = self.worker.run_once(now=self.now + timedelta(minutes=1))
+        self.assertEqual(retried.purged, 1)
+        self.assertFalse(self.object_path(artifact).exists())
 
     def test_missing_bytes_before_deletion_intent_are_not_marked_purged(self):
         artifact = self.register(b"missing unexpectedly")
