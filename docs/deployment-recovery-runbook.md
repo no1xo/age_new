@@ -2,7 +2,7 @@
 
 ## Status and scope
 
-This is a platform-neutral operational procedure for the capabilities currently implemented in Age New. The repository does not currently define a Docker/Compose, Kubernetes, systemd, Terraform, or general deployment controller. This document therefore does not claim to provision infrastructure or automate recovery.
+The supported first deployment target is a single Linux host using Docker Engine and Docker Compose v2. See the [Docker Compose deployment guide](./docker-compose.md) for image build, loopback networking, named-volume layout, and first startup. This runbook covers the operator-controlled provisioning, backup, restore, and cutover procedures; it does not provide an automated recovery controller.
 
 The current standalone runtime is the browser-observation ingress. It binds to loopback only and accepts sanitized observations; it is not a general remote API or a browser-action executor.
 
@@ -30,7 +30,9 @@ The current SQLite/WAL implementation is intended for a single-host local durabl
 
 ## First-time provisioning
 
-1. Create the active database, journal, backup, live-object, artifact-backup, and maintenance-control parent directories.
+For the Docker Compose target, create the six named volumes by running the documented Compose bootstrap flow in [docs/docker-compose.md](./docker-compose.md). The container image prepares the mount-point ownership for its non-root runtime user. The active DB, journal, backup, live-object, artifact-backup, and maintenance-control paths remain separate volumes.
+
+For a non-containerized operator-managed installation, create the active database, journal, backup, live-object, artifact-backup, and maintenance-control parent directories as follows:
 2. Provision the Workspace and record its exact ID.
 3. Install the browser extension and record its exact 32-character extension ID.
 4. Generate a high-entropy pairing token (at least 32 characters). Keep it in the deployment secret store.
@@ -232,7 +234,7 @@ Never run `ArtifactPurgeWorker.run_once()` as part of startup, backup, restore, 
 
 ## Current limitations and acceptance boundary
 
-- No deployment manifests, service manager, generic recovery CLI/controller, or automated cutover orchestration are currently implemented.
+- Docker Compose deployment is implemented for a single Linux host. No Kubernetes/systemd manifests, generic recovery CLI/controller, or automated cutover orchestration are implemented.
 - The browser-ingress startup recovery is implemented; general deployment recovery outside that runtime remains operator-orchestrated.
 - The artifact maintenance gate coordinates participants only when they use the same stable control DB on a filesystem with the required SQLite locking semantics. Multi-host/distributed coordination is not validated.
 - No production RPO/RTO is claimed. Measure recovery duration and recovered Event Store watermark during an exercise against the actual deployment storage topology.

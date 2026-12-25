@@ -5,3 +5,8 @@ build/
 dist/
 .venv/
 .pytest_cache/
+
+# Local deployment secrets
+.env
+.env.*
+!.env.example
