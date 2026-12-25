@@ -542,7 +542,7 @@ MIGRATIONS = (
                 generation_id TEXT PRIMARY KEY,
                 state TEXT NOT NULL CHECK (state IN ('building', 'active', 'retired')),
                 projection_name TEXT NOT NULL CHECK (length(trim(projection_name)) BETWEEN 1 AND 128),
-                projection_version INTEGER NOT NULL CHECK (projection_version >= 1),
+                builder_version INTEGER NOT NULL CHECK (builder_version >= 1),
                 started_at TEXT NOT NULL,
                 activated_at TEXT,
                 source_event_count INTEGER NOT NULL CHECK (source_event_count >= 0),
@@ -625,7 +625,28 @@ MIGRATIONS = (
             )
             """,
             "CREATE INDEX graph_generation_receipts_event_idx ON graph_generation_receipts(generation_id, event_id)",
-            "INSERT INTO graph_projection_generations (generation_id, state, projection_name, projection_version, started_at, activated_at, source_event_count, source_high_watermark) VALUES ('legacy-v1', 'active', 'context-graph', 1, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), (SELECT COUNT(*) FROM events), COALESCE((SELECT MAX(rowid) FROM events), 0))",
+            """
+            CREATE TABLE graph_generation_event_receipts (
+                generation_id TEXT NOT NULL,
+                event_id TEXT NOT NULL,
+                projection_hash TEXT NOT NULL CHECK (length(projection_hash) = 64),
+                processed_at TEXT NOT NULL,
+                PRIMARY KEY (generation_id, event_id),
+                FOREIGN KEY (generation_id) REFERENCES graph_projection_generations(generation_id) ON DELETE RESTRICT,
+                FOREIGN KEY (event_id) REFERENCES events(event_id) ON DELETE RESTRICT
+            )
+            """,
+            """
+            CREATE TRIGGER graph_generation_event_receipts_append_only_update
+            BEFORE UPDATE ON graph_generation_event_receipts
+            BEGIN SELECT RAISE(ABORT, 'graph generation event receipts are append-only'); END
+            """,
+            """
+            CREATE TRIGGER graph_generation_event_receipts_append_only_delete
+            BEFORE DELETE ON graph_generation_event_receipts
+            BEGIN SELECT RAISE(ABORT, 'graph generation event receipts are append-only'); END
+            """,
+            "INSERT INTO graph_projection_generations (generation_id, state, projection_name, builder_version, started_at, activated_at, source_event_count, source_high_watermark) VALUES ('legacy-v1', 'active', 'context-graph', 1, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), (SELECT COUNT(*) FROM events), COALESCE((SELECT MAX(rowid) FROM events), 0))",
             "INSERT INTO graph_projection_active (singleton, generation_id) VALUES (1, 'legacy-v1')",
             """
             INSERT INTO graph_generation_nodes (
