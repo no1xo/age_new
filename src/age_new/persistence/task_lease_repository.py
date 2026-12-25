@@ -58,6 +58,28 @@ class TaskLeaseRepository:
         ).fetchone()
         return self._from_row(row) if row is not None else None
 
+    def list_due_active(
+        self,
+        connection: sqlite3.Connection,
+        *,
+        now: datetime,
+        limit: int,
+    ) -> tuple[TaskLeaseRecord, ...]:
+        if now.tzinfo is None or now.utcoffset() is None:
+            raise ValueError("lease expiry time must be timezone-aware")
+        if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
+            raise ValueError("limit must be a positive integer")
+        rows = connection.execute(
+            """
+            SELECT * FROM task_leases
+            WHERE status = 'active' AND expires_at <= ?
+            ORDER BY expires_at ASC, task_id ASC, lease_id ASC
+            LIMIT ?
+            """,
+            (now.astimezone(timezone.utc).isoformat(), limit),
+        ).fetchall()
+        return tuple(self._from_row(row) for row in rows)
+
     def next_fencing_token(self, connection: sqlite3.Connection, task_id: TaskId) -> int:
         row = connection.execute(
             "SELECT COALESCE(MAX(fencing_token), 0) + 1 AS next_token FROM task_leases WHERE task_id = ?",
