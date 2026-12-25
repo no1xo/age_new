@@ -186,6 +186,40 @@ class TaskRepository:
             raise ConcurrencyConflict("task changed during update")
         return TaskRecord(task=task, version=expected_version + 1)
 
+    def list_for_workflow(
+        self,
+        connection: sqlite3.Connection,
+        workspace_id: WorkspaceId,
+        workflow_id: WorkflowId | None,
+    ) -> tuple[TaskRecord, ...]:
+        if not isinstance(workspace_id, WorkspaceId):
+            raise TypeError("workspace_id must be WorkspaceId")
+        if workflow_id is not None and not isinstance(workflow_id, WorkflowId):
+            raise TypeError("workflow_id must be WorkflowId or None")
+        if workflow_id is None:
+            rows = connection.execute(
+                """
+                SELECT task_id FROM tasks
+                WHERE workspace_id = ? AND workflow_id IS NULL
+                ORDER BY created_at, task_id
+                """,
+                (str(workspace_id),),
+            ).fetchall()
+        else:
+            rows = connection.execute(
+                """
+                SELECT task_id FROM tasks
+                WHERE workspace_id = ? AND workflow_id = ?
+                ORDER BY created_at, task_id
+                """,
+                (str(workspace_id), str(workflow_id)),
+            ).fetchall()
+        return tuple(
+            record
+            for row in rows
+            if (record := self.get(connection, TaskId(row["task_id"]))) is not None
+        )
+
     def get(
         self, connection: sqlite3.Connection, task_id: TaskId
     ) -> TaskRecord | None:

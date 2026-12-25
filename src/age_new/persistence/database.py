@@ -9,8 +9,9 @@ from typing import Iterator
 
 from age_new.domain.agents import Agent, AgentState, AgentTransitionCause
 from age_new.domain.events import DomainEvent
-from age_new.domain.ids import AgentId, CheckpointId, ConversationId, EventId, OperationId, TabId, TaskId, WorkspaceId
+from age_new.domain.ids import AgentId, CheckpointId, ConversationId, EventId, OperationId, TabId, TaskId, WorkflowId, WorkspaceId
 from age_new.domain.tasks import Task, TaskState
+from age_new.task_graph import TaskGraphResolver
 from age_new.domain.graph import GraphEdge, GraphNode
 from age_new.domain.memory import MemoryRecord
 
@@ -389,6 +390,14 @@ class SQLiteUnitOfWork:
         outbox_destinations: tuple[str, ...] = (),
     ) -> TaskRecord:
         self._validate_task_event(task, event)
+        existing_records = self._tasks.list_for_workflow(
+            self.connection, task.contract.workspace_id, task.workflow_id,
+        )
+        TaskGraphResolver.resolve(
+            (*existing_records, TaskRecord(task=task, version=1)),
+            workspace_id=task.contract.workspace_id,
+            workflow_id=task.workflow_id,
+        )
         record = self._tasks.create(self.connection, task)
         self.events.append(self.connection, event)
         self._enqueue_destinations(event.event_id, outbox_destinations)
@@ -412,6 +421,15 @@ class SQLiteUnitOfWork:
 
     def get_task(self, task_id: TaskId) -> TaskRecord | None:
         return self._tasks.get(self.connection, task_id)
+
+    def list_tasks_for_workflow(
+        self,
+        workspace_id: WorkspaceId,
+        workflow_id: WorkflowId | None,
+    ) -> tuple[TaskRecord, ...]:
+        return self._tasks.list_for_workflow(
+            self.connection, workspace_id, workflow_id,
+        )
 
     def save_checkpoint(
         self,
