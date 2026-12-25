@@ -11,6 +11,7 @@ from age_new.domain.graph import ScopeRef, ScopeType
 from age_new.domain.ids import WorkspaceId
 from age_new.persistence import (
     ArtifactBackupPinStore,
+    ArtifactMaintenanceDatabase,
     ArtifactMaintenanceError,
     ArtifactMaintenanceLock,
     BackupError,
@@ -28,6 +29,7 @@ class ArtifactAwareBackupTests(unittest.TestCase):
         self.root = Path(self.temporary.name)
         self.database = SQLiteDatabase(self.root / "source.sqlite3")
         self.database.initialize()
+        self.maintenance_database = ArtifactMaintenanceDatabase(self.root / 'maintenance-control.sqlite3')
         self.source_store = LocalFilesystemArtifactStorage(
             self.root / "artifact-source", max_bytes=4096,
         )
@@ -107,7 +109,8 @@ class ArtifactAwareBackupTests(unittest.TestCase):
             restored_path,
             artifact_backup=self.backup_store,
             artifact_target=self.target_store,
-            maintenance_database=self.database,
+            maintenance_database=self.maintenance_database,
+                maintenance_catalog_database=self.database,
         )
         self.assertEqual(restored_metadata, metadata)
         with self.target_store.open_verified(reference) as stream:
@@ -271,10 +274,10 @@ class ArtifactAwareBackupTests(unittest.TestCase):
             self.database, backup_path, retention_class="daily",
             artifact_source=self.source_store, artifact_backup=self.backup_store,
         )
-        lock = ArtifactMaintenanceLock(self.database)
+        lock = ArtifactMaintenanceLock(self.maintenance_database)
         restored_path = self.root / "externally-locked.sqlite3"
 
-        with lock.held() as owner:
+        with lock.held(catalog_database=self.database) as owner:
             restore_sqlite_backup(
                 backup_path, restored_path,
                 artifact_backup=self.backup_store, artifact_target=self.target_store,
