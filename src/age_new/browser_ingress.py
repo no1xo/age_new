@@ -29,8 +29,9 @@ from age_new.browser_bridge import (
 from age_new.domain.events import DomainEvent
 from age_new.domain.evidence import EvidenceGrade
 from age_new.domain.graph import GraphEdge, GraphEdgeType, GraphNode, GraphNodeType, ScopeRef, ScopeType
-from age_new.domain.ids import GraphEdgeId, GraphNodeId, PageId, TabId, WorkspaceId
+from age_new.domain.ids import ConversationId, GraphEdgeId, GraphNodeId, PageId, TabId, WorkspaceId
 from age_new.persistence import GraphProjectionBatch
+from age_new.agent_runtime import AgentRuntime, AgentScopeConflict
 from age_new.persistence import SQLiteDatabase
 
 _EXTENSION_ID = re.compile(r"^[a-p]{32}$")
@@ -136,10 +137,15 @@ class BrowserObservationIngress:
                 tab_id=observation.tab_id,
                 page_id=observation.page_id,
                 workspace_id=self._workspace_id,
+                conversation_id=observation.conversation_id,
                 payload=self._event_payload(observation),
             )
             unit.append_event(event)
             self._project_observation(unit, event, observation)
+        if observation.conversation_id is not None:
+            AgentRuntime(self._database).ensure_primary_agent(
+                self._workspace_id, observation.tab_id, observation.conversation_id,
+            )
         return observation
 
     @staticmethod
@@ -155,6 +161,10 @@ class BrowserObservationIngress:
         tab_node_id = self._graph_identifier("browser-tab", f"{self._workspace_id}:{observation.tab_id}", GraphNodeId)
         page_node_id = self._graph_identifier("browser-page", f"{self._workspace_id}:{observation.tab_id}:{observation.page_id}", GraphNodeId)
         observation_node_id = self._graph_identifier("browser-observation", str(event.event_id), GraphNodeId)
+        conversation_node_id = (
+            self._graph_identifier("browser-conversation", f"{self._workspace_id}:{observation.conversation_id}", GraphNodeId)
+            if observation.conversation_id is not None else None
+        )
 
         def stable_node(node_id: GraphNodeId, node_type: GraphNodeType, canonical_ref: str) -> GraphNode:
             existing = unit.graph.get_node(unit.connection, node_id)
@@ -171,6 +181,10 @@ class BrowserObservationIngress:
         workspace_node = stable_node(workspace_node_id, GraphNodeType.WORKSPACE, f"workspace:{self._workspace_id}")
         tab_node = stable_node(tab_node_id, GraphNodeType.BROWSER_TAB, f"browser-tab:{self._workspace_id}:{observation.tab_id}")
         page_node = stable_node(page_node_id, GraphNodeType.PAGE, f"browser-page:{self._workspace_id}:{observation.tab_id}:{observation.page_id}")
+        conversation_node = (
+            stable_node(conversation_node_id, GraphNodeType.CONVERSATION, f"conversation:{observation.conversation_id}")
+            if conversation_node_id is not None else None
+        )
         observation_node = GraphNode(
             node_id=observation_node_id, node_type=GraphNodeType.OBSERVATION,
             schema_version=1, canonical_ref=f"browser-observation:{event.event_id}",
@@ -178,7 +192,7 @@ class BrowserObservationIngress:
         )
 
         source_ref = f"event:{event.event_id}"
-        edges = (
+        edges = [
             GraphEdge(
                 edge_id=self._graph_identifier(f"browser-workspace-edge-{event.event_id}", str(tab_node_id), GraphEdgeId),
                 edge_type=GraphEdgeType.BELONGS_TO, from_node=tab_node_id, to_node=workspace_node_id,
@@ -197,11 +211,25 @@ class BrowserObservationIngress:
                 scope=scope, schema_version=1, observed_at=observed_at,
                 source_ref=source_ref, evidence_grade=EvidenceGrade("direct"),
             ),
-        )
+        ]
+        nodes = [workspace_node, tab_node, page_node, observation_node]
+        if conversation_node is not None and conversation_node_id is not None:
+            nodes.append(conversation_node)
+            edges.append(GraphEdge(
+                edge_id=self._graph_identifier(f"browser-conversation-edge-{event.event_id}", str(conversation_node_id), GraphEdgeId),
+                edge_type=GraphEdgeType.BELONGS_TO, from_node=conversation_node_id, to_node=tab_node_id,
+                scope=scope, schema_version=1, observed_at=observed_at,
+                source_ref=source_ref, evidence_grade=EvidenceGrade("direct"),
+            ))
+            edges.append(GraphEdge(
+                edge_id=self._graph_identifier(f"browser-observation-conversation-edge-{event.event_id}", str(observation_node_id), GraphEdgeId),
+                edge_type=GraphEdgeType.OBSERVED_IN, from_node=observation_node_id, to_node=conversation_node_id,
+                scope=scope, schema_version=1, observed_at=observed_at,
+                source_ref=source_ref, evidence_grade=EvidenceGrade("direct"),
+            ))
         unit.apply_graph_projection(GraphProjectionBatch(
             event_id=event.event_id, projection_name="browser-observation-context-graph",
-            projection_version=1,
-            nodes=(workspace_node, tab_node, page_node, observation_node), edges=edges,
+            projection_version=1, nodes=tuple(nodes), edges=tuple(edges),
         ))
 
     @staticmethod
@@ -210,7 +238,11 @@ class BrowserObservationIngress:
             "browser_session_id", "tab_id", "page_id", "origin", "page_url",
             "sequence", "revision", "reason", "observed_at", "slots",
         }
-        if not isinstance(payload, dict) or set(payload) != expected_keys:
+        if not isinstance(payload, dict) or not (
+            set(payload) == expected_keys
+            or set(payload) == expected_keys | {"conversation_ref"}
+            or set(payload) == expected_keys | {"conversation_id"}
+        ):
             raise BrowserIngressError("invalid_observation_schema")
         if not isinstance(payload["browser_session_id"], str) or not _SESSION_ID.fullmatch(
             payload["browser_session_id"]
@@ -241,6 +273,15 @@ class BrowserObservationIngress:
                     text=raw["text"],
                     sensitive=raw["sensitive"],
                 ))
+            conversation_id = None
+            if "conversation_ref" in payload:
+                raw_ref = payload["conversation_ref"]
+                if not isinstance(raw_ref, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", raw_ref):
+                    raise ValueError("invalid conversation reference")
+                conversation_digest = sha256((payload["origin"] + ":" + raw_ref).encode("utf-8")).hexdigest()[:40]
+                conversation_id = ConversationId("web-" + conversation_digest)
+            elif "conversation_id" in payload:
+                conversation_id = ConversationId(payload["conversation_id"])
             return BrowserObservation(
                 browser_session_id=BrowserSessionId(payload["browser_session_id"]),
                 tab_id=TabId(payload["tab_id"]),
@@ -252,6 +293,7 @@ class BrowserObservationIngress:
                 reason=BrowserObservationReason(payload["reason"]),
                 observed_at=observed_at,
                 slots=tuple(slots),
+                conversation_id=conversation_id,
             )
         except (KeyError, TypeError, ValueError) as error:
             raise BrowserIngressError("invalid_observation_payload") from error
@@ -269,6 +311,7 @@ class BrowserObservationIngress:
             "reason": observation.reason.value,
             "observed_at": observation.observed_at.isoformat(),
             "snapshot_hash": observation.snapshot_hash,
+            **({"conversation_id": str(observation.conversation_id)} if observation.conversation_id is not None else {}),
             "slots": [
                 {
                     "slot_ref": slot.slot_ref,
@@ -388,6 +431,9 @@ def create_browser_ingress_server(
             except BrowserIngressError as error:
                 self._json(400 if str(error).startswith("invalid_") else 403,
                            {"error": str(error)}, cors=True)
+                return
+            except AgentScopeConflict:
+                self._json(409, {"error": "conversation_agent_scope_conflict"}, cors=True)
                 return
             except StaleBrowserObservation:
                 self._json(409, {"error": "stale_observation"}, cors=True)
