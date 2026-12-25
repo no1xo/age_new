@@ -72,13 +72,13 @@ class MemoryRepositoryTests(unittest.TestCase):
                 uow.memories.append(uow.connection, other)
 
     def test_versions_must_increase_and_lineage_must_exist_in_same_scope(self):
-        record = self.make_record()
+        record = self.make_record(2)
         with self.database.transaction() as uow:
             uow.memories.append(uow.connection, record)
         with self.assertRaises(MemoryRecordConflict):
             with self.database.transaction() as uow:
-                uow.memories.append(uow.connection, self.make_record())
-        missing = self.make_record(2, supersedes=MemoryVersionRef(MemoryId("missing"), 1))
+                uow.memories.append(uow.connection, self.make_record(1, idempotency_key="older-write"))
+        missing = self.make_record(3, supersedes=MemoryVersionRef(MemoryId("missing"), 1))
         with self.assertRaises(ValueError):
             with self.database.transaction() as uow:
                 uow.memories.append(uow.connection, missing)
@@ -86,7 +86,7 @@ class MemoryRepositoryTests(unittest.TestCase):
         other = self.make_record(memory_id=MemoryId("other"), scope=other_scope)
         with self.database.transaction() as uow:
             uow.memories.append(uow.connection, other)
-        cross_scope = self.make_record(2, supersedes=MemoryVersionRef(other.memory_id, 1))
+        cross_scope = self.make_record(3, supersedes=MemoryVersionRef(other.memory_id, 1))
         with self.assertRaises(ValueError):
             with self.database.transaction() as uow:
                 uow.memories.append(uow.connection, cross_scope)
