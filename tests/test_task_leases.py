@@ -201,6 +201,78 @@ class TaskLeaseManagerTests(unittest.TestCase):
                 AttemptId("expired-attempt"), ExecutionSessionId("expired-session"),
             )
 
+    def test_assigned_task_cannot_enter_execution_without_a_valid_fence(self):
+        lease = self.acquire().lease
+        with self.database.transaction() as unit_of_work:
+            task = unit_of_work.get_task(self.task_id).task
+            running = task.transition(
+                TaskState.RUNNING, at=self.clock.now + timedelta(seconds=1),
+            )
+            event = DomainEvent.now(
+                event_type="task.state_changed", sequence=8,
+                payload={"state": running.state.value},
+                task_id=self.task_id, workspace_id=self.workspace_id,
+            )
+            with self.assertRaisesRegex(ValueError, "requires a valid lease"):
+                unit_of_work.update_task(
+                    running, event, expected_version=5,
+                    lease_now=self.clock.now + timedelta(seconds=1),
+                )
+        with self.database.transaction() as unit_of_work:
+            task = unit_of_work.get_task(self.task_id).task
+            running = task.transition(
+                TaskState.RUNNING, at=self.clock.now + timedelta(seconds=1),
+            )
+            event = DomainEvent.now(
+                event_type="task.state_changed", sequence=8,
+                payload={"state": running.state.value},
+                task_id=self.task_id, workspace_id=self.workspace_id,
+            )
+            unit_of_work.update_task(
+                running, event, expected_version=5,
+                lease_id=lease.lease_id, fencing_token=lease.fencing_token,
+                lease_now=self.clock.now + timedelta(seconds=1),
+            )
+        self.assertEqual(
+            self.manager.validate(lease.lease_id, lease.fencing_token).lease.status,
+            LeaseStatus.ACTIVE,
+        )
+
+    def test_task_waiting_transition_revokes_active_lease(self):
+        lease = self.acquire().lease
+        with self.database.transaction() as unit_of_work:
+            task = unit_of_work.get_task(self.task_id).task
+            running = task.transition(
+                TaskState.RUNNING, at=self.clock.now + timedelta(seconds=1),
+            )
+            unit_of_work.update_task(
+                running,
+                DomainEvent.now(
+                    event_type="task.state_changed", sequence=8,
+                    payload={"state": running.state.value},
+                    task_id=self.task_id, workspace_id=self.workspace_id,
+                ),
+                expected_version=5,
+                lease_id=lease.lease_id, fencing_token=lease.fencing_token,
+                lease_now=self.clock.now + timedelta(seconds=1),
+            )
+            waiting = running.transition(
+                TaskState.WAITING_USER, at=self.clock.now + timedelta(seconds=2),
+            )
+            unit_of_work.update_task(
+                waiting,
+                DomainEvent.now(
+                    event_type="task.state_changed", sequence=9,
+                    payload={"state": waiting.state.value},
+                    task_id=self.task_id, workspace_id=self.workspace_id,
+                ),
+                expected_version=6,
+                lease_id=lease.lease_id, fencing_token=lease.fencing_token,
+                lease_now=self.clock.now + timedelta(seconds=2),
+            )
+        with self.assertRaises(StaleTaskLease):
+            self.manager.validate(lease.lease_id, lease.fencing_token)
+
     def test_expired_heartbeat_cannot_resurrect_lease(self):
         lease = self.acquire(ttl_seconds=2).lease
         self.clock.advance(3)
