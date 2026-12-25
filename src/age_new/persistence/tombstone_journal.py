@@ -23,7 +23,7 @@ from age_new.domain.memory import (
 )
 
 _GENESIS_HASH = "0" * 64
-_HEADER = _canonical({"format": "age-new-tombstone-journal", "version": 1, "genesis_hash": _GENESIS_HASH}) + b"\\n"
+_HEADER = _canonical({"format": "age-new-tombstone-journal", "version": 1, "genesis_hash": _GENESIS_HASH}) + b"\n"
 
 
 class TombstoneJournalError(RuntimeError):
