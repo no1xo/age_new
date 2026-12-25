@@ -156,6 +156,25 @@ Use `restore_sqlite_backup_with_tombstone_replay(...)`, not the SQLite-only rest
 
 The restore validates the snapshot, migration catalog, artifact manifest and pins; verifies and stages required artifact bytes; replays the independently stored tombstones, events, and Outbox destinations; checkpoints the restored database; and publishes the destination only after those steps succeed.
 
+Example call shape (the artifact adapters must be the configured, verified adapters for this deployment):
+
+```python
+from age_new.persistence import restore_sqlite_backup_with_tombstone_replay
+
+restore_sqlite_backup_with_tombstone_replay(
+    backup_path,
+    "/durable/age-new-restore/age-new-restored.sqlite3",
+    tombstone_journal=journal,
+    artifact_backup=artifact_backup,
+    artifact_target=artifact_target,
+    maintenance_database=control_db,
+    maintenance_catalog_database=active_database,
+    maintenance_owner_id=owner_id,
+)
+```
+
+For a backup with no live artifact references, the artifact adapters may be omitted; keep the maintenance control/catalog pair and owner ID when the deployment gate must span cutover.
+
 Use a new, empty destination path in an already provisioned directory. Do not point a purge worker at the staged or restored catalog during this operation.
 
 ### 4. Rebuild and validate before cutover
