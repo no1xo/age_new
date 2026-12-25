@@ -185,11 +185,18 @@ class RecoveryPlannerTests(unittest.TestCase):
         )
         with self.database.transaction() as unit_of_work:
             stored = unit_of_work.get_task(task.contract.task_id).task
-        self.prepare_operation(
+        operation = self.prepare_operation(
             stored,
             sequence=version + 2,
             created_at=datetime(2026, 1, 1, tzinfo=timezone.utc),
         )
+        with self.database.transaction() as unit_of_work:
+            unit_of_work.complete_operation(
+                operation.operation_id,
+                OperationStatus.SUCCEEDED,
+                self.event(stored, "operation.succeeded", version + 3),
+                result_ref="receipt:clock-skew",
+            )
         plan = self.planner.inspect(self.database, task.contract.task_id)
         self.assertEqual(plan.disposition, RecoveryDisposition.MANUAL_INTERVENTION)
         self.assertEqual(plan.checkpoint_id, checkpoint.checkpoint_id)
