@@ -11,6 +11,7 @@ from age_new.browser_ingress import (
     BrowserIngressError,
     BrowserObservationIngress,
     BrowserObservationProjectionBuilder,
+    _recover_context_graph_before_serving,
     create_browser_ingress_server,
 )
 from age_new.persistence import GraphProjectionRebuilder, SQLiteDatabase
@@ -367,9 +368,8 @@ class BrowserObservationIngressTests(unittest.TestCase):
         restarted_database = SQLiteDatabase(database_path)
         restarted_database.initialize()
         self.database = restarted_database
-        rebuilt = GraphProjectionRebuilder(restarted_database).rebuild(
-            BrowserObservationProjectionBuilder(), builder_version=1, page_size=1,
-        )
+        rebuilt = _recover_context_graph_before_serving(restarted_database)
+        self.assertIsNotNone(rebuilt)
 
         with restarted_database.transaction() as unit:
             active_generation = unit.graph.active_generation_id(unit.connection)
