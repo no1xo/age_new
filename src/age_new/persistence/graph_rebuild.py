@@ -9,7 +9,9 @@ from uuid import uuid4
 
 from age_new.domain.events import DomainEvent
 
-from .graph_projector import GraphProjectionBatch, GraphProjectionConflict
+from .graph_projector import (
+    EventGraphProjectionBuilder, GraphProjectionBatch, GraphProjectionConflict,
+)
 
 
 class ProjectionGenerationError(RuntimeError):
@@ -160,6 +162,7 @@ class GraphProjectionRebuilder:
         from .event_store import EventStore
 
         last_rowid = 0
+        event_graph_builder = EventGraphProjectionBuilder()
         while True:
             with self.database.transaction() as uow:
                 rows = uow.connection.execute(
@@ -181,6 +184,8 @@ class GraphProjectionRebuilder:
                             raise TypeError(
                                 "projection builder must return a batch or an iterable of batches"
                             ) from exc
+                    event_batch = event_graph_builder.build(event)
+                    batches = (event_batch, *batches)
                     if any(not isinstance(batch, GraphProjectionBatch) for batch in batches):
                         raise TypeError("projection builder iterable must contain GraphProjectionBatch values")
                     expected = {}
