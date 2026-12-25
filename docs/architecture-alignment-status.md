@@ -1,6 +1,6 @@
 # Architecture diagram alignment and implementation status
 
-**Review baseline:** main at b0a3e215d9fc9bb44629f36d01660ef97bbf3fb8  
+**Review baseline:** main at 6d14fe6fcf34de8d36412ed662bb276ffd21fee7  
 **Review date:** 2026-12-25  
 **Scope:** Documentation-only alignment of the approved architecture diagrams with the frozen architecture charter and capabilities verified through the baseline above.  
 **Change boundary:** This review does not authorize a new subsystem, product-scope expansion, runtime implementation, or change to frozen architecture contracts.
@@ -39,7 +39,7 @@ The table distinguishes implemented/CI-verified slices from the frozen target ar
 - **Projection integrity:** candidate generation, replay/live-write coverage, receipt validation and atomic activation protections are implemented and regression-tested.
 - **Artifact persistence:** immutable content-addressed filesystem adapter, SQLite catalog/reference lifecycle, scoped verified reads, tombstone-driven reference revocation, backup manifest/pins and artifact-aware restore APIs.
 - **Physical purge safety:** explicit bounded on-demand purge worker, durable deletion intent and retry semantics, stable maintenance-control database and restore/purge serialization.
-- **Recovery documentation:** operator-controlled backup/restore/cutover runbook, including tombstone replay and Context Graph rebuild ordering.
+- **Recovery validation:** PR #113 adds a dedicated GitHub-hosted CI drill that combines SQLite snapshot + metadata, artifact byte restore, external tombstone replay, artifact-reference revocation, Context Graph rebuild/receipt coverage, and stable maintenance-lock ownership through validation and simulated cutover. The drill uses isolated synthetic data.
 - **Docker Compose target:** single-host Linux Compose configuration and CI smoke test covering image build, container startup, non-root/read-only properties, authenticated synthetic observation, Event Store persistence, graph projection/restart recovery and fail-closed missing journal head behavior.
 
 ### Partial, not yet end-to-end proven
@@ -47,7 +47,7 @@ The table distinguishes implemented/CI-verified slices from the frozen target ar
 - **Durable Task Runtime:** task domain states, transition contract and persistence primitives exist. The complete harness path—Supervisor plan, durable DAG, admission, assignment/lease/fencing, worker execution, checkpoint/recovery, operation reconciliation, independent verification and terminal commit—has not yet been demonstrated as one end-to-end production-capable flow.
 - **Fair scheduling:** bounded process-local ready-task admission exists. Cross-process fairness, durable queue ordering and distributed scheduling are not claimed.
 - **Artifact deletion:** logical tombstone/read denial and explicit physical purge are implemented. A universal deletion completion barrier across every future derived projection, cache, external adapter and immutable backup medium is not claimed.
-- **Restore:** APIs and deterministic regression coverage exist for artifact-aware restore, tombstone replay and graph rebuild. A dedicated CI recovery drill covering the complete deployed Compose topology and stable-lock cutover remains a follow-up validation task.
+- **Restore:** artifact-aware restore, tombstone replay, artifact-reference revocation and graph rebuild now have a single isolated end-to-end CI recovery drill (PR #113). The test simulates the deployment cutover boundary while the stable lock is held; it does not perform an actual Compose-volume replacement, host restart, off-host restore, or production cutover.
 - **Deployment:** Compose smoke tests run on GitHub-hosted Linux CI. No production host deployment, host reboot/power-loss test, off-host backup recovery, real extension pairing, or measured production RPO/RTO has been performed.
 
 ### Target architecture not yet claimed as implemented
@@ -63,7 +63,7 @@ The table distinguishes implemented/CI-verified slices from the frozen target ar
 
 These are validation/integration tasks within the approved architecture, not permission to add new architectural scope.
 
-1. **Backup/restore CI drill:** exercise the actual backup API, matched metadata sidecar, independent tombstone journal/head, artifact manifest/bytes, stable maintenance-control DB, deletion replay, graph rebuild, validation and lock-held cutover in isolated temporary storage.
+1. **Backup/restore CI drill — passed in PR #113:** the isolated GitHub-hosted test exercises the actual backup API, matched metadata sidecar, independent tombstone journal/head, artifact manifest/bytes, stable maintenance-control DB, deletion replay, artifact-reference revocation, graph rebuild/receipts, validation and lock-held simulated cutover. Deployment-specific host-loss and off-host restore remain separate acceptance work.
 2. **Task harness vertical slice:** demonstrate one task from user goal through durable plan, independent policy/resource/dependency admission, assignment with lease/fencing, adapter execution, evidence, independent verification and Task Runtime terminal commit.
 3. **Unknown-outcome recovery:** deterministically test disconnect after a side-effecting operation, proving that reconciliation precedes any retry and stale workers cannot commit.
 4. **Policy boundary coverage:** prove every implemented execution path rechecks authorization, observation freshness, resource scope and fencing immediately before the side effect.
