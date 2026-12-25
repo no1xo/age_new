@@ -48,6 +48,7 @@ class AgentLifecycleTests(unittest.TestCase):
         dormant = active.transition(
             AgentState.DORMANT,
             cause=AgentTransitionCause.TASK_WAITING,
+            task_id=TaskId("task-1"),
             at=self.now + timedelta(seconds=2),
         )
         self.assertEqual(dormant.state, AgentState.DORMANT)
@@ -61,9 +62,11 @@ class AgentLifecycleTests(unittest.TestCase):
         )
         blocked = active.transition(
             AgentState.BLOCKED, cause=AgentTransitionCause.TASK_BLOCKED,
+            task_id=TaskId("task-1"),
         )
         dormant = blocked.transition(
             AgentState.DORMANT, cause=AgentTransitionCause.TASK_UNBLOCKED,
+            task_id=TaskId("task-1"),
         )
         self.assertEqual(dormant.state, AgentState.DORMANT)
 
