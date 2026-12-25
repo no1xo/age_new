@@ -23,6 +23,7 @@ class AgentTransitionCause(StrEnum):
     TASK_DETACHED = "task_detached"
     TASK_BLOCKED = "task_blocked"
     TASK_UNBLOCKED = "task_unblocked"
+    TASK_REQUEUED = "task_requeued"
     TAB_CLOSED = "tab_closed"
     TAB_REOPENED = "tab_reopened"
     AGENT_TERMINATED = "agent_terminated"
@@ -35,6 +36,7 @@ _TASK_TRANSITION_CAUSES = frozenset({
     AgentTransitionCause.TASK_DETACHED,
     AgentTransitionCause.TASK_BLOCKED,
     AgentTransitionCause.TASK_UNBLOCKED,
+    AgentTransitionCause.TASK_REQUEUED,
 })
 
 
@@ -48,6 +50,7 @@ _ALLOWED_TRANSITIONS: dict[
         AgentTransitionCause.TASK_FINISHED,
         AgentTransitionCause.TASK_WAITING,
         AgentTransitionCause.TASK_DETACHED,
+        AgentTransitionCause.TASK_REQUEUED,
     }),
     (AgentState.ACTIVE, AgentState.BLOCKED): frozenset(
         {AgentTransitionCause.TASK_BLOCKED}
