@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from datetime import datetime, timezone
+from hashlib import sha256
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import hmac
 import os
@@ -26,7 +27,10 @@ from age_new.browser_bridge import (
     StaleBrowserObservation,
 )
 from age_new.domain.events import DomainEvent
-from age_new.domain.ids import PageId, TabId
+from age_new.domain.evidence import EvidenceGrade
+from age_new.domain.graph import GraphEdge, GraphEdgeType, GraphNode, GraphNodeType, ScopeRef, ScopeType
+from age_new.domain.ids import GraphEdgeId, GraphNodeId, PageId, TabId, WorkspaceId
+from age_new.persistence import GraphProjectionBatch
 from age_new.persistence import SQLiteDatabase
 
 _EXTENSION_ID = re.compile(r"^[a-p]{32}$")
@@ -61,6 +65,7 @@ class BrowserObservationIngress:
         *,
         extension_id: str,
         pairing_token: str,
+        workspace_id: WorkspaceId,
     ) -> None:
         if not isinstance(database, SQLiteDatabase):
             raise TypeError("database must be SQLiteDatabase")
@@ -68,7 +73,10 @@ class BrowserObservationIngress:
             raise ValueError("extension_id must be a 32-character Chrome extension ID")
         if not isinstance(pairing_token, str) or len(pairing_token) < 32:
             raise ValueError("pairing_token must contain at least 32 characters")
+        if not isinstance(workspace_id, WorkspaceId):
+            raise TypeError("workspace_id must be an explicitly configured WorkspaceId")
         self._database = database
+        self._workspace_id = workspace_id
         self._origin = f"chrome-extension://{extension_id}"
         self._token = pairing_token.encode("utf-8")
 
@@ -117,10 +125,74 @@ class BrowserObservationIngress:
                 sequence=observation.sequence,
                 tab_id=observation.tab_id,
                 page_id=observation.page_id,
+                workspace_id=self._workspace_id,
                 payload=self._event_payload(observation),
             )
             unit.append_event(event)
+            self._project_observation(unit, event, observation)
         return observation
+
+    @staticmethod
+    def _graph_identifier(prefix: str, material: str, identifier_type):
+        digest = sha256(material.encode("utf-8")).hexdigest()[:40]
+        return identifier_type(f"{prefix}-{digest}")
+
+    def _project_observation(self, unit, event: DomainEvent, observation: BrowserObservation) -> None:
+        """Project one accepted observation into its configured workspace atomically."""
+        scope = ScopeRef(ScopeType.WORKSPACE, self._workspace_id)
+        observed_at = observation.observed_at
+        workspace_node_id = self._graph_identifier("browser-workspace", str(self._workspace_id), GraphNodeId)
+        tab_node_id = self._graph_identifier("browser-tab", f"{self._workspace_id}:{observation.tab_id}", GraphNodeId)
+        page_node_id = self._graph_identifier("browser-page", f"{self._workspace_id}:{observation.page_id}", GraphNodeId)
+        observation_node_id = self._graph_identifier("browser-observation", str(event.event_id), GraphNodeId)
+
+        def stable_node(node_id: GraphNodeId, node_type: GraphNodeType, canonical_ref: str) -> GraphNode:
+            existing = unit.graph.get_node(unit.connection, node_id)
+            if existing is not None:
+                if existing.scope != scope or existing.node_type is not node_type or existing.canonical_ref != canonical_ref:
+                    raise BrowserIngressError("browser_graph_identity_conflict")
+                return existing
+            return GraphNode(
+                node_id=node_id, node_type=node_type, schema_version=1,
+                canonical_ref=canonical_ref, scope=scope,
+                created_at=observed_at, observed_at=observed_at,
+            )
+
+        workspace_node = stable_node(workspace_node_id, GraphNodeType.WORKSPACE, f"workspace:{self._workspace_id}")
+        tab_node = stable_node(tab_node_id, GraphNodeType.BROWSER_TAB, f"browser-tab:{self._workspace_id}:{observation.tab_id}")
+        page_node = stable_node(page_node_id, GraphNodeType.PAGE, f"browser-page:{self._workspace_id}:{observation.page_id}")
+        observation_node = GraphNode(
+            node_id=observation_node_id, node_type=GraphNodeType.OBSERVATION,
+            schema_version=1, canonical_ref=f"browser-observation:{event.event_id}",
+            scope=scope, created_at=observed_at, observed_at=observed_at,
+        )
+
+        source_ref = f"event:{event.event_id}"
+        edges = (
+            GraphEdge(
+                edge_id=self._graph_identifier(f"browser-workspace-edge-{event.event_id}", str(tab_node_id), GraphEdgeId),
+                edge_type=GraphEdgeType.BELONGS_TO, from_node=tab_node_id, to_node=workspace_node_id,
+                scope=scope, schema_version=1, observed_at=observed_at,
+                source_ref=source_ref, evidence_grade=EvidenceGrade("direct"),
+            ),
+            GraphEdge(
+                edge_id=self._graph_identifier(f"browser-tab-edge-{event.event_id}", str(page_node_id), GraphEdgeId),
+                edge_type=GraphEdgeType.BELONGS_TO, from_node=page_node_id, to_node=tab_node_id,
+                scope=scope, schema_version=1, observed_at=observed_at,
+                source_ref=source_ref, evidence_grade=EvidenceGrade("direct"),
+            ),
+            GraphEdge(
+                edge_id=self._graph_identifier(f"browser-observation-edge-{event.event_id}", str(observation_node_id), GraphEdgeId),
+                edge_type=GraphEdgeType.OBSERVED_IN, from_node=observation_node_id, to_node=page_node_id,
+                scope=scope, schema_version=1, observed_at=observed_at,
+                source_ref=source_ref, evidence_grade=EvidenceGrade("direct"),
+            ),
+        )
+        unit.apply_graph_projection(GraphProjectionBatch(
+            event_id=event.event_id, projection_name="browser-observation-context-graph",
+            projection_version=1,
+            nodes=(workspace_node, tab_node, page_node, observation_node), edges=edges,
+        ))
 
     @staticmethod
     def _parse_observation(payload: object) -> BrowserObservation:
@@ -219,13 +291,15 @@ def create_browser_ingress_server(
     *,
     extension_id: str,
     pairing_token: str,
+    workspace_id: WorkspaceId,
     port: int = 8765,
 ) -> ThreadingHTTPServer:
     """Create a loopback-only HTTP server; caller owns its lifecycle."""
     if isinstance(port, bool) or not isinstance(port, int) or not 0 <= port <= 65535:
         raise ValueError("port must be between 0 and 65535")
     ingress = BrowserObservationIngress(
-        database, extension_id=extension_id, pairing_token=pairing_token
+        database, extension_id=extension_id, pairing_token=pairing_token,
+        workspace_id=workspace_id,
     )
     allowed_host = ""
 
@@ -328,10 +402,11 @@ def main() -> None:
     database_path = os.environ.get("AGE_NEW_DB_PATH")
     extension_id = os.environ.get("AGE_NEW_EXTENSION_ID")
     pairing_token = os.environ.get("AGE_NEW_BROWSER_BRIDGE_TOKEN")
-    if not database_path or not extension_id or not pairing_token:
+    workspace_id = os.environ.get("AGE_NEW_WORKSPACE_ID")
+    if not database_path or not extension_id or not pairing_token or not workspace_id:
         raise SystemExit(
             "AGE_NEW_DB_PATH, AGE_NEW_EXTENSION_ID, and "
-            "AGE_NEW_BROWSER_BRIDGE_TOKEN must be configured"
+            "AGE_NEW_BROWSER_BRIDGE_TOKEN, and AGE_NEW_WORKSPACE_ID must be configured"
         )
     try:
         port = int(os.environ.get("AGE_NEW_BROWSER_BRIDGE_PORT", "8766"))
@@ -343,6 +418,7 @@ def main() -> None:
         database,
         extension_id=extension_id,
         pairing_token=pairing_token,
+        workspace_id=WorkspaceId(workspace_id),
         port=port,
     )
     try:
