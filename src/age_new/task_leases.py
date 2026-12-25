@@ -135,6 +135,16 @@ class TaskLeaseManager:
                     raise TaskLeaseHeld("Task already has an unexpired execution lease")
                 expired = active.lease.close(LeaseStatus.EXPIRED, at=now)
                 unit_of_work.update_task_lease(expired, expected_version=active.version)
+                previous_agent = unit_of_work.get_agent(expired.agent_id)
+                if previous_agent is not None:
+                    expiry_event = self._event(
+                        expired, "task.lease_expired",
+                        unit_of_work.next_task_event_sequence(task_id),
+                        workspace_id=previous_agent.agent.contract.workspace_id,
+                        tab_id=previous_agent.agent.contract.tab_id,
+                        conversation_id=previous_agent.agent.contract.conversation_id,
+                    )
+                    unit_of_work.append_event(expiry_event)
 
             lease = TaskLease(
                 lease_id=LeaseId.new(),
