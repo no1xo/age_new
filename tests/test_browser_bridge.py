@@ -131,7 +131,12 @@ class BrowserBridgeContractTests(unittest.TestCase):
             sequence=3, revision=1, page_id=PageId("page-2"),
         )
         self.assertEqual(first.snapshot_hash, repeated.snapshot_hash)
-        self.assertNotEqual(first.snapshot_hash, other_page.snapshot_hash)
+        # PageId is an independent lifecycle identity, not part of content hashing.
+        self.assertEqual(first.snapshot_hash, other_page.snapshot_hash)
+        changed_url = self.observation(
+            sequence=3, revision=3, page_url="https://example.com/other",
+        )
+        self.assertNotEqual(first.snapshot_hash, changed_url.snapshot_hash)
         self.assertEqual(len(first.snapshot_hash), 64)
 
     def test_observation_rejects_duplicate_slots_and_origin_mismatch(self):
