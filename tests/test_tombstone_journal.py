@@ -9,9 +9,11 @@ from age_new.domain import (
     MemoryRecordType, MemoryStatus, WorkspaceId,
 )
 from age_new.domain.events import DomainEvent
-from age_new.domain.graph import ScopeRef, ScopeType
+from age_new.domain.graph import GraphNode, GraphNodeType, ScopeRef, ScopeType
+from age_new.domain.ids import GraphNodeId
 from age_new.persistence import (
-    SQLiteDatabase, create_sqlite_backup, replay_tombstone_journal,
+    GraphProjectionBatch, GraphProjectionRebuilder, SQLiteDatabase,
+    create_sqlite_backup, replay_tombstone_journal,
     restore_sqlite_backup_with_tombstone_replay,
 )
 from age_new.persistence.tombstone_journal import (
@@ -213,6 +215,98 @@ class TombstoneJournalTests(unittest.TestCase):
             )
             self.assertEqual(tombstone.status, MemoryStatus.TOMBSTONED)
             self.assertEqual(len(uow.outbox.list_pending(uow.connection)), 1)
+
+    def test_restore_rebuilds_graph_from_event_store_after_tombstone_replay(self):
+        database_dir = Path(self.temp_dir.name) / "graph-live-db"
+        journal_dir = Path(self.temp_dir.name) / "graph-durable-journal"
+        backup_dir = Path(self.temp_dir.name) / "graph-backups"
+        restore_dir = Path(self.temp_dir.name) / "graph-restored"
+        for directory in (database_dir, journal_dir, backup_dir, restore_dir):
+            directory.mkdir()
+        journal = TombstoneJournal(journal_dir / "tombstones.jsonl")
+        journal.initialize()
+        database = SQLiteDatabase(
+            database_dir / "live.sqlite3", tombstone_journal=journal,
+        )
+        database.initialize()
+        live_record = replace(
+            self.record, record_version=1, status=MemoryStatus.ACTIVE,
+            claim="live", idempotency_key="graph-pre-backup-memory",
+        )
+        graph_event = DomainEvent.now(
+            event_type="memory.observed", sequence=1,
+            payload={"memory_id": str(live_record.memory_id)},
+        )
+        graph_node = GraphNode(
+            GraphNodeId("restored-memory-node"), GraphNodeType.MEMORY, 1,
+            f"memory:{live_record.memory_id}", live_record.scope,
+            self.now, self.now,
+        )
+        with database.transaction() as uow:
+            uow.memories.append(uow.connection, live_record)
+            uow.append_event(graph_event)
+            uow.apply_graph_projection(GraphProjectionBatch(
+                graph_event.event_id, "context-graph", 1,
+                nodes=(graph_node,), edges=(),
+            ))
+        backup = backup_dir / "before-delete.sqlite3"
+        create_sqlite_backup(database, backup, retention_class="test")
+        with database.transaction() as uow:
+            uow.delete_memory(
+                live_record.memory_id, at=self.now, reason="user request",
+                outbox_destinations=("graph-projection",),
+            )
+
+        restored_path = restore_dir / "recovered.sqlite3"
+        restore_sqlite_backup_with_tombstone_replay(
+            backup, restored_path, tombstone_journal=journal,
+        )
+        restored = SQLiteDatabase(restored_path)
+        restored.initialize()
+
+        def rebuild_builder(event):
+            if event.event_id == graph_event.event_id:
+                return (GraphProjectionBatch(
+                    event.event_id, "context-graph", 1,
+                    nodes=(graph_node,), edges=(),
+                ),)
+            return ()
+
+        rebuilt = GraphProjectionRebuilder(restored).rebuild(
+            rebuild_builder, builder_version=1, page_size=1,
+        )
+        with restored.transaction() as uow:
+            self.assertEqual(
+                uow.graph.get_node(uow.connection, graph_node.node_id),
+                graph_node,
+            )
+            self.assertEqual(
+                uow.connection.execute(
+                    "SELECT COUNT(*) FROM events"
+                ).fetchone()[0],
+                2,
+            )
+            self.assertEqual(
+                uow.connection.execute(
+                    "SELECT COUNT(*) FROM graph_generation_event_receipts "
+                    "WHERE generation_id = ?",
+                    (rebuilt.generation_id,),
+                ).fetchone()[0],
+                2,
+            )
+            self.assertEqual(
+                uow.connection.execute(
+                    "SELECT source_event_count FROM graph_projection_generations "
+                    "WHERE generation_id = ?",
+                    (rebuilt.generation_id,),
+                ).fetchone()[0],
+                2,
+            )
+            tombstone = uow.memories.get_latest(
+                uow.connection, live_record.memory_id, include_tombstoned=True,
+            )
+            self.assertEqual(tombstone.status, MemoryStatus.TOMBSTONED)
+            self.assertEqual(len(uow.outbox.list_pending()), 1)
 
     def test_restore_does_not_publish_when_journal_verification_fails(self):
         database_dir = Path(self.temp_dir.name) / "failed-live-db"
