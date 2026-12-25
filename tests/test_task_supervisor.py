@@ -1,6 +1,6 @@
 import tempfile
 import unittest
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from age_new.domain import (
@@ -174,6 +174,53 @@ class TaskSupervisorTests(unittest.TestCase):
         )
         repeated = dispatcher.dispatch_once()
         self.assertEqual(repeated.claimed, 0)
+
+    def test_supervisor_decision_survives_lost_outbox_ack_and_redelivery(self):
+        task = self.make_task("supervisor-ack-loss")
+        event = self.advance_to_ready(task)
+        supervisor = self.supervisor
+        with self.database.transaction() as unit_of_work:
+            unit_of_work.enqueue_outbox(
+                event.event_id, TaskSupervisorTransport.DESTINATION,
+            )
+
+        class AcceptThenLoseAck:
+            def __init__(self):
+                self.calls = 0
+
+            def publish(self, destination, delivered_event):
+                self.calls += 1
+                TaskSupervisorTransport(supervisor).publish(
+                    destination, delivered_event,
+                )
+                if self.calls == 1:
+                    raise ConnectionError("ack lost after durable inbox commit")
+
+        transport = AcceptThenLoseAck()
+        dispatcher = OutboxDispatcher(
+            self.database,
+            transport,
+            worker_id="supervisor-ack-loss-test",
+            clock=lambda: self.now,
+        )
+        first = dispatcher.dispatch_once()
+        self.assertEqual((first.claimed, first.delivered, first.deferred), (1, 0, 1))
+        with self.database.transaction() as unit_of_work:
+            first_decision = unit_of_work.get_supervisor_decision(event.event_id)
+        self.assertIsNotNone(first_decision)
+
+        self.now += timedelta(seconds=1)
+        second = dispatcher.dispatch_once()
+        self.assertEqual((second.claimed, second.delivered, second.deferred), (1, 1, 0))
+        self.assertEqual(transport.calls, 2)
+        with self.database.transaction() as unit_of_work:
+            second_decision = unit_of_work.get_supervisor_decision(event.event_id)
+            count = unit_of_work.connection.execute(
+                "SELECT COUNT(*) AS count FROM supervisor_inbox WHERE event_id = ?",
+                (str(event.event_id),),
+            ).fetchone()["count"]
+        self.assertEqual(second_decision, first_decision)
+        self.assertEqual(count, 1)
 
     def test_supervisor_transport_rejects_unowned_destination(self):
         transport = TaskSupervisorTransport(self.supervisor)
