@@ -58,6 +58,11 @@ class OperationId(OpaqueId):
 
 
 @dataclass(frozen=True, slots=True)
+class LeaseId(OpaqueId):
+    pass
+
+
+@dataclass(frozen=True, slots=True)
 class AgentId(OpaqueId):
     pass
 
