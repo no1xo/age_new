@@ -148,6 +148,7 @@ class DurableRecoveryRecordTests(unittest.TestCase):
             latest = unit_of_work.latest_checkpoint(task.contract.task_id)
         self.assertEqual(saved.version, version + 1)
         self.assertEqual(restored, checkpoint)
+        self.assertEqual(restored.event_sequence, version + 1)
         self.assertEqual(latest, checkpoint)
         self.assertEqual(
             self.read_task(task.contract.task_id).task.checkpoint_ref,
@@ -214,6 +215,7 @@ class DurableRecoveryRecordTests(unittest.TestCase):
             unresolved = unit_of_work.list_unresolved_operations(task_id=task.contract.task_id)
             events = unit_of_work.events.list_for_task(unit_of_work.connection, task.contract.task_id)
         self.assertTrue(created)
+        self.assertEqual(first.last_event_sequence, 2)
         self.assertFalse(created_again)
         self.assertEqual(duplicate.operation_id, first.operation_id)
         self.assertEqual(len(unresolved), 1)

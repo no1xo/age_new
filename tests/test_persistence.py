@@ -79,12 +79,22 @@ class SQLitePersistenceTests(unittest.TestCase):
                 "SELECT COUNT(*) AS count FROM schema_migrations"
             ).fetchone()["count"]
         self.assertTrue({"lease_owner", "lease_token", "lease_until", "next_attempt_at"}.issubset(columns))
+        with upgraded.transaction() as unit_of_work:
+            checkpoint_columns = {row["name"] for row in unit_of_work.connection.execute("PRAGMA table_info(checkpoints)")}
+            operation_columns = {row["name"] for row in unit_of_work.connection.execute("PRAGMA table_info(operations)")}
+            sequence_index = unit_of_work.connection.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'index' AND name = ?",
+                ("events_task_sequence_unique_idx",),
+            ).fetchone()
+        self.assertIn("event_sequence", checkpoint_columns)
+        self.assertIn("last_event_sequence", operation_columns)
+        self.assertIsNotNone(sequence_index)
         self.assertEqual(versions, 5)
 
     def test_migrations_are_idempotent(self):
         self.database.initialize()
         row = self.query_one("SELECT COUNT(*) AS count FROM schema_migrations")
-        self.assertEqual(row["count"], 4)
+        self.assertEqual(row["count"], 5)
 
     def test_domain_state_event_and_outbox_commit_together(self):
         task_id = TaskId.new()
