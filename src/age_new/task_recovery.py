@@ -116,6 +116,16 @@ class TaskRecoveryCoordinator:
             ):
                 raise TaskRecoveryBlocked("latest durable lease is not the expired owner of this Task")
 
+            agent_record = unit_of_work.get_agent(task.assigned_agent_id)
+            if agent_record is None:
+                raise TaskRecoveryBlocked("expired lease Agent no longer exists")
+            if agent_record.agent.contract.workspace_id != task.contract.workspace_id:
+                raise TaskRecoveryBlocked("expired lease Agent belongs to another workspace")
+            if agent_record.agent.state is not AgentState.DORMANT:
+                raise TaskRecoveryBlocked(
+                    "Supervisor must reconcile and release the expired Agent before recovery"
+                )
+
             expiry_events = unit_of_work.events.list_for_task(
                 unit_of_work.connection, task_id,
             )
@@ -137,25 +147,6 @@ class TaskRecoveryCoordinator:
                     "Supervisor must consume the durable lease-expiry event before recovery"
                 )
             supervisor_decision = supervisor_record.decision
-            if (
-                supervisor_decision.action is not SupervisorAction.RECOVERY_CANDIDATE
-                or supervisor_decision.task_id != task_id
-                or supervisor_decision.task_state is not task.state
-                or supervisor_decision.observed_task_version != task_record.version
-            ):
-                raise TaskRecoveryBlocked(
-                    "Supervisor has not recorded a current recovery-candidate decision"
-                )
-
-            agent_record = unit_of_work.get_agent(task.assigned_agent_id)
-            if agent_record is None:
-                raise TaskRecoveryBlocked("expired lease Agent no longer exists")
-            if agent_record.agent.contract.workspace_id != task.contract.workspace_id:
-                raise TaskRecoveryBlocked("expired lease Agent belongs to another workspace")
-            if agent_record.agent.state is not AgentState.DORMANT:
-                raise TaskRecoveryBlocked(
-                    "Supervisor must reconcile and release the expired Agent before recovery"
-                )
 
             workflow_records = unit_of_work.list_tasks_for_workflow(
                 task.contract.workspace_id, task.workflow_id,
@@ -181,6 +172,15 @@ class TaskRecoveryCoordinator:
             if plan.disposition not in self._SAFE_DISPOSITIONS or plan.checkpoint_id is not None:
                 raise TaskRecoveryBlocked(
                     f"recovery requires {plan.disposition.value}: {plan.reason}"
+                )
+            if (
+                supervisor_decision.action is not SupervisorAction.RECOVERY_CANDIDATE
+                or supervisor_decision.task_id != task_id
+                or supervisor_decision.task_state is not task.state
+                or supervisor_decision.observed_task_version != task_record.version
+            ):
+                raise TaskRecoveryBlocked(
+                    "Supervisor has not recorded a current recovery-candidate decision"
                 )
 
             current = task_record
