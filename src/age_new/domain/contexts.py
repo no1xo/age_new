@@ -14,6 +14,7 @@ from .ids import (
     WorkspaceId,
     ContextQueryId,
     ContextAssemblyId,
+    GraphNodeId,
 )
 from .evidence import EvidenceRef
 from .graph import GraphEdge, GraphEdgeType, GraphNode, GraphNodeType, ScopeRef
