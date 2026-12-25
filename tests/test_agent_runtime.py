@@ -136,7 +136,9 @@ class AgentRuntimeTests(unittest.TestCase):
             )
         with self.database.transaction() as unit_of_work:
             task = unit_of_work.get_task(task_id).task
-            running = task.transition(TaskState.RUNNING)
+            running = task.transition(
+                TaskState.RUNNING, at=task.updated_at + timedelta(seconds=1),
+            )
             unit_of_work.update_task(
                 running,
                 DomainEvent.now(
@@ -146,7 +148,9 @@ class AgentRuntimeTests(unittest.TestCase):
                 ),
                 expected_version=5,
             )
-            waiting = running.transition(TaskState.WAITING_USER)
+            waiting = running.transition(
+                TaskState.WAITING_USER, at=running.updated_at + timedelta(seconds=1),
+            )
             unit_of_work.update_task(
                 waiting,
                 DomainEvent.now(
@@ -185,7 +189,7 @@ class AgentRuntimeTests(unittest.TestCase):
         with self.database.transaction() as unit_of_work:
             task = unit_of_work.get_task(task_id)
         self.assertEqual(task.task.assigned_agent_id, primary.agent.contract.agent_id)
-        self.assertEqual(task.task.state.value, "Created")
+        self.assertEqual(task.task.state.value, "Assigned")
 
         resumed = self.runtime.resume_conversation_agents(
             self.workspace_id, self.tab_id, self.conversation_id,
