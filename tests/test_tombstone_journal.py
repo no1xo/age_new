@@ -1,9 +1,11 @@
+from hashlib import sha256
 import tempfile
 import unittest
 from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 
+from age_new.artifacts import ArtifactRef
 from age_new.domain import (
     EvidenceGrade, EvidenceId, EvidenceRef, EventId, MemoryId, MemoryRecord,
     MemoryRecordType, MemoryStatus, WorkspaceId,
@@ -148,11 +150,24 @@ class TombstoneJournalTests(unittest.TestCase):
             database_dir / "state.sqlite3", tombstone_journal=journal,
         )
         database.initialize()
+        live_record = replace(
+            self.record, record_version=1, status=MemoryStatus.ACTIVE,
+            claim="live", idempotency_key="initial-memory",
+        )
+        artifact_bytes = b"memory evidence artifact"
+        artifact_ref = ArtifactRef(sha256(artifact_bytes).hexdigest(), len(artifact_bytes))
         with database.transaction() as uow:
-            uow.memories.append(uow.connection, replace(
-                self.record, record_version=1, status=MemoryStatus.ACTIVE,
-                claim="live", idempotency_key="initial-memory",
-            ))
+            uow.memories.append(uow.connection, live_record)
+            uow.artifacts.register_object(
+                uow.connection, artifact_ref,
+                media_type="application/octet-stream", retention_class="test",
+                created_at=self.now,
+            )
+            uow.artifacts.create_reference(
+                uow.connection, artifact_ref,
+                owner_type="memory", owner_id=str(live_record.memory_id),
+                scope=live_record.scope, created_at=self.now,
+            )
         with self.assertRaisesRegex(RuntimeError, "abort after journal"):
             with database.transaction() as uow:
                 deleted = uow.delete_memory(
@@ -174,6 +189,11 @@ class TombstoneJournalTests(unittest.TestCase):
                 ).status,
                 MemoryStatus.TOMBSTONED,
             )
+            refs = uow.artifacts.list_references_for_object(
+                uow.connection, artifact_ref, include_revoked=True,
+            )
+            self.assertEqual(len(refs), 1)
+            self.assertEqual(refs[0].revoked_at, self.now)
 
     def test_restore_publishes_only_after_deletion_replay(self):
         database_dir = Path(self.temp_dir.name) / "live-db"
@@ -192,8 +212,20 @@ class TombstoneJournalTests(unittest.TestCase):
             self.record, record_version=1, status=MemoryStatus.ACTIVE,
             claim="live", idempotency_key="pre-backup-memory",
         )
+        artifact_bytes = b"backup memory evidence artifact"
+        artifact_ref = ArtifactRef(sha256(artifact_bytes).hexdigest(), len(artifact_bytes))
         with database.transaction() as uow:
             uow.memories.append(uow.connection, live_record)
+            uow.artifacts.register_object(
+                uow.connection, artifact_ref,
+                media_type="application/octet-stream", retention_class="test",
+                created_at=self.now,
+            )
+            uow.artifacts.create_reference(
+                uow.connection, artifact_ref,
+                owner_type="memory", owner_id=str(live_record.memory_id),
+                scope=live_record.scope, created_at=self.now,
+            )
         backup = backup_dir / "before-delete.sqlite3"
         create_sqlite_backup(database, backup, retention_class="test")
         with database.transaction() as uow:
@@ -215,6 +247,11 @@ class TombstoneJournalTests(unittest.TestCase):
             )
             self.assertEqual(tombstone.status, MemoryStatus.TOMBSTONED)
             self.assertEqual(len(uow.outbox.list_pending(uow.connection)), 1)
+            refs = uow.artifacts.list_references_for_object(
+                uow.connection, artifact_ref, include_revoked=True,
+            )
+            self.assertEqual(len(refs), 1)
+            self.assertEqual(refs[0].revoked_at, self.now)
 
     def test_restore_rebuilds_graph_from_event_store_after_tombstone_replay(self):
         database_dir = Path(self.temp_dir.name) / "graph-live-db"
