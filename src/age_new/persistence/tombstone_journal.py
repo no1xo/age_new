@@ -23,6 +23,7 @@ from age_new.domain.memory import (
 )
 
 _GENESIS_HASH = "0" * 64
+_HEADER = _canonical({"format": "age-new-tombstone-journal", "version": 1, "genesis_hash": _GENESIS_HASH}) + b"\\n"
 
 
 class TombstoneJournalError(RuntimeError):
@@ -197,6 +198,27 @@ class TombstoneJournal:
         if not self.path.parent.is_dir():
             raise FileNotFoundError("tombstone journal parent directory must exist")
 
+    def initialize(self) -> None:
+        """Create the explicit journal genesis marker; never replace existing data."""
+        try:
+            descriptor = os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        except FileExistsError:
+            self.read_all()
+            return
+        try:
+            with os.fdopen(descriptor, "wb") as stream:
+                stream.write(_HEADER)
+                stream.flush()
+                os.fsync(stream.fileno())
+            directory_fd = os.open(self.path.parent, os.O_RDONLY)
+            try:
+                os.fsync(directory_fd)
+            finally:
+                os.close(directory_fd)
+        except BaseException:
+            self.path.unlink(missing_ok=True)
+            raise
+
     def read_all(self) -> tuple[TombstoneJournalEntry, ...]:
         if not self.path.is_file():
             raise TombstoneJournalError("required tombstone journal is missing")
@@ -231,20 +253,13 @@ class TombstoneJournal:
             "tombstone": _memory_to_json(tombstone), "event": _event_to_json(event),
             "outbox_destinations": list(outbox_destinations),
         }
-        created = not self.path.exists()
-        fd = os.open(self.path, os.O_CREAT | os.O_RDWR, 0o600)
-        os.close(fd)
-        if created:
-            directory_fd = os.open(self.path.parent, os.O_RDONLY)
-            try:
-                os.fsync(directory_fd)
-            finally:
-                os.close(directory_fd)
+        if not self.path.is_file():
+            raise TombstoneJournalError("tombstone journal must be initialized before appending")
         with self.path.open("r+b") as stream:
             fcntl.flock(stream.fileno(), fcntl.LOCK_EX)
             try:
                 data = stream.read()
-                entries = self._decode(data, allow_empty=True)
+                entries = self._decode(data)
                 if any(item.event.event_id == event.event_id for item in entries):
                     existing = next(item for item in entries if item.event.event_id == event.event_id)
                     if (existing.tombstone != tombstone or existing.event != event
