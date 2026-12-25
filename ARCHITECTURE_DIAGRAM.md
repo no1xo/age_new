@@ -198,7 +198,14 @@ The tab is a user-interface and observation scope, not an Agent container with a
 flowchart TB
     DOMAIN[Canonical domain owners<br/>Task · Agent · Memory · Artifact] --> TX[Single transaction boundary<br/>Domain state + Event Store append + Outbox row]
     HIST --> PROJ[Idempotent projection consumers]
-    PROJ --> GRAPH[Context Graph<br/>Typed nodes/edges · provenance · temporal validity]
+    HIST --> REPLAY[Registered event-to-projection builder]
+    PROJ --> ACTIVE[Active projection generation]
+    PROJ --> BUILD[Building generation · dual-write]
+    REPLAY --> BUILD
+    BUILD --> VALIDATE[Complete event receipts · watermark · digest]
+    VALIDATE --> SWITCH[Atomic active-generation pointer]
+    SWITCH --> ACTIVE
+    ACTIVE --> GRAPH[Context Graph<br/>Typed nodes/edges · provenance · temporal validity]
     PROJ --> SEARCH[Retrieval / summaries / embeddings]
     GRAPH --> CTX[Context Compiler]
     SEARCH --> CTX
@@ -227,7 +234,7 @@ flowchart TB
     EXEC[Execution adapters] -.-> OBS
 ```
 
-Canonical domain records remain authoritative; graph/search/summary/embedding are rebuildable projections. The domain state update, append-only Event Store record and (when external delivery is needed) outbox row commit in one database transaction. The outbox dispatcher delivers committed events at least once; consumers deduplicate. Event Store is the durable event history, while outbox rows track transport delivery and are not a second event store.
+Canonical domain records remain authoritative; graph/search/summary/embedding are rebuildable projections. Context Graph rebuilds use an isolated generation: replay and live projection writes populate the candidate without changing active reads; activation occurs only after every Event Store record has a projection receipt and the generation digest/watermark are verified. The active-generation pointer changes in one transaction, and the previous generation remains available for rollback/inspection. Projection consumers use explicit event-to-graph builders; infrastructure does not infer event semantics. The domain state update, append-only Event Store record and (when external delivery is needed) outbox row commit in one database transaction. The outbox dispatcher delivers committed events at least once; consumers deduplicate. Event Store is the durable event history, while outbox rows track transport delivery and are not a second event store.
 
 Memory corrections append versions, unresolved conflicts remain explicit, and deletion tombstones immediately deny reads while asynchronous projection/artifact cleanup completes. Backup retention is bounded by deployment policy; restore replays tombstones and completes deletion reconciliation before read/write access is enabled. A tombstone alone does not claim physical erasure from an unexpired immutable backup. Database and artifact storage are not assumed to share an atomic transaction. Observability is separate from security audit and does not become a source of domain truth.
 
