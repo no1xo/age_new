@@ -169,6 +169,7 @@ class SQLiteUnitOfWork:
         from .task_repository import TaskRepository
         from .agent_repository import AgentRepository
         from .task_lease_repository import TaskLeaseRepository
+        from .supervisor_inbox import SupervisorInboxRepository
 
         self.connection = connection
         self.events = EventStore()
@@ -182,6 +183,13 @@ class SQLiteUnitOfWork:
         self._tasks = TaskRepository()
         self._agents = AgentRepository()
         self._task_leases = TaskLeaseRepository()
+        self.supervisor_inbox = SupervisorInboxRepository()
+
+    def get_supervisor_decision(self, event_id: EventId):
+        return self.supervisor_inbox.get(self.connection, event_id)
+
+    def record_supervisor_decision(self, decision):
+        return self.supervisor_inbox.create(self.connection, decision)
 
     def append_event(self, event: DomainEvent) -> EventId:
         return self.events.append(self.connection, event)
