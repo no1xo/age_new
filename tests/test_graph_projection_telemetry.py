@@ -75,6 +75,20 @@ class GraphProjectionTelemetryTests(unittest.TestCase):
         self.assertIsNone(event.projection_event_count)
         self.assertEqual(self.active_generation(), original_generation)
 
+    def test_broken_telemetry_clock_cannot_change_successful_activation(self):
+        sink = InMemoryTelemetrySink()
+
+        def broken_clock():
+            raise RuntimeError("telemetry clock unavailable")
+
+        rebuilder = GraphProjectionRebuilder(
+            self.database, telemetry=sink, clock=broken_clock,
+        )
+        result = rebuilder.rebuild(lambda event: (), builder_version=2)
+
+        self.assertEqual(result.state, "active")
+        self.assertEqual(sink.snapshot(), ())
+
 
 if __name__ == "__main__":
     unittest.main()
