@@ -47,10 +47,14 @@ class ArtifactPurgeWorker:
         *,
         retention_periods: Mapping[str, timedelta],
         evaluator: ArtifactRetentionEvaluator | None = None,
+        maintenance_database,
     ) -> None:
         if not callable(getattr(storage, "delete_verified", None)):
             raise TypeError("storage must implement delete_verified(reference)")
+        if maintenance_database is None or maintenance_database.path.resolve() == database.path.resolve():
+            raise ValueError('a separate initialized maintenance_database is required')
         self.database = database
+        self.maintenance_lock = ArtifactMaintenanceLock(maintenance_database)
         self.storage = storage
         self.retention_periods = dict(retention_periods)
         self.evaluator = evaluator or ArtifactRetentionEvaluator()
@@ -75,7 +79,6 @@ class ArtifactPurgeWorker:
         newly_claimed = 0
         with self.database.transaction() as unit:
             connection = unit.connection
-            ArtifactMaintenanceLock.assert_unlocked(connection)
             decisions = self.evaluator.evaluate(
                 connection,
                 now=evaluation_time,
@@ -206,18 +209,26 @@ class ArtifactPurgeWorker:
                 ).fetchone()
                 if current is None:
                     raise ArtifactPurgeError("purge job disappeared before deletion intent")
-                ArtifactMaintenanceLock.assert_unlocked(connection)
                 if current["state"] == "claimed":
-                    connection.execute(
-                        """
-                        UPDATE artifact_purge_jobs
-                        SET state = 'deleting', deletion_started_at = ?
-                        WHERE job_id = ? AND state = 'claimed'
-                        """,
-                        (now.isoformat(), job_id),
-                    )
+                    # Serialize deletion intent against restore acquisition in the stable control DB.
+                    with self.maintenance_lock.unlocked_guard():
+                        with self.database.transaction() as intent_unit:
+                            intent = intent_unit.connection.execute(
+                                "SELECT state FROM artifact_purge_jobs WHERE job_id = ? AND sha256 = ?",
+                                (job_id, sha256),
+                            ).fetchone()
+                            if intent is None:
+                                raise ArtifactPurgeError("purge job disappeared before deletion intent")
+                            if intent["state"] == "claimed":
+                                intent_unit.connection.execute(
+                                    "UPDATE artifact_purge_jobs SET state = 'deleting', deletion_started_at = ? "
+                                    "WHERE job_id = ? AND state = 'claimed'",
+                                    (now.isoformat(), job_id),
+                                )
+                            elif intent["state"] != "deleting":
+                                raise ArtifactPurgeError("purge job has an invalid state")
                 elif current["state"] != "deleting":
-                    raise ArtifactPurgeError("purge job changed to an invalid state")
+                    raise ArtifactPurgeError("purge job has an invalid state")
 
         # A missing object is success only after durable deletion intent.
         # delete_verified independently verifies bytes before unlinking.
