@@ -7,6 +7,7 @@ from .backup import (
     create_sqlite_backup,
     metadata_path_for,
     restore_sqlite_backup,
+    restore_sqlite_backup_with_tombstone_replay,
 )
 from .agent_repository import AgentConcurrencyConflict, AgentRecord
 from .checkpoint_store import Checkpoint, CheckpointIntegrityError, CheckpointStore
@@ -60,6 +61,7 @@ __all__ = [
     "create_sqlite_backup",
     "metadata_path_for",
     "restore_sqlite_backup",
+    "restore_sqlite_backup_with_tombstone_replay",
     "AgentConcurrencyConflict",
     "AgentRecord",
     "Checkpoint",
