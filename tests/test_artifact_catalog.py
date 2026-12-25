@@ -298,6 +298,25 @@ class ArtifactCatalogTests(unittest.TestCase):
                     (self.artifact.sha256,),
                 )
 
+    def test_object_identity_rejects_conflicting_size_media_type_and_retention(self):
+        with self.database.transaction() as unit:
+            self.register(unit)
+            with self.assertRaises(ArtifactCatalogConflict):
+                self.register(
+                    unit,
+                    ArtifactRef(self.artifact.sha256, self.artifact.byte_size + 1),
+                )
+            with self.assertRaises(ArtifactCatalogConflict):
+                unit.artifacts.register_object(
+                    unit.connection, self.artifact,
+                    media_type="text/plain", retention_class="standard",
+                )
+            with self.assertRaises(ArtifactCatalogConflict):
+                unit.artifacts.register_object(
+                    unit.connection, self.artifact,
+                    media_type="application/octet-stream", retention_class="long-term",
+                )
+
 
 if __name__ == "__main__":
     unittest.main()
