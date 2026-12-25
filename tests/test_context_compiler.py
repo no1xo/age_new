@@ -59,7 +59,7 @@ class ContextCompilerTests(unittest.TestCase):
             self.request(segments, ContextBudget(context_window_tokens=11, reserved_output_tokens=3, safety_margin_tokens=2)),
             WordCounter(),
         )
-        self.assertEqual(result.available_input_tokens, 5)
+        self.assertEqual(result.available_input_tokens, 6)
         self.assertEqual(result.input_tokens, 6)  # header + content are counted by the provider adapter
         self.assertLessEqual(result.input_tokens, result.available_input_tokens)
 
