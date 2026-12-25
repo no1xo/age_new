@@ -729,7 +729,11 @@ MIGRATIONS = (
                     CHECK (length(trim(media_type)) BETWEEN 1 AND 255),
                 created_at TEXT NOT NULL,
                 retention_class TEXT NOT NULL
-                    CHECK (length(trim(retention_class)) BETWEEN 1 AND 64),
+                    CHECK (
+                        length(trim(retention_class)) BETWEEN 1 AND 64
+                        AND substr(retention_class, 1, 1) GLOB '[A-Za-z0-9]'
+                        AND retention_class NOT GLOB '*[^A-Za-z0-9_.:-]*'
+                    ),
                 state TEXT NOT NULL DEFAULT 'available'
                     CHECK (state IN ('available', 'purge_pending', 'purged'))
             )
@@ -743,7 +747,11 @@ MIGRATIONS = (
                     'media_asset', 'memory', 'observation', 'operation',
                     'task', 'tool_invocation'
                 )),
-                owner_id TEXT NOT NULL CHECK (\n                    length(trim(owner_id)) BETWEEN 1 AND 128\n                    AND substr(owner_id, 1, 1) GLOB '[A-Za-z0-9]'\n                    AND owner_id NOT GLOB '*[^A-Za-z0-9._:-]*'\n                ),
+                owner_id TEXT NOT NULL CHECK (
+                    length(trim(owner_id)) BETWEEN 1 AND 128
+                    AND substr(owner_id, 1, 1) GLOB '[A-Za-z0-9]'
+                    AND owner_id NOT GLOB '*[^A-Za-z0-9._:-]*'
+                ),
                 purpose TEXT NOT NULL CHECK (purpose IN (
                     'checkpoint_payload', 'event_payload', 'evidence_source',
                     'execution_output', 'media_asset', 'memory_evidence',
@@ -756,15 +764,20 @@ MIGRATIONS = (
                 scope_id TEXT,
                 created_at TEXT NOT NULL,
                 revoked_at TEXT,
-                UNIQUE (owner_type, owner_id, purpose, sha256),
                 CHECK (
                     (scope_type = 'global' AND scope_id IS NULL)
-                    OR (scope_type <> 'global' AND scope_id IS NOT NULL)
+                    OR (
+                        scope_type <> 'global' AND scope_id IS NOT NULL
+                        AND length(trim(scope_id)) BETWEEN 1 AND 128
+                        AND substr(scope_id, 1, 1) GLOB '[A-Za-z0-9]'
+                        AND scope_id NOT GLOB '*[^A-Za-z0-9._:-]*'
+                    )
                 ),
                 FOREIGN KEY (sha256) REFERENCES artifact_objects(sha256) ON DELETE RESTRICT
             )
             """,
-            "CREATE UNIQUE INDEX artifact_references_active_owner_idx ON artifact_references(owner_type, owner_id, purpose, sha256) WHERE revoked_at IS NULL",\n            "CREATE INDEX artifact_references_active_object_idx ON artifact_references(sha256, revoked_at, reference_id)",
+            "CREATE UNIQUE INDEX artifact_references_active_owner_idx ON artifact_references(owner_type, owner_id, purpose, sha256) WHERE revoked_at IS NULL",
+            "CREATE INDEX artifact_references_active_object_idx ON artifact_references(sha256, revoked_at, reference_id)",
             "CREATE INDEX artifact_references_owner_idx ON artifact_references(owner_type, owner_id, revoked_at)",
             """
             CREATE TRIGGER artifact_objects_immutable_metadata
