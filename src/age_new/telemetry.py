@@ -18,6 +18,8 @@ class TelemetryKind(StrEnum):
     RETRY_SCHEDULED = "retry_scheduled"
     CONTEXT_COMPILED = "context_compiled"
     CONTEXT_COMPILATION_FAILED = "context_compilation_failed"
+    CACHE_HIT = "cache_hit"
+    CACHE_MISS = "cache_miss"
 
 
 @dataclass(frozen=True, slots=True)
