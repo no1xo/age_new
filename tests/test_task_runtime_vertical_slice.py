@@ -25,28 +25,15 @@ from age_new.fair_scheduler import FairTaskScheduler, PriorityClass
 from age_new.persistence import (
     OperationIntent, OperationStatus, OutboxDispatcher, SQLiteDatabase,
 )
+from age_new.policy_runtime import (
+    PolicyActionRequest, PolicyPrincipal, PolicyRules, PolicyRuntime,
+)
 from age_new.resource_lease_manager import (
     ResourceLeaseManager, ResourceLeaseRequest,
 )
 from age_new.task_assignment import TaskAssignmentService
 from age_new.task_leases import TaskLeaseManager
 from age_new.task_supervisor import TaskSupervisor, TaskSupervisorTransport
-
-
-class _TestAuthorizationGrant:
-    """Synthetic pre-authorized grant; deliberately not a production policy engine."""
-
-    def __init__(self, workspace_id: WorkspaceId, permissions: tuple[str, ...]):
-        self.workspace_id = workspace_id
-        self.permissions = frozenset(permissions)
-        self.calls = 0
-
-    def authorize(self, task: Task, permission: str) -> None:
-        self.calls += 1
-        if task.contract.workspace_id != self.workspace_id:
-            raise PermissionError("workspace scope mismatch")
-        if permission not in self.permissions or permission not in task.contract.permissions:
-            raise PermissionError("required permission is not granted")
 
 
 class _TemporaryFilesystemAdapter:
@@ -163,9 +150,6 @@ class TaskRuntimeVerticalSliceTests(unittest.TestCase):
             admitted = scheduler.dequeue()
             self.assertEqual(admitted.task_id, str(task_id))
 
-            grant = _TestAuthorizationGrant(workspace_id, (permission,))
-            grant.authorize(durable_ready.task, permission)
-
             assignment = TaskAssignmentService(database).assign(
                 task_id,
                 agent.agent.contract.agent_id,
@@ -217,6 +201,44 @@ class TaskRuntimeVerticalSliceTests(unittest.TestCase):
 
             payload = b"age-new-task-runtime-vertical-slice"
             request_hash = sha256(payload).hexdigest()
+            policy_runtime = PolicyRuntime(PolicyRules(
+                policy_version="task-slice-policy-v1",
+                allowed_capabilities=frozenset({permission}),
+                allowed_origins=frozenset(),
+                max_observation_age_seconds=30,
+                max_decision_age_seconds=10,
+            ))
+            policy_principal = PolicyPrincipal(
+                principal_id="synthetic-task-slice-principal",
+                workspace_id=str(workspace_id),
+                capabilities=frozenset({permission}),
+                resource_scopes=frozenset({f"workspace:{workspace_id}"}),
+            )
+            policy_request = PolicyActionRequest(
+                principal_id=policy_principal.principal_id,
+                workspace_id=str(workspace_id),
+                task_id=str(task_id),
+                agent_id=str(agent.agent.contract.agent_id),
+                capability=permission,
+                action="write_file",
+                arguments_sha256=request_hash,
+                resource_scope=f"workspace:{workspace_id}",
+                tab_id=None,
+                origin=None,
+                observation_id=None,
+                observation_version=None,
+                observed_at=None,
+                requires_approval=False,
+                approval_reference=None,
+                policy_version="task-slice-policy-v1",
+                task_lease_id=str(task_lease.lease_id),
+                task_fencing_token=task_lease.fencing_token,
+                resource_lease_id=str(resource.lease.lease_id),
+                resource_fencing_token=resource.lease.fencing_token,
+            )
+            policy_decision = policy_runtime.authorize(
+                policy_principal, policy_request, now=datetime.now(timezone.utc),
+            )
             operation_id = OperationId("operation-task-slice-write")
             intent = OperationIntent(
                 operation_id=operation_id,
@@ -247,19 +269,26 @@ class TaskRuntimeVerticalSliceTests(unittest.TestCase):
             self.assertTrue(created)
             self.assertEqual(prepared.status, OperationStatus.PREPARED)
 
-            # The injected grant and both durable fences are rechecked immediately
-            # before the adapter side effect.
-            with database.transaction() as unit:
-                current_task = unit.get_task(task_id).task
-            grant.authorize(current_task, permission)
-            TaskLeaseManager(database).validate(
+            # Re-read authoritative lease snapshots and revalidate the exact
+            # policy-bound action immediately before the adapter side effect.
+            active_task_lease = TaskLeaseManager(database).validate(
                 task_lease.lease_id, task_lease.fencing_token,
             )
-            resource_manager.validate(
+            active_resource_lease = resource_manager.validate(
                 resource.lease.lease_id,
                 resource.lease.fencing_token,
                 task_lease.lease_id,
                 task_lease.fencing_token,
+            )
+            policy_runtime.revalidate(
+                policy_decision,
+                policy_principal,
+                policy_request,
+                now=datetime.now(timezone.utc),
+                active_task_lease_id=str(active_task_lease.lease.lease_id),
+                active_task_fencing_token=active_task_lease.lease.fencing_token,
+                active_resource_lease_id=str(active_resource_lease.lease.lease_id),
+                active_resource_fencing_token=active_resource_lease.lease.fencing_token,
             )
 
             adapter = _TemporaryFilesystemAdapter(root / "workspace" / "result.txt")
@@ -373,7 +402,7 @@ class TaskRuntimeVerticalSliceTests(unittest.TestCase):
             self.assertEqual(final_operation.result_ref, f"sha256:{artifact_reference.sha256}")
             self.assertEqual(final_resource.lease.status.value, "revoked")
             self.assertEqual(terminal_decision.decision.action.value, "terminal")
-            self.assertEqual(grant.calls, 2)
+            self.assertEqual(policy_decision.policy_version, "task-slice-policy-v1")
 
 
 if __name__ == "__main__":
