@@ -100,6 +100,16 @@ class BrowserObservationIngress:
         # same write transaction. This survives process restarts and prevents a
         # second ingress process from trusting a stale in-memory cursor.
         with self._database.transaction() as unit:
+            unscoped_history = unit.connection.execute(
+                """
+                SELECT 1 FROM events
+                WHERE event_type = ? AND tab_id = ? AND workspace_id IS NULL
+                LIMIT 1
+                """,
+                (_EVENT_TYPE, str(observation.tab_id)),
+            ).fetchone()
+            if unscoped_history is not None:
+                raise BrowserIngressError("unscoped_browser_history_requires_workspace_reconciliation")
             rows = unit.connection.execute(
                 """
                 SELECT * FROM events
@@ -292,7 +302,7 @@ def create_browser_ingress_server(
     extension_id: str,
     pairing_token: str,
     workspace_id: WorkspaceId,
-    port: int = 8765,
+    port: int = 8766,
 ) -> ThreadingHTTPServer:
     """Create a loopback-only HTTP server; caller owns its lifecycle."""
     if isinstance(port, bool) or not isinstance(port, int) or not 0 <= port <= 65535:
