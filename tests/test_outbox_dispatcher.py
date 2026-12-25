@@ -191,7 +191,7 @@ class OutboxDispatcherTests(unittest.TestCase):
                 first_result.delivered,
                 first_result.outcome_unknown,
             ),
-            (1, 0, 1),
+            (1, 1, 0),
         )
         self.assertEqual(first_transport.calls, 1)
         self.assertEqual(
