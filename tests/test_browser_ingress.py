@@ -1,11 +1,15 @@
+import json
 import tempfile
+import threading
 import unittest
+import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
 
 from age_new.browser_ingress import (
     BrowserIngressError,
     BrowserObservationIngress,
+    create_browser_ingress_server,
 )
 from age_new.persistence import SQLiteDatabase
 
@@ -101,6 +105,39 @@ class BrowserObservationIngressTests(unittest.TestCase):
         payload["slots"] = [dict(self.payload["slots"][0], text="actual-secret", sensitive=False)]
         with self.assertRaisesRegex(BrowserIngressError, "invalid_observation_payload"):
             self.accept(payload)
+
+
+    def test_loopback_http_endpoint_accepts_only_configured_extension(self):
+        server = create_browser_ingress_server(
+            self.database,
+            extension_id="a" * 32,
+            pairing_token="pairing-token-" + "b" * 48,
+            port=0,
+        )
+        worker = threading.Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        try:
+            url = f"http://127.0.0.1:{server.server_address[1]}/v1/browser/observations"
+            request = urllib.request.Request(
+                url,
+                data=json.dumps(self.payload).encode("utf-8"),
+                headers={
+                    "Content-Type": "application/json",
+                    "Origin": "chrome-extension://" + "a" * 32,
+                    "Authorization": "Bearer " + "pairing-token-" + "b" * 48,
+                },
+                method="POST",
+            )
+            with urllib.request.urlopen(request, timeout=3) as response:
+                self.assertEqual(response.status, 202)
+                self.assertEqual(
+                    response.headers.get("Access-Control-Allow-Origin"),
+                    "chrome-extension://" + "a" * 32,
+                )
+        finally:
+            server.shutdown()
+            server.server_close()
+            worker.join(timeout=3)
 
     def test_rejects_unknown_fields_and_invalid_session_identity(self):
         payload = dict(self.payload, untrusted_extra="value")
