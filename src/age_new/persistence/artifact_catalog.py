@@ -242,6 +242,7 @@ class ArtifactCatalog:
             """
             SELECT * FROM artifact_references
             WHERE owner_type = ? AND owner_id = ? AND purpose = ? AND sha256 = ?
+              AND revoked_at IS NULL
             """,
             (owner_type, owner_id, purpose, reference.sha256),
         ).fetchone()
