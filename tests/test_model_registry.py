@@ -127,6 +127,60 @@ class ModelRegistryTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             dispatcher.dispatch(request)
 
+    def test_cancelled_request_is_rejected_before_provider_call(self):
+        from age_new.cancellation import CancellationToken, InferenceCancelled
+        registry = ModelRegistry()
+        registry.register(self.model)
+        provider = FakeProvider(self.response)
+        providers = ProviderRegistry()
+        providers.register(provider)
+        dispatcher = InferenceDispatcher(registry, providers)
+        token = CancellationToken()
+        token.cancel("caller cancelled")
+        request = InferenceRequest("request-1", self.model.model_id, self.context(), 20, cancellation_token=token)
+        with self.assertRaises(InferenceCancelled):
+            dispatcher.dispatch(request)
+        self.assertEqual(provider.calls, 0)
+
+    def test_expired_deadline_is_rejected_before_provider_call(self):
+        from age_new.cancellation import InferenceCancelled
+        registry = ModelRegistry()
+        registry.register(self.model)
+        provider = FakeProvider(self.response)
+        providers = ProviderRegistry()
+        providers.register(provider)
+        fixed_now = datetime(2026, 12, 25, 12, 0, tzinfo=timezone.utc)
+        dispatcher = InferenceDispatcher(registry, providers, clock=lambda: fixed_now)
+        request = InferenceRequest(
+            "request-1", self.model.model_id, self.context(), 20,
+            deadline_at=fixed_now - timedelta(seconds=1),
+        )
+        with self.assertRaises(InferenceCancelled):
+            dispatcher.dispatch(request)
+        self.assertEqual(provider.calls, 0)
+
+    def test_cancellation_during_provider_call_discards_late_response(self):
+        from age_new.cancellation import CancellationToken, InferenceCancelled
+        registry = ModelRegistry()
+        registry.register(self.model)
+        token = CancellationToken()
+        class CancellingProvider(FakeProvider):
+            def generate(self, descriptor, request):
+                self.calls += 1
+                request.cancellation_token.cancel("provider call cancelled")
+                return self.response
+        provider = CancellingProvider(self.response)
+        providers = ProviderRegistry()
+        providers.register(provider)
+        dispatcher = InferenceDispatcher(registry, providers)
+        request = InferenceRequest(
+            "request-1", self.model.model_id, self.context(), 20,
+            cancellation_token=token,
+        )
+        with self.assertRaises(InferenceCancelled):
+            dispatcher.dispatch(request)
+        self.assertEqual(provider.calls, 1)
+
     def test_dispatcher_returns_valid_provider_response(self):
         registry = ModelRegistry()
         registry.register(self.model)
