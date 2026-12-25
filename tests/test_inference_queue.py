@@ -52,7 +52,7 @@ class InferenceQueueTests(unittest.TestCase):
             RateLimitPolicy(max_concurrent=2),
         )
         self.queue = InferenceQueue(
-            self.models, max_pending=4, max_pending_per_provider=3,
+            self.models, max_pending=4, max_pending_per_provider=4,
             max_pending_per_task_scope=2, aging_interval_seconds=10,
             clock=self.clock, wall_clock=self.clock.wall_now,
         )
@@ -98,6 +98,18 @@ class InferenceQueueTests(unittest.TestCase):
         with self.assertRaises(InferenceQueueFull) as global_error:
             self.enqueue("d-1", scope="task-d")
         self.assertEqual(global_error.exception.dimension, "global_pending")
+
+    def test_provider_capacity_is_bounded_independently(self):
+        queue = InferenceQueue(
+            self.models, max_pending=4, max_pending_per_provider=2,
+            max_pending_per_task_scope=4, aging_interval_seconds=10,
+            clock=self.clock, wall_clock=self.clock.wall_now,
+        )
+        for ref, scope in (("p-1", "task-a"), ("p-2", "task-b")):
+            queue.enqueue(make_request(ref), (self.reservation,), task_scope_ref=scope)
+        with self.assertRaises(InferenceQueueFull) as error:
+            queue.enqueue(make_request("p-3"), (self.reservation,), task_scope_ref="task-c")
+        self.assertEqual(error.exception.dimension, "provider_pending")
 
     def test_duplicate_pending_request_reference_is_rejected(self):
         self.enqueue("same")
