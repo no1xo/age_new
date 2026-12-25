@@ -88,6 +88,23 @@ class AgentRuntimeTests(unittest.TestCase):
         self.assertEqual(events, 1)
         self.assertEqual(len(outbox), 1)
 
+    def test_subordinate_registration_is_idempotent_by_stable_agent_id(self):
+        primary = self.runtime.ensure_primary_agent(
+            self.workspace_id, self.tab_id, self.conversation_id,
+        )
+        first = self.runtime.create_subordinate_agent(
+            primary.agent.contract.agent_id,
+            agent_id=AgentId("agent-child"),
+            capability_refs=("context.read",),
+        )
+        second = self.runtime.create_subordinate_agent(
+            primary.agent.contract.agent_id,
+            agent_id=AgentId("agent-child"),
+            capability_refs=("context.read",),
+        )
+        self.assertEqual(first.agent.contract.agent_id, second.agent.contract.agent_id)
+        self.assertEqual(first.version, second.version)
+
     def test_existing_primary_rejects_capability_or_tab_scope_rewrite(self):
         self.runtime.ensure_primary_agent(
             self.workspace_id, self.tab_id, self.conversation_id,
@@ -154,7 +171,8 @@ class AgentRuntimeTests(unittest.TestCase):
             capability_refs=self.capabilities,
         )
         subordinate = self.runtime.create_subordinate_agent(
-            primary.agent.contract.agent_id, capability_refs=("context.read",),
+            primary.agent.contract.agent_id, agent_id=AgentId("agent-child"),
+            capability_refs=("context.read",),
         )
         task_id = self.create_assigned_task(primary.agent.contract.agent_id)
         self.runtime.activate_for_task(primary.agent.contract.agent_id, task_id)
