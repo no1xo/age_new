@@ -1,6 +1,6 @@
 # SQLite backup and restore
 
-The persistence package exposes a SQLite-only restore primitive and a deletion-aware restore path.
+The persistence package exposes an artifact-aware isolated restore primitive and a deletion-aware restore path. Both verify and stage required artifact bytes before publishing the database; the latter also replays the independent tombstone journal.
 
 ## Backup contract
 
@@ -36,8 +36,8 @@ The normative minimum object, reference, deletion, backup-manifest, and restore 
 
 ## Restore contract
 
-- `restore_sqlite_backup` is deliberately a SQLite-only primitive. It verifies the snapshot hash, SQLite integrity, schema version, and migration checksums, then publishes the database file and synchronizes the destination directory. It does not replay deletions.
-- Use `restore_sqlite_backup_with_tombstone_replay` for deletion-aware recovery. It validates the journal before staging, restores into an isolated file, replays tombstones/events/Outbox rows, checkpoints SQLite, and only then atomically publishes the destination.
+- `restore_sqlite_backup` verifies the snapshot hash, SQLite integrity, schema version, migration checksums, exact artifact manifest, and backup-pin coverage. For a version-1 manifest it verifies and publishes every required artifact to the target store before publishing the database file. It does not replay deletions.
+- Use `restore_sqlite_backup_with_tombstone_replay` for deletion-aware recovery. It passes the artifact stores through the same verified staging path, validates the journal, replays tombstones/events/Outbox rows, checkpoints SQLite, and only then atomically publishes the destination.
 - If journal verification or replay fails, the deletion-aware restore does not publish the destination.
 - Application startup must use the deletion-aware restore path whenever recovering from a SQLite backup. A raw SQLite-only restore is not a ready-to-serve recovery.
 - Journal and backup storage must be independently durable. A journal on a different directory of the same disk does not protect against total disk loss.
