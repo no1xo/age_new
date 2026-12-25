@@ -105,7 +105,7 @@ class ArtifactPurgeWorker:
 
             jobs = connection.execute(
                 """
-                SELECT j.job_id, j.sha256, j.state, o.byte_size
+                SELECT j.job_id, j.sha256, o.byte_size
                 FROM artifact_purge_jobs j
                 JOIN artifact_objects o ON o.sha256 = j.sha256
                 WHERE j.state IN ('claimed', 'deleting')
@@ -114,7 +114,7 @@ class ArtifactPurgeWorker:
                 """,
                 (max_objects,),
             ).fetchall()
-            jobs = tuple((row["job_id"], row["sha256"], row["state"], row["byte_size"]) for row in jobs)
+            jobs = tuple((row["job_id"], row["sha256"], row["byte_size"]) for row in jobs)
             pending_without_job = tuple(
                 row["sha256"]
                 for row in connection.execute(
@@ -131,7 +131,7 @@ class ArtifactPurgeWorker:
 
         purged = 0
         failures: list[ArtifactPurgeFailure] = []
-        for job_id, sha256, _observed_state, byte_size in jobs:
+        for job_id, sha256, byte_size in jobs:
             try:
                 self._process_job(job_id, sha256, byte_size, now=evaluation_time)
                 with self.database.transaction() as unit:
@@ -198,8 +198,8 @@ class ArtifactPurgeWorker:
             with self.database.transaction() as unit:
                 connection = unit.connection
                 current = connection.execute(
-                    "SELECT state FROM artifact_purge_jobs WHERE sha256 = ?",
-                    (sha256,),
+                    "SELECT state FROM artifact_purge_jobs WHERE job_id = ? AND sha256 = ?",
+                    (job_id, sha256),
                 ).fetchone()
                 if current is None:
                     raise ArtifactPurgeError("purge job disappeared before deletion intent")
@@ -222,8 +222,8 @@ class ArtifactPurgeWorker:
         with self.database.transaction() as unit:
             connection = unit.connection
             current = connection.execute(
-                "SELECT state FROM artifact_purge_jobs WHERE sha256 = ?",
-                (sha256,),
+                "SELECT state FROM artifact_purge_jobs WHERE job_id = ? AND sha256 = ?",
+                (job_id, sha256),
             ).fetchone()
             if current is None:
                 raise ArtifactPurgeError("purge job disappeared after byte deletion")
