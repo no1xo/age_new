@@ -12,7 +12,7 @@ from age_new.domain import (
 from age_new.domain.leases import LeaseStatus
 from age_new.persistence import SQLiteDatabase
 from age_new.task_assignment import (
-    AgentUnavailable, TaskAlreadyOwned, TaskAssignmentDeadlineExpired,
+    AgentUnavailable, TaskAssignmentDeadlineExpired,
     TaskAssignmentService, TaskNotAdmissible,
 )
 
@@ -133,7 +133,7 @@ class TaskAssignmentServiceTests(unittest.TestCase):
         self.assertEqual(self.agent_runtime.get_agent(agent_id).agent.state, AgentState.DORMANT)
 
     def test_assignment_rejects_unsucceeded_dependencies(self):
-        parent = self.create_task(self.make_task("parent"))
+        self.create_task(self.make_task("parent"))
         child = self.create_ready_task("child", dependencies=("parent",))
         agent_id = self.create_agent()
         with self.assertRaisesRegex(TaskNotAdmissible, "dependencies"):
@@ -146,7 +146,8 @@ class TaskAssignmentServiceTests(unittest.TestCase):
         with self.assertRaises(AgentUnavailable):
             self.assign(task, wrong_agent)
         agent_id = self.create_agent("active")
-        self.agent_runtime.activate_for_task(agent_id, task.contract.task_id)
+        owner_task = self.create_ready_task("active-owner")
+        self.assign(owner_task, agent_id)
         with self.assertRaises(AgentUnavailable):
             self.assign(task, agent_id)
 
