@@ -119,6 +119,7 @@ def _schema_version(connection: sqlite3.Connection) -> int:
 
 def _validate_database(path: Path, expected_schema_version: int | None = None) -> int:
     connection = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)
+    connection.row_factory = sqlite3.Row
     try:
         result = connection.execute("PRAGMA integrity_check").fetchone()
         if result is None or result[0] != "ok":
