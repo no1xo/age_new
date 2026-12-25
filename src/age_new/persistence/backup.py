@@ -159,7 +159,6 @@ def _remove_temporary_database(path: Path) -> None:
 
 
 
-
 def _fsync_directory(directory: Path) -> None:
     """Persist directory-entry changes after publishing durable files."""
     flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
@@ -236,12 +235,15 @@ def create_sqlite_backup(
 
         # Hard-link publication is atomic and refuses to overwrite an existing backup.
         os.link(temporary_backup, target)
+        metadata_published = False
         try:
             os.link(temporary_metadata, manifest_path)
+            metadata_published = True
             _fsync_directory(target.parent)
         except BaseException:
             target.unlink(missing_ok=True)
-            manifest_path.unlink(missing_ok=True)
+            if metadata_published:
+                manifest_path.unlink(missing_ok=True)
             try:
                 _fsync_directory(target.parent)
             except OSError:
