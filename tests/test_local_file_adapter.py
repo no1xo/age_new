@@ -172,6 +172,7 @@ class LocalWorkspaceFileAdapterTests(unittest.TestCase):
                     "docs/small.bin",
                     expected_sha256=hashlib.sha256(b"other").hexdigest(),
                     before_read=self.gate(),
+                    read_guard=nullcontext,
                 )
             self.assertEqual(
                 adapter.read_verified(
