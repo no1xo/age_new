@@ -8,6 +8,7 @@ from typing import Callable
 from age_new.domain.agents import AgentState
 from age_new.domain.events import DomainEvent
 from age_new.domain.ids import TaskId
+from age_new.domain.leases import LeaseStatus
 from age_new.domain.tasks import TaskState
 from age_new.persistence.database import SQLiteDatabase
 from age_new.persistence.recovery import (
@@ -17,7 +18,6 @@ from age_new.persistence.recovery import (
 )
 from age_new.persistence.task_lease_repository import TaskLeaseRecord
 from age_new.persistence.task_repository import TaskRecord
-from age_new.task_graph import TaskGraphResolver
 
 
 class TaskRecoveryError(RuntimeError):
@@ -59,7 +59,6 @@ class TaskRecoveryCoordinator:
         database: SQLiteDatabase,
         *,
         clock: Callable[[], datetime] | None = None,
-        graph_resolver: TaskGraphResolver | None = None,
         recovery_planner: RecoveryPlanner | None = None,
     ) -> None:
         if not callable(getattr(database, "transaction", None)):
@@ -68,7 +67,6 @@ class TaskRecoveryCoordinator:
             raise TypeError("clock must be callable")
         self.database = database
         self.clock = clock or (lambda: datetime.now(timezone.utc))
-        self.graph_resolver = graph_resolver or TaskGraphResolver()
         self.recovery_planner = recovery_planner or RecoveryPlanner()
 
     def _now(self) -> datetime:
@@ -109,7 +107,7 @@ class TaskRecoveryCoordinator:
                 raise TaskRecoveryBlocked("Task has no durable lease history")
             lease = lease_record.lease
             if (
-                lease.status.value != "expired"
+                lease.status is not LeaseStatus.EXPIRED
                 or now < lease.expires_at
                 or lease.agent_id != task.assigned_agent_id
                 or lease.attempt_id != task.attempt_id
@@ -142,6 +140,10 @@ class TaskRecoveryCoordinator:
                     )
 
             checkpoint = unit_of_work.latest_checkpoint(task_id)
+            if checkpoint is None and task.checkpoint_ref is not None:
+                raise TaskRecoveryBlocked(
+                    "Task references a checkpoint that is missing from durable checkpoint storage"
+                )
             operations = unit_of_work.list_task_operations(task_id)
             plan = self.recovery_planner.plan(task_record, checkpoint, operations)
             if plan.disposition not in self._SAFE_DISPOSITIONS or plan.checkpoint_id is not None:
