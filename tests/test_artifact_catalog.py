@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 from hashlib import sha256
 from pathlib import Path
 import unittest
+from uuid import uuid4
 
 from age_new.artifacts import ArtifactRef
 from age_new.domain.events import DomainEvent
@@ -194,9 +195,22 @@ class ArtifactCatalogTests(unittest.TestCase):
                 "UPDATE artifact_objects SET state = 'purge_pending' WHERE sha256 = ?",
                 (self.artifact.sha256,),
             )
+            job_id = str(uuid4())
+            unit.connection.execute(
+                "INSERT INTO artifact_purge_jobs(job_id, sha256, state, created_at) VALUES (?, ?, 'claimed', ?)",
+                (job_id, self.artifact.sha256, self.now.isoformat()),
+            )
+            unit.connection.execute(
+                "UPDATE artifact_purge_jobs SET state = 'deleting', deletion_started_at = ? WHERE job_id = ?",
+                (self.now.isoformat(), job_id),
+            )
             unit.connection.execute(
                 "UPDATE artifact_objects SET state = 'purged' WHERE sha256 = ?",
                 (self.artifact.sha256,),
+            )
+            unit.connection.execute(
+                "UPDATE artifact_purge_jobs SET state = 'completed', completed_at = ? WHERE job_id = ?",
+                (self.now.isoformat(), job_id),
             )
             restored = self.register(unit)
 
@@ -280,7 +294,7 @@ class ArtifactCatalogTests(unittest.TestCase):
                 )
             }
 
-        self.assertEqual(version, 15)
+        self.assertEqual(version, 16)
         self.assertIn("artifact_objects", tables)
         self.assertIn("artifact_references", tables)
 
