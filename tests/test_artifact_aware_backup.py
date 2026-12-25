@@ -261,7 +261,7 @@ class ArtifactAwareBackupTests(unittest.TestCase):
             artifact_source=self.source_store, artifact_backup=self.backup_store,
         )
         restored_path = self.root / "restore-without-gate.sqlite3"
-        with self.assertRaisesRegex(BackupError, "requires maintenance_database"):
+        with self.assertRaisesRegex(BackupError, "requires separate maintenance_database"):
             restore_sqlite_backup(
                 backup_path, restored_path,
                 artifact_backup=self.backup_store, artifact_target=self.target_store,
