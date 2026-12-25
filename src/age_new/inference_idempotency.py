@@ -17,7 +17,9 @@ from age_new.cancellation import InferenceCancelled
 from age_new.circuit_breaker import CircuitOpen
 from age_new.model_registry import InferenceRequest
 from age_new.rate_limits import QuotaExceeded, QuotaReservation
-from age_new.telemetry import utc_now
+from age_new.telemetry import (
+    TelemetryEvent, TelemetryKind, TelemetrySink, record_telemetry, utc_now,
+)
 
 
 class IdempotencyConflict(RuntimeError):
@@ -208,6 +210,7 @@ class InferenceIdempotencyDispatcher:
         store: InferenceIdempotencyStore,
         *,
         clock: Callable[[], datetime] = utc_now,
+        telemetry: TelemetrySink | None = None,
     ) -> None:
         if not callable(getattr(dispatcher, "dispatch", None)):
             raise TypeError("dispatcher must implement dispatch(request, reservations)")
@@ -215,9 +218,12 @@ class InferenceIdempotencyDispatcher:
             raise TypeError("store must be InferenceIdempotencyStore")
         if not callable(clock):
             raise TypeError("clock must be callable")
+        if telemetry is not None and not callable(getattr(telemetry, "record", None)):
+            raise TypeError("telemetry must implement record(event)")
         self.dispatcher = dispatcher
         self.store = store
         self.clock = clock
+        self.telemetry = telemetry
 
     def _model_registry(self):
         current = self.dispatcher
@@ -228,6 +234,21 @@ class InferenceIdempotencyDispatcher:
             if current is None:
                 break
         raise TypeError("dispatcher chain does not expose a model registry")
+
+    def _record(self, kind: TelemetryKind, request: InferenceRequest, error_code: str | None = None) -> None:
+        try:
+            descriptor = self._model_registry().get(request.model_id)
+            record_telemetry(self.telemetry, TelemetryEvent(
+                kind=kind,
+                observed_at=self.clock(),
+                request_ref=request.request_ref,
+                provider_ref=descriptor.provider_ref,
+                model_ref=descriptor.provider_model_ref,
+                error_code=error_code,
+            ))
+        except Exception:
+            # Idempotency correctness must not depend on diagnostic delivery.
+            return
 
     def _check_liveness(self, request: InferenceRequest) -> None:
         if request.cancellation_token is not None:
@@ -285,17 +306,30 @@ class InferenceIdempotencyDispatcher:
         # A cancelled/expired request must not consume an idempotency slot or replay a result.
         self._check_liveness(request)
         digest = self._payload_digest(request, reservations, task_scope_ref)
-        disposition, prior = self.store.reserve(request.request_ref, digest)
+        try:
+            disposition, prior = self.store.reserve(request.request_ref, digest)
+        except IdempotencyConflict:
+            self._record(TelemetryKind.IDEMPOTENCY_CONFLICT, request, "semantic_payload_mismatch")
+            raise
+        except InferenceRequestInProgress:
+            self._record(TelemetryKind.IDEMPOTENCY_IN_PROGRESS, request, "duplicate_in_flight")
+            raise
+        except InferenceOutcomeUnknown:
+            self._record(TelemetryKind.IDEMPOTENCY_OUTCOME_UNKNOWN, request, "previous_outcome_unknown")
+            raise
         if disposition == "replay":
             self._check_liveness(request)
+            self._record(TelemetryKind.IDEMPOTENCY_REPLAY, request)
             return IdempotentInferenceResult(prior, True)
         try:
             result = self.dispatcher.dispatch(request, reservations)
         except BaseException as error:
             if self._safe_to_release(error):
                 self.store.release_for_safe_retry(request.request_ref)
+                self._record(TelemetryKind.IDEMPOTENCY_SAFE_RETRY, request, type(error).__name__)
             else:
                 self.store.mark_outcome_unknown(request.request_ref)
+                self._record(TelemetryKind.IDEMPOTENCY_OUTCOME_UNKNOWN, request, type(error).__name__)
             raise
         self.store.complete(request.request_ref, result)
         return IdempotentInferenceResult(result, False)
