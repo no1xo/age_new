@@ -32,6 +32,7 @@ from .operation_journal import (
 )
 from .task_repository import ConcurrencyConflict, TaskRecord
 from .task_lease_repository import TaskLeaseRecord
+from .resource_lease_repository import ResourceLeaseRecord
 from .supervisor_inbox import (
     SupervisorAction,
     SupervisorDecision,
@@ -82,6 +83,7 @@ __all__ = [
     "SchemaVersionError",
     "TaskRecord",
     "TaskLeaseRecord",
+    "ResourceLeaseRecord",
     "SupervisorAction",
     "SupervisorDecision",
     "SupervisorInboxRecord",

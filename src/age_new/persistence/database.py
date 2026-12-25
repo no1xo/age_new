@@ -171,6 +171,7 @@ class SQLiteUnitOfWork:
         from .agent_repository import AgentRepository
         from .task_lease_repository import TaskLeaseRepository
         from .supervisor_inbox import SupervisorInboxRepository
+        from .resource_lease_repository import ResourceLeaseRepository
 
         self.connection = connection
         self.events = EventStore()
@@ -185,6 +186,42 @@ class SQLiteUnitOfWork:
         self._agents = AgentRepository()
         self._task_leases = TaskLeaseRepository()
         self.supervisor_inbox = SupervisorInboxRepository()
+        self._resource_leases = ResourceLeaseRepository()
+
+
+    def get_resource_lease(self, lease_id):
+        return self._resource_leases.get(self.connection, lease_id)
+
+    def resource_kind_for(self, workspace_id, resource_id):
+        return self._resource_leases.resource_kind_for(
+            self.connection, workspace_id, resource_id,
+        )
+
+    def active_resource_leases(self, workspace_id, resource_id):
+        return self._resource_leases.active_for_resource(
+            self.connection, workspace_id, resource_id,
+        )
+
+    def active_resource_leases_for_task(self, task_id):
+        return self._resource_leases.active_for_task(self.connection, task_id)
+
+    def next_resource_fencing_token(self, workspace_id, resource_id):
+        return self._resource_leases.next_fencing_token(
+            self.connection, workspace_id, resource_id,
+        )
+
+    def create_resource_lease(self, lease):
+        return self._resource_leases.create(self.connection, lease)
+
+    def update_resource_lease(self, lease, *, expected_version):
+        return self._resource_leases.update(
+            self.connection, lease, expected_version=expected_version,
+        )
+
+    def due_resource_leases(self, *, now, limit):
+        return self._resource_leases.due(
+            self.connection, now=now, limit=limit,
+        )
 
     def get_supervisor_decision(self, event_id: EventId):
         return self.supervisor_inbox.get(self.connection, event_id)

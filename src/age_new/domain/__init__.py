@@ -6,6 +6,7 @@ from .evidence import EvidenceGrade, EvidenceRef
 from .graph import GraphEdge, GraphEdgeType, GraphLifecycleState, GraphNode, GraphNodeType, ScopeRef, ScopeType
 from .memory import MemoryRecord, MemoryRecordType, MemoryStatus, MemoryVersionRef
 from .leases import LeaseStatus, TaskLease
+from .resource_leases import ResourceAccessMode, ResourceKind, ResourceLease
 from .ids import (
     AgentId,
     AttemptId,
@@ -20,6 +21,8 @@ from .ids import (
     GraphNodeId,
     ExecutionSessionId,
     LeaseId,
+    ResourceId,
+    ResourceLeaseId,
     MemoryId,
     ModelId,
     OpaqueId,
@@ -73,6 +76,11 @@ __all__ = [
     "ExecutionSessionId",
     "LeaseId",
     "LeaseStatus",
+    "ResourceId",
+    "ResourceLeaseId",
+    "ResourceAccessMode",
+    "ResourceKind",
+    "ResourceLease",
     "TaskLease",
     "MemoryId",
     "MemoryRecord",
