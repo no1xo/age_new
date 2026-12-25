@@ -5,7 +5,7 @@ The persistence package exposes a SQLite-only restore primitive and a deletion-a
 ## Backup contract
 
 - Uses SQLite's online backup API; it does not copy a live database file or its WAL sidecars directly.
-- Publishes a snapshot and adjacent `.metadata.json` sidecar without overwriting either destination.
+- Publishes a snapshot and adjacent `.metadata.json` sidecar without overwriting either destination; both file contents and the containing directory entries are synchronized before success is reported.
 - Metadata records snapshot ID, UTC timestamp, schema version, SHA-256, artifact manifest, and deployment-supplied retention class.
 - Validates SQLite `PRAGMA integrity_check` and the complete migration ID/checksum catalog before publication.
 - The current repository has no external artifact store; consequently the default artifact manifest is empty. This implementation does not back up external artifacts.
@@ -22,7 +22,7 @@ The persistence package exposes a SQLite-only restore primitive and a deletion-a
 
 ## Restore contract
 
-- `restore_sqlite_backup` is deliberately a SQLite-only primitive. It verifies the snapshot hash, SQLite integrity, schema version, and migration checksums, then publishes the database file. It does not replay deletions.
+- `restore_sqlite_backup` is deliberately a SQLite-only primitive. It verifies the snapshot hash, SQLite integrity, schema version, and migration checksums, then publishes the database file and synchronizes the destination directory. It does not replay deletions.
 - Use `restore_sqlite_backup_with_tombstone_replay` for deletion-aware recovery. It validates the journal before staging, restores into an isolated file, replays tombstones/events/Outbox rows, checkpoints SQLite, and only then atomically publishes the destination.
 - If journal verification or replay fails, the deletion-aware restore does not publish the destination.
 - Application startup must use the deletion-aware restore path whenever recovering from a SQLite backup. A raw SQLite-only restore is not a ready-to-serve recovery.
