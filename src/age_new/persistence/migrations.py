@@ -853,4 +853,110 @@ MIGRATIONS = (
             """,
         ),
     ),
+
+    Migration(
+        version=15,
+        migration_id="015_artifact_backup_pins",
+        statements=(
+            """
+            CREATE TABLE artifact_backup_sets (
+                snapshot_id TEXT PRIMARY KEY,
+                state TEXT NOT NULL CHECK (state IN ('building', 'complete', 'aborted', 'retired')),
+                created_at TEXT NOT NULL,
+                completed_at TEXT,
+                CHECK (
+                    (state = 'building' AND completed_at IS NULL)
+                    OR (state = 'complete' AND completed_at IS NOT NULL)
+                    OR (state IN ('aborted', 'retired'))
+                )
+            )
+            """,
+            """
+            CREATE TABLE artifact_backup_pins (
+                snapshot_id TEXT NOT NULL,
+                sha256 TEXT NOT NULL,
+                pinned_at TEXT NOT NULL,
+                PRIMARY KEY (snapshot_id, sha256),
+                FOREIGN KEY (snapshot_id) REFERENCES artifact_backup_sets(snapshot_id) ON DELETE RESTRICT,
+                FOREIGN KEY (sha256) REFERENCES artifact_objects(sha256) ON DELETE RESTRICT
+            )
+            """,
+            "CREATE INDEX artifact_backup_pins_object_idx ON artifact_backup_pins(sha256, snapshot_id)",
+            """
+            CREATE TRIGGER artifact_backup_sets_state_transition
+            BEFORE UPDATE ON artifact_backup_sets
+            WHEN OLD.snapshot_id <> NEW.snapshot_id
+              OR OLD.created_at <> NEW.created_at
+              OR NOT (
+                  OLD.state = NEW.state
+                  OR (OLD.state = 'building' AND NEW.state IN ('complete', 'aborted'))
+                  OR (OLD.state = 'complete' AND NEW.state = 'retired')
+              )
+            BEGIN
+                SELECT RAISE(ABORT, 'artifact backup set state transition is invalid');
+            END
+            """,
+            """
+            CREATE TRIGGER artifact_backup_sets_no_delete
+            BEFORE DELETE ON artifact_backup_sets
+            BEGIN
+                SELECT RAISE(ABORT, 'artifact backup set history is retained');
+            END
+            """,
+            """
+            CREATE TRIGGER artifact_backup_pins_no_update
+            BEFORE UPDATE ON artifact_backup_pins
+            BEGIN
+                SELECT RAISE(ABORT, 'artifact backup pins are immutable');
+            END
+            """,
+            """
+            CREATE TRIGGER artifact_backup_pins_no_delete
+            BEFORE DELETE ON artifact_backup_pins
+            BEGIN
+                SELECT RAISE(ABORT, 'artifact backup pins are retained');
+            END
+            """,
+            """
+            CREATE TRIGGER artifact_backup_pins_require_available_object
+            BEFORE INSERT ON artifact_backup_pins
+            WHEN NOT EXISTS (
+                SELECT 1 FROM artifact_objects
+                WHERE sha256 = NEW.sha256 AND state = 'available'
+            )
+            BEGIN
+                SELECT RAISE(ABORT, 'backup pin requires an available artifact object');
+            END
+            """,
+            """
+            CREATE TRIGGER artifact_references_during_backup_require_pin
+            BEFORE INSERT ON artifact_references
+            WHEN EXISTS (
+                SELECT 1
+                FROM artifact_backup_sets b
+                WHERE b.state = 'building'
+                  AND NOT EXISTS (
+                      SELECT 1 FROM artifact_backup_pins p
+                      WHERE p.snapshot_id = b.snapshot_id AND p.sha256 = NEW.sha256
+                  )
+            )
+            BEGIN
+                SELECT RAISE(ABORT, 'new artifact reference is not covered by the active backup pin set');
+            END
+            """,
+            """
+            CREATE TRIGGER artifact_objects_purge_requires_no_backup_pins
+            BEFORE UPDATE OF state ON artifact_objects
+            WHEN NEW.state = 'purge_pending' AND EXISTS (
+                SELECT 1
+                FROM artifact_backup_pins p
+                JOIN artifact_backup_sets b ON b.snapshot_id = p.snapshot_id
+                WHERE p.sha256 = OLD.sha256 AND b.state IN ('building', 'complete')
+            )
+            BEGIN
+                SELECT RAISE(ABORT, 'artifact is pinned by an active or retained backup');
+            END
+            """,
+        ),
+    ),
 )
