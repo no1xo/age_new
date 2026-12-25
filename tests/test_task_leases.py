@@ -206,6 +206,8 @@ class TaskLeaseManagerTests(unittest.TestCase):
         self.clock.advance(3)
         with self.assertRaises(TaskLeaseExpired):
             self.manager.heartbeat(lease.lease_id, lease.fencing_token, ttl_seconds=30)
+        with self.assertRaises(TaskLeaseExpired):
+            self.manager.validate(lease.lease_id, lease.fencing_token)
 
 
 if __name__ == "__main__":
