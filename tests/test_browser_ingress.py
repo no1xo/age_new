@@ -287,6 +287,50 @@ class BrowserObservationIngressTests(unittest.TestCase):
             self.assertIn("context:context-identity-1", rebuilt_refs)
             self.assertIn("model:model-identity-a", rebuilt_refs)
 
+    def test_model_switch_preserves_context_node_across_ingress_events(self):
+        first = dict(self.payload)
+        first.update({
+            "conversation_ref": "thread-model-switch",
+            "context_id": "context-stable",
+            "model_id": "model-a",
+        })
+        accepted_first = self.accept(first)
+
+        second = dict(first)
+        second.update({
+            "sequence": 2,
+            "revision": 2,
+            "observed_at": datetime.now(timezone.utc).isoformat(),
+            "model_id": "model-b",
+        })
+        accepted_second = self.accept(second)
+
+        self.assertEqual(accepted_first.context_id, accepted_second.context_id)
+        self.assertNotEqual(accepted_first.model_id, accepted_second.model_id)
+
+        with self.database.transaction() as unit:
+            nodes = unit.graph.list_nodes(
+                unit.connection,
+                ScopeRef(ScopeType.WORKSPACE, WorkspaceId("workspace-test")),
+            )
+            context_nodes = [node for node in nodes if node.node_type.value == "Context"]
+            model_nodes = [node for node in nodes if node.node_type.value == "Model"]
+            self.assertEqual(len(context_nodes), 1)
+            self.assertEqual(context_nodes[0].canonical_ref, "context:context-stable")
+            self.assertEqual(
+                {node.canonical_ref for node in model_nodes},
+                {"model:model-a", "model:model-b"},
+            )
+            identities = unit.connection.execute(
+                "SELECT context_id, model_id FROM events "
+                "WHERE event_type = ? ORDER BY sequence",
+                ("browser.observation_received",),
+            ).fetchall()
+            self.assertEqual(
+                [(row["context_id"], row["model_id"]) for row in identities],
+                [("context-stable", "model-a"), ("context-stable", "model-b")],
+            )
+
     def test_missing_explicit_conversation_identity_does_not_create_tab_agent(self):
         observation = self.accept()
         self.assertIsNone(observation.conversation_id)
