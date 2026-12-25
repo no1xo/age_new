@@ -234,6 +234,27 @@ class RecoveryPlannerTests(unittest.TestCase):
         self.assertTrue(plan.requires_adapter_reconciliation)
         self.assertIn("without reopening", plan.reason)
 
+    def test_task_checkpoint_and_unresolved_operation_survive_database_reopen(self):
+        task, version = self.advance_to(self.make_task(), TaskState.CHECKPOINTING)
+        checkpoint = self.save_checkpoint(task, version)
+        with self.database.transaction() as unit_of_work:
+            current_task = unit_of_work.get_task(task.contract.task_id).task
+        operation = self.prepare_operation(
+            current_task,
+            sequence=version + 2,
+            created_at=datetime(2026, 1, 2, tzinfo=timezone.utc),
+        )
+
+        reopened = SQLiteDatabase(self.database.path)
+        reopened.initialize()
+        plan = self.planner.inspect(reopened, task.contract.task_id)
+        self.assertEqual(plan.disposition, RecoveryDisposition.RECONCILIATION_REQUIRED)
+        self.assertEqual(plan.checkpoint_id, checkpoint.checkpoint_id)
+        self.assertEqual(plan.unresolved_operation_ids, (operation.operation_id,))
+        with reopened.transaction() as unit_of_work:
+            restored_checkpoint = unit_of_work.latest_checkpoint(task.contract.task_id)
+        self.assertEqual(restored_checkpoint, checkpoint)
+
     def test_missing_task_is_reported(self):
         with self.assertRaises(KeyError):
             self.planner.inspect(self.database, TaskId.new())
