@@ -306,7 +306,7 @@ class TombstoneJournalTests(unittest.TestCase):
                 uow.connection, live_record.memory_id, include_tombstoned=True,
             )
             self.assertEqual(tombstone.status, MemoryStatus.TOMBSTONED)
-            self.assertEqual(len(uow.outbox.list_pending()), 1)
+            self.assertEqual(len(uow.outbox.list_pending(uow.connection)), 1)
 
     def test_restore_does_not_publish_when_journal_verification_fails(self):
         database_dir = Path(self.temp_dir.name) / "failed-live-db"
