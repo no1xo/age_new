@@ -53,7 +53,7 @@ class GraphProjectionRebuilder:
         self, database, *, telemetry: TelemetrySink | None = None,
         duration_clock=time.monotonic, clock=utc_now,
     ) -> None:
-        if duration_clock is not None and not callable(duration_clock):
+        if not callable(duration_clock):
             raise TypeError("duration_clock must be callable")
         if not callable(clock):
             raise TypeError("clock must be callable")
@@ -61,6 +61,28 @@ class GraphProjectionRebuilder:
         self.telemetry = telemetry
         self.duration_clock = duration_clock
         self.clock = clock
+
+    def _record_rebuild_telemetry(
+        self, *, kind: TelemetryKind, started: float | None,
+        projection_name: str, result: GraphProjectionGeneration | None = None,
+        error: Exception | None = None,
+    ) -> None:
+        """Best-effort diagnostics must never alter rebuild or activation outcomes."""
+        try:
+            duration_ms = None
+            if started is not None:
+                duration_ms = max(0, int((self.duration_clock() - started) * 1000))
+            record_telemetry(self.telemetry, TelemetryEvent(
+                kind=kind,
+                observed_at=self.clock(),
+                duration_ms=duration_ms,
+                error_code=type(error).__name__ if error is not None else None,
+                projection_name=result.projection_name if result is not None else projection_name,
+                projection_event_count=result.source_event_count if result is not None else None,
+                projection_high_watermark=result.source_high_watermark if result is not None else None,
+            ))
+        except Exception:
+            return
 
     @staticmethod
     def _validate_contract(
@@ -354,7 +376,10 @@ class GraphProjectionRebuilder:
         if not callable(builder):
             raise TypeError("builder must be callable")
         self._validate_contract(projection_name, builder_version, page_size)
-        started = self.duration_clock()
+        try:
+            started = self.duration_clock()
+        except Exception:
+            started = None
         try:
             candidate = self._prepare_generation(
                 projection_name=projection_name,
@@ -367,20 +392,13 @@ class GraphProjectionRebuilder:
                 builder_version=builder_version,
             )
         except Exception as error:
-            record_telemetry(self.telemetry, TelemetryEvent(
-                kind=TelemetryKind.GRAPH_REBUILD_FAILED,
-                observed_at=self.clock(),
-                duration_ms=max(0, int((self.duration_clock() - started) * 1000)),
-                error_code=type(error).__name__,
-                projection_name=projection_name,
-            ))
+            self._record_rebuild_telemetry(
+                kind=TelemetryKind.GRAPH_REBUILD_FAILED, started=started,
+                projection_name=projection_name, error=error,
+            )
             raise
-        record_telemetry(self.telemetry, TelemetryEvent(
-            kind=TelemetryKind.GRAPH_REBUILD_SUCCEEDED,
-            observed_at=self.clock(),
-            duration_ms=max(0, int((self.duration_clock() - started) * 1000)),
-            projection_name=result.projection_name,
-            projection_event_count=result.source_event_count,
-            projection_high_watermark=result.source_high_watermark,
-        ))
+        self._record_rebuild_telemetry(
+            kind=TelemetryKind.GRAPH_REBUILD_SUCCEEDED, started=started,
+            projection_name=projection_name, result=result,
+        )
         return result
