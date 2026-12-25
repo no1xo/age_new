@@ -203,8 +203,19 @@ class BrowserObservationIngressTests(unittest.TestCase):
         other_tab["tab_id"] = "browser-tab-8"
         other_tab["page_id"] = "document-2"
         other_tab["conversation_ref"] = "thread-123"
+        with self.database.transaction() as unit:
+            before = unit.connection.execute(
+                "SELECT COUNT(*) FROM events WHERE event_type = ?",
+                ("browser.observation_received",),
+            ).fetchone()[0]
         with self.assertRaises(AgentScopeConflict):
             self.accept(other_tab)
+        with self.database.transaction() as unit:
+            after = unit.connection.execute(
+                "SELECT COUNT(*) FROM events WHERE event_type = ?",
+                ("browser.observation_received",),
+            ).fetchone()[0]
+        self.assertEqual(after, before)
 
     def test_conversation_identity_survives_event_replay_without_persisting_raw_reference(self):
         payload = dict(self.payload)
