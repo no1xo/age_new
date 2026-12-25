@@ -183,8 +183,6 @@ class LocalFilesystemArtifactStorage:
             info = os.fstat(descriptor)
             if not stat.S_ISREG(info.st_mode):
                 raise ArtifactIntegrityError("artifact object is not a regular file")
-            if info.st_nlink != 1:
-                raise ArtifactIntegrityError("artifact object has unexpected hard links")
             if info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) & 0o022:
                 raise ArtifactIntegrityError(
                     "artifact object must be owned by the service user and not group/world writable"
@@ -282,6 +280,8 @@ class LocalFilesystemArtifactStorage:
             info = os.fstat(descriptor)
             if not stat.S_ISREG(info.st_mode):
                 raise ArtifactIntegrityError("artifact object is not a regular file")
+            if info.st_nlink != 1:
+                raise ArtifactIntegrityError("artifact object has unexpected hard links")
             if info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) & 0o022:
                 raise ArtifactIntegrityError(
                     "artifact object must be owned by the service user and not group/world writable"
