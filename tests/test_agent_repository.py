@@ -44,7 +44,7 @@ class DurableAgentRepositoryTests(unittest.TestCase):
             task_id=task_id,
         )
 
-    def create_assigned_task(self, task_id=None):
+    def create_assigned_task(self, task_id=None, assigned_agent_id=None):
         task_id = task_id or TaskId("task-1")
         task = Task(
             TaskContract(
@@ -56,7 +56,7 @@ class DurableAgentRepositoryTests(unittest.TestCase):
                     AcceptanceCriterion("complete", "Complete task", ("test",)),
                 ),
             ),
-            assigned_agent_id=self.contract.agent_id,
+            assigned_agent_id=assigned_agent_id or self.contract.agent_id,
         )
         event = DomainEvent.now(
             event_type="task.created", sequence=1, payload={"state": task.state.value},
@@ -116,6 +116,24 @@ class DurableAgentRepositoryTests(unittest.TestCase):
         self.assertEqual(record.version, 2)
         self.assertEqual(restored.agent.state, AgentState.ACTIVE)
         self.assertEqual(restored.version, 2)
+
+    def test_agent_cannot_activate_for_a_task_owned_by_another_agent(self):
+        self.create_agent()
+        task_id = self.create_assigned_task(assigned_agent_id=AgentId("other-agent"))
+        active = self.agent.transition(
+            AgentState.ACTIVE,
+            cause=AgentTransitionCause.TASK_ASSIGNED,
+            task_id=task_id,
+            at=self.now + timedelta(seconds=1),
+        )
+        with self.assertRaisesRegex(ValueError, "assign the Task to this Agent"):
+            with self.database.transaction() as unit_of_work:
+                unit_of_work.update_agent(
+                    active, self.event(active, "agent.state_changed", task_id=task_id),
+                    expected_version=1, cause=AgentTransitionCause.TASK_ASSIGNED,
+                    task_id=task_id,
+                )
+        self.assertEqual(self.get_agent().agent.state, AgentState.DORMANT)
 
     def test_stale_agent_version_is_rejected_without_appending_event(self):
         self.create_agent()
