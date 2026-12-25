@@ -125,6 +125,19 @@ class LocalFilesystemArtifactStorageTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             LocalFilesystemArtifactStorage(self.root, max_bytes=0)
 
+    def test_put_rejects_symlinked_shard_without_writing_outside_root(self):
+        payload = b"symlink write guard"
+        reference = ArtifactRef(sha256(payload).hexdigest(), len(payload))
+        outside = Path(self.temporary.name) / "outside-write"
+        outside.mkdir()
+        shard_root = self.root / "sha256"
+        shard_root.mkdir()
+        (shard_root / reference.sha256[:2]).symlink_to(outside, target_is_directory=True)
+
+        with self.assertRaises(ArtifactIntegrityError):
+            self.store.put(BytesIO(payload))
+        self.assertEqual(tuple(outside.iterdir()), ())
+
 
 if __name__ == "__main__":
     unittest.main()
