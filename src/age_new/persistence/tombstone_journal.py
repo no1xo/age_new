@@ -100,8 +100,13 @@ def _memory_to_json(record: MemoryRecord) -> dict[str, Any]:
 
 
 def _memory_from_json(raw: object) -> MemoryRecord:
-    if not isinstance(raw, dict):
-        raise TombstoneJournalError("journal tombstone must be an object")
+    if not isinstance(raw, dict) or set(raw) != {
+        "memory_id", "record_version", "record_type", "scope", "subject",
+        "predicate", "claim", "evidence_refs", "evidence_grade", "created_at",
+        "observed_at", "created_by", "idempotency_key", "status", "valid_from",
+        "valid_until", "supersedes", "retracts",
+    }:
+        raise TombstoneJournalError("journal tombstone fields are invalid")
     try:
         def relation(value):
             if value is None:
@@ -163,8 +168,13 @@ def _event_to_json(event: DomainEvent) -> dict[str, Any]:
 
 
 def _event_from_json(raw: object) -> DomainEvent:
-    if not isinstance(raw, dict):
-        raise TombstoneJournalError("journal event must be an object")
+    if not isinstance(raw, dict) or set(raw) != {
+        "event_id", "event_type", "schema_version", "timestamp", "sequence",
+        "payload", "payload_ref", "workspace_id", "task_id", "agent_id",
+        "tab_id", "page_id", "conversation_id", "context_id", "model_id",
+        "execution_session_id", "parent_event_id", "causation_id",
+    }:
+        raise TombstoneJournalError("journal event fields are invalid")
     id_types = {
         "workspace_id": WorkspaceId, "task_id": TaskId, "agent_id": AgentId,
         "tab_id": TabId, "page_id": PageId, "conversation_id": ConversationId,
@@ -217,7 +227,13 @@ class TombstoneJournal:
             expected = self._head_payload(
                 len(entries), entries[-1].record_hash if entries else _GENESIS_HASH,
             )
-            if raw != expected or _canonical(raw) + b"\n" != raw_bytes:
+            if (
+                not isinstance(raw, dict)
+                or isinstance(raw.get("sequence"), bool)
+                or not isinstance(raw.get("sequence"), int)
+                or raw != expected
+                or _canonical(raw) + b"\n" != raw_bytes
+            ):
                 raise ValueError("journal head anchor does not match the journal")
         except (OSError, UnicodeError, json.JSONDecodeError, TypeError, ValueError) as exc:
             raise TombstoneJournalError("tombstone journal head anchor is invalid") from exc
@@ -358,7 +374,13 @@ class TombstoneJournal:
                     raise ValueError("invalid journal envelope")
                 core = {key: raw[key] for key in ("sequence", "previous_hash", "payload")}
                 digest = hashlib.sha256(_canonical(core)).hexdigest()
-                if raw["sequence"] != expected_sequence or raw["previous_hash"] != previous_hash:
+                if (
+                    isinstance(raw["sequence"], bool)
+                    or not isinstance(raw["sequence"], int)
+                    or raw["sequence"] != expected_sequence
+                    or raw["previous_hash"] != previous_hash
+                    or not isinstance(raw["record_hash"], str)
+                ):
                     raise ValueError("journal sequence/hash chain is broken")
                 if raw["record_hash"] != digest or _canonical(raw) != line:
                     raise ValueError("journal record hash or canonical encoding is invalid")
