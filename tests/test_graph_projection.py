@@ -153,7 +153,7 @@ class GraphProjectionTests(unittest.TestCase):
             uow.apply_graph_projection(self.batch())
         rebuilder = GraphProjectionRebuilder(self.database)
         candidate = rebuilder._prepare_generation(
-            projection_name="context-graph", projection_version=1,
+            projection_name="context-graph", builder_version=1,
             generation_id="graph-live-dual-write-test",
         )
         with self.database.transaction() as uow:
