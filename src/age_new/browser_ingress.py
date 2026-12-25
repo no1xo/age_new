@@ -11,7 +11,6 @@ import hmac
 import json
 import re
 from typing import Any
-from urllib.parse import urlsplit
 
 from age_new.browser_bridge import (
     BrowserObservation,
@@ -141,7 +140,7 @@ class BrowserObservationIngress:
             if observed_at.tzinfo is None or observed_at.utcoffset() is None:
                 raise ValueError("observed_at must be timezone-aware")
             raw_slots = payload["slots"]
-            if not isinstance(raw_slots, list):
+            if not isinstance(raw_slots, (list, tuple)):
                 raise ValueError("slots must be a list")
             slots = []
             for raw in raw_slots:
@@ -203,10 +202,12 @@ class BrowserObservationIngress:
         if event.payload is None:
             raise BrowserIngressError("stored_observation_payload_missing")
         payload = dict(event.payload)
-        payload.pop("snapshot_hash", None)
+        stored_hash = payload.pop("snapshot_hash", None)
         observation = cls._parse_observation(payload)
         if event.tab_id != observation.tab_id or event.page_id != observation.page_id:
             raise BrowserIngressError("stored_observation_identity_mismatch")
+        if stored_hash != observation.snapshot_hash:
+            raise BrowserIngressError("stored_observation_integrity_failure")
         return observation
 
 
