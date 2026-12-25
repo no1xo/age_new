@@ -262,6 +262,16 @@ class ArtifactCatalogTests(unittest.TestCase):
         self.assertIn("artifact_objects", tables)
         self.assertIn("artifact_references", tables)
 
+    def test_active_reference_prevents_object_from_entering_purge_pending(self):
+        with self.database.transaction() as unit:
+            self.register(unit)
+            self.create_reference(unit)
+            with self.assertRaises(sqlite3.IntegrityError):
+                unit.connection.execute(
+                    "UPDATE artifact_objects SET state = 'purge_pending' WHERE sha256 = ?",
+                    (self.artifact.sha256,),
+                )
+
 
 if __name__ == "__main__":
     unittest.main()
