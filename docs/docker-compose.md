@@ -68,7 +68,7 @@ The process initializes SQLite, replays and validates the journal, and verifies/
 
 ## Runtime and security properties
 
-- The container uses Linux host networking and the process binds to host loopback only. The endpoint remains `http://127.0.0.1:8766` by default.
+- Linux host networking shares the host network namespace, so this container does not receive Docker bridge-network isolation. The process binds to host loopback only, retains the ingress's existing loopback-client and Host-header checks, and exposes no listener on a public interface. Run only the reviewed image; the endpoint remains `http://127.0.0.1:8766` by default.
 - The host port must be unused. No Docker port-publishing rule is configured.
 - The image runs as UID/GID 10001, has a read-only root filesystem, drops Linux capabilities, enables `no-new-privileges`, and provides only a small `/tmp` tmpfs.
 - The health check verifies that a TCP listener accepts loopback connections. It is a liveness/socket check, not a semantic database, journal, or graph health attestation.
