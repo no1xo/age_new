@@ -9,8 +9,10 @@ from collections.abc import Mapping
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import hmac
+import os
 import json
 import re
+from pathlib import Path
 from typing import Any
 
 from age_new.browser_bridge import (
@@ -220,12 +222,12 @@ def create_browser_ingress_server(
     port: int = 8765,
 ) -> ThreadingHTTPServer:
     """Create a loopback-only HTTP server; caller owns its lifecycle."""
-    if isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535:
-        raise ValueError("port must be between 1 and 65535")
+    if isinstance(port, bool) or not isinstance(port, int) or not 0 <= port <= 65535:
+        raise ValueError("port must be between 0 and 65535")
     ingress = BrowserObservationIngress(
         database, extension_id=extension_id, pairing_token=pairing_token
     )
-    allowed_host = f"127.0.0.1:{port}"
+    allowed_host = ""
 
     class Handler(BaseHTTPRequestHandler):
         server_version = "AgeNewBrowserIngress/1"
@@ -316,4 +318,40 @@ def create_browser_ingress_server(
                 "snapshot_hash": observation.snapshot_hash,
             }, cors=True)
 
-    return ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    allowed_host = f"127.0.0.1:{server.server_address[1]}"
+    return server
+
+
+def main() -> None:
+    """Run the standalone loopback ingress using explicit environment configuration."""
+    database_path = os.environ.get("AGE_NEW_DB_PATH")
+    extension_id = os.environ.get("AGE_NEW_EXTENSION_ID")
+    pairing_token = os.environ.get("AGE_NEW_BROWSER_BRIDGE_TOKEN")
+    if not database_path or not extension_id or not pairing_token:
+        raise SystemExit(
+            "AGE_NEW_DB_PATH, AGE_NEW_EXTENSION_ID, and "
+            "AGE_NEW_BROWSER_BRIDGE_TOKEN must be configured"
+        )
+    try:
+        port = int(os.environ.get("AGE_NEW_BROWSER_BRIDGE_PORT", "8765"))
+    except ValueError as error:
+        raise SystemExit("AGE_NEW_BROWSER_BRIDGE_PORT must be an integer") from error
+    database = SQLiteDatabase(Path(database_path))
+    database.initialize()
+    server = create_browser_ingress_server(
+        database,
+        extension_id=extension_id,
+        pairing_token=pairing_token,
+        port=port,
+    )
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+
+
+if __name__ == "__main__":
+    main()
