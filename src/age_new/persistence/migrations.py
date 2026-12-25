@@ -1077,5 +1077,19 @@ MIGRATIONS = (
             """,
         ),
     ),
+    Migration(
+        version=18,
+        migration_id="018_operation_policy_decision_reference",
+        statements=(
+            """
+            ALTER TABLE operations
+            ADD COLUMN policy_decision_ref TEXT
+            CHECK (
+                policy_decision_ref IS NULL
+                OR length(trim(policy_decision_ref)) BETWEEN 1 AND 256
+            )
+            """,
+        ),
+    ),
 
 )
