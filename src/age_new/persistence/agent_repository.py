@@ -117,6 +117,14 @@ class AgentRepository:
         if agent.updated_at < current.agent.updated_at:
             raise ValueError("Agent updated_at cannot move backwards")
 
+        if agent.state is AgentState.TERMINATED:
+            active_children = connection.execute(
+                "SELECT COUNT(*) AS count FROM agents WHERE parent_agent_id = ? AND state <> 'terminated'",
+                (str(agent.contract.agent_id),),
+            ).fetchone()["count"]
+            if active_children:
+                raise ValueError("subordinate Agents must be terminated before their parent")
+
         expected = current.agent.transition(
             agent.state,
             cause=cause,
