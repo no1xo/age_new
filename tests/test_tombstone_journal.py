@@ -308,6 +308,43 @@ class TombstoneJournalTests(unittest.TestCase):
             self.assertEqual(tombstone.status, MemoryStatus.TOMBSTONED)
             self.assertEqual(len(uow.outbox.list_pending(uow.connection)), 1)
 
+    def test_replay_restore_syncs_directory_and_rolls_back_on_sync_failure(self):
+        from unittest.mock import patch
+        import age_new.persistence.backup as backup_module
+
+        database_dir = Path(self.temp_dir.name) / "sync-live-db"
+        journal_dir = Path(self.temp_dir.name) / "sync-durable-journal"
+        backup_dir = Path(self.temp_dir.name) / "sync-backups"
+        restore_dir = Path(self.temp_dir.name) / "sync-restored"
+        for directory in (database_dir, journal_dir, backup_dir, restore_dir):
+            directory.mkdir()
+        journal = TombstoneJournal(journal_dir / "tombstones.jsonl")
+        journal.initialize()
+        database = SQLiteDatabase(database_dir / "live.sqlite3", tombstone_journal=journal)
+        database.initialize()
+        backup_path = backup_dir / "snapshot.sqlite3"
+        create_sqlite_backup(database, backup_path, retention_class="test")
+
+        real_sync = backup_module._fsync_directory
+        calls = 0
+        def fail_final_publication_once(directory):
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                raise OSError("simulated directory fsync failure")
+            return real_sync(directory)
+
+        destination = restore_dir / "must-not-publish.sqlite3"
+        with patch.object(backup_module, "_fsync_directory", side_effect=fail_final_publication_once):
+            with self.assertRaisesRegex(OSError, "simulated directory fsync failure"):
+                restore_sqlite_backup_with_tombstone_replay(
+                    backup_path, destination, tombstone_journal=journal,
+                )
+
+        self.assertEqual(calls, 3)
+        self.assertFalse(destination.exists())
+        self.assertEqual(tuple(restore_dir.iterdir()), ())
+
     def test_restore_does_not_publish_when_journal_verification_fails(self):
         database_dir = Path(self.temp_dir.name) / "failed-live-db"
         journal_dir = Path(self.temp_dir.name) / "failed-durable-journal"
