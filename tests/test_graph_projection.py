@@ -144,6 +144,23 @@ class GraphProjectionTests(unittest.TestCase):
             ).fetchone()["state"]
             self.assertEqual(old_state, "retired")
 
+    def test_is_current_tracks_event_watermark_and_complete_receipts(self):
+        rebuilder = GraphProjectionRebuilder(self.database)
+        self.assertFalse(rebuilder.is_current())
+
+        empty_generation = rebuilder.rebuild(lambda event: (), page_size=1)
+        self.assertEqual(empty_generation.source_event_count, 0)
+        self.assertTrue(rebuilder.is_current())
+
+        with self.database.transaction() as uow:
+            uow.append_event(self.event)
+            uow.apply_graph_projection(self.batch())
+        self.assertFalse(rebuilder.is_current())
+
+        rebuilt = rebuilder.rebuild(lambda event: self.batch(), page_size=1)
+        self.assertEqual(rebuilt.source_event_count, 1)
+        self.assertTrue(rebuilder.is_current())
+
     def test_live_projection_is_dual_written_while_rebuild_is_in_progress(self):
         second_event = DomainEvent.now(
             event_type="artifact.created", sequence=2,
