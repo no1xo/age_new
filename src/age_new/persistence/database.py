@@ -162,6 +162,7 @@ class SQLiteUnitOfWork:
         from .graph_repository import GraphRepository
         from .graph_projector import GraphProjector
         from .memory_repository import MemoryRepository
+        from .context_retrieval import ContextRetrievalEngine
         from .task_repository import TaskRepository
 
         self.connection = connection
@@ -169,6 +170,7 @@ class SQLiteUnitOfWork:
         self.graph = GraphRepository()
         self.graph_projector = GraphProjector(self.graph)
         self.memories = MemoryRepository()
+        self.context_retrieval = ContextRetrievalEngine(self.graph)
         self.outbox = OutboxRepository()
         self.checkpoints = CheckpointStore()
         self.operations = OperationJournal()
@@ -179,6 +181,9 @@ class SQLiteUnitOfWork:
 
     def apply_graph_projection(self, batch) -> bool:
         return self.graph_projector.apply(self.connection, batch)
+
+    def retrieve_context(self, request):
+        return self.context_retrieval.retrieve(self.connection, request)
 
     def enqueue_outbox(self, event_id: EventId, destination: str) -> bool:
         return self.outbox.enqueue(self.connection, event_id, destination)
