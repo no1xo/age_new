@@ -116,7 +116,10 @@ class EventStore:
                 connection, node_id,
             ),
         )
-        GraphProjector().apply(connection, event_batch)
+        GraphProjector().apply(
+            connection, event_batch,
+            generation_id=GraphRepository.active_generation_id(connection),
+        )
         return event.event_id
 
     def get(
