@@ -1,6 +1,7 @@
 """Append-only, hash-chained journal for durable memory deletion replay."""
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
 import fcntl
@@ -36,6 +37,14 @@ class TombstoneJournalEntry:
     tombstone: MemoryRecord
     event: DomainEvent
     outbox_destinations: tuple[str, ...]
+
+
+def _plain_json(value: Any) -> Any:
+    if isinstance(value, Mapping):
+        return {key: _plain_json(item) for key, item in value.items()}
+    if isinstance(value, (tuple, list)):
+        return [_plain_json(item) for item in value]
+    return value
 
 
 def _canonical(value: object) -> bytes:
@@ -152,7 +161,7 @@ def _event_to_json(event: DomainEvent) -> dict[str, Any]:
         return str(value) if value is not None else None
     payload = None
     if event.payload is not None:
-        payload = json.loads(_canonical(event.payload))
+        payload = _plain_json(event.payload)
     return {
         "event_id": str(event.event_id), "event_type": event.event_type,
         "schema_version": event.schema_version, "timestamp": event.timestamp.isoformat(),
