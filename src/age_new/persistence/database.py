@@ -28,7 +28,9 @@ from .operation_journal import (
 )
 from .task_repository import TaskRecord
 from .agent_repository import AgentRecord
-from .tombstone_journal import (\n    TombstoneJournal, TombstoneJournalError, replay_tombstone_journal,\n)
+from .tombstone_journal import (
+    TombstoneJournal, TombstoneJournalError, replay_tombstone_journal,
+)
 
 
 class MigrationError(RuntimeError):
