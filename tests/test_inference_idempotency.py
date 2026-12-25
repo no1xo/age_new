@@ -80,8 +80,8 @@ class InferenceIdempotencyTests(unittest.TestCase):
         providers = ProviderRegistry()
         providers.register(self.provider)
         base = InferenceDispatcher(models, providers, clock=lambda: self.clock.wall)
-        manager = RateLimitManager(clock=self.clock)
-        self.rate_limited = RateLimitedInferenceDispatcher(base, manager)
+        self.manager = RateLimitManager(clock=self.clock)
+        self.rate_limited = RateLimitedInferenceDispatcher(base, self.manager)
         self.reservation = QuotaReservation(
             QuotaScope("provider-a", "credential-ref", "provider-model-a"),
             RateLimitPolicy(max_concurrent=2, requests_per_minute=10, tokens_per_minute=100),
@@ -136,12 +136,10 @@ class InferenceIdempotencyTests(unittest.TestCase):
         self.assertEqual(self.provider.calls, 2)
 
     def test_quota_rejection_does_not_poison_idempotency_identity(self):
-        strict = QuotaReservation(
-            self.reservation.scope,
-            RateLimitPolicy(max_concurrent=1, requests_per_minute=1, tokens_per_minute=1),
-        )
+        lease = self.manager.acquire((self.reservation,), estimated_tokens=1)
         with self.assertRaises(QuotaExceeded):
-            self.dispatcher.dispatch(self.request, (strict,))
+            self.dispatcher.dispatch(self.request, (self.reservation,))
+        self.manager.release(lease, actual_tokens=1)
         result = self.dispatcher.dispatch(self.request, (self.reservation,))
         self.assertFalse(result.replayed)
         self.assertEqual(self.provider.calls, 1)
@@ -187,7 +185,10 @@ class InferenceIdempotencyTests(unittest.TestCase):
         result = self.dispatcher.dispatch(self.request, (self.reservation,))
         self.assertFalse(result.replayed)
         self.assertEqual(self.provider.calls, 2)
-        self.assertTrue(self.store.invalidate("request-1") is False or True)
+        self.assertTrue(self.store.invalidate("request-1"))
+        third = self.dispatcher.dispatch(self.request, (self.reservation,))
+        self.assertFalse(third.replayed)
+        self.assertEqual(self.provider.calls, 3)
 
     def test_store_never_evicts_in_flight_entries(self):
         store = InferenceIdempotencyStore(max_entries=1, clock=self.clock)
