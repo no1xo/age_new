@@ -932,12 +932,12 @@ MIGRATIONS = (
             CREATE TRIGGER artifact_references_during_backup_require_pin
             BEFORE INSERT ON artifact_references
             WHEN EXISTS (
-                SELECT 1 FROM artifact_backup_sets WHERE state = 'building'
-            ) AND NOT EXISTS (
-                SELECT 1 FROM artifact_backup_pins
-                WHERE sha256 = NEW.sha256
-                  AND snapshot_id IN (
-                      SELECT snapshot_id FROM artifact_backup_sets WHERE state = 'building'
+                SELECT 1
+                FROM artifact_backup_sets b
+                WHERE b.state = 'building'
+                  AND NOT EXISTS (
+                      SELECT 1 FROM artifact_backup_pins p
+                      WHERE p.snapshot_id = b.snapshot_id AND p.sha256 = NEW.sha256
                   )
             )
             BEGIN
