@@ -156,7 +156,7 @@ The full Artifact Store acceptance criteria remain open until deterministic test
 4. A committed reference always resolves to bytes with matching digest and size; missing/corrupt bytes fail closed.
 5. Cross-scope reads are denied even when the caller knows the digest.
 6. Reference revocation blocks reads immediately; purge cannot race with reference creation.
-7. Restore and physical purge serialize through a durable, non-expiring maintenance lock in the active SQLite database; restore cannot acquire while a purge is deleting, and purge cannot start deletion while restore owns the lock.
+7. Restore and physical purge serialize through a durable, non-expiring maintenance lock in a separate stable control SQLite database that is never replaced with the artifact catalog; restore cannot acquire while a purge is deleting, and purge cannot start deletion while restore owns the lock.
 8. Orphan cleanup and purge are idempotent and retain objects when state is ambiguous.
 9. Backup manifest is derived from its own SQLite snapshot, protects objects against concurrent purge and unpinned reference insertion, and fails if any required object is absent.
 10. Restore verifies and stages all required objects before database availability; tombstone replay revokes references before startup.
