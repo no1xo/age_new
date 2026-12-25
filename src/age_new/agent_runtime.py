@@ -131,9 +131,12 @@ class AgentRuntime:
         self,
         parent_agent_id: AgentId,
         *,
+        agent_id: AgentId,
         capability_refs: Iterable[str] = (),
         outbox_destinations: tuple[str, ...] = (),
     ) -> AgentRecord:
+        if not isinstance(agent_id, AgentId):
+            raise TypeError("agent_id must be AgentId")
         capabilities = self._capabilities(capability_refs)
         with self.database.transaction() as unit_of_work:
             parent = unit_of_work.get_agent(parent_agent_id)
@@ -143,7 +146,7 @@ class AgentRuntime:
                 raise AgentRuntimeError("terminated Agent cannot create subordinate Agents")
             parent_contract = parent.agent.contract
             contract = AgentContract(
-                agent_id=AgentId.new(),
+                agent_id=agent_id,
                 workspace_id=parent_contract.workspace_id,
                 tab_id=parent_contract.tab_id,
                 conversation_id=parent_contract.conversation_id,
@@ -151,6 +154,13 @@ class AgentRuntime:
                 is_primary=False,
                 parent_agent_id=parent_agent_id,
             )
+            existing = unit_of_work.get_agent(agent_id)
+            if existing is not None:
+                if existing.agent.contract != contract:
+                    raise AgentConfigurationConflict(
+                        "agent_id already exists with a different immutable contract"
+                    )
+                return existing
             agent = Agent(contract)
             return unit_of_work.create_agent(
                 agent, self._event(agent, "agent.created"),
