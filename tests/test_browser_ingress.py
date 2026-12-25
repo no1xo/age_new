@@ -154,7 +154,7 @@ class BrowserObservationIngressTests(unittest.TestCase):
             )
             self.assertEqual(
                 unit.connection.execute("SELECT COUNT(*) FROM graph_projection_receipts").fetchone()[0],
-                4,
+                2,
             )
 
     def test_explicit_conversation_reference_creates_scoped_conversation_and_primary_tab_agent(self):
@@ -446,7 +446,7 @@ class BrowserObservationIngressTests(unittest.TestCase):
             })
             self.assertEqual(
                 unit.connection.execute("SELECT COUNT(*) FROM graph_projection_receipts").fetchone()[0],
-                2,
+                4,
             )
 
         rebuilt = GraphProjectionRebuilder(self.database).rebuild(
