@@ -63,4 +63,5 @@ __all__ = [
     "SQLiteUnitOfWork",
     "SchemaVersionError",
     "TaskRecord",
+    "TaskLeaseRecord",
 ]
