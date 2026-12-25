@@ -1,8 +1,8 @@
-"""Integrated durable Task lifecycle slice with test-only policy and adapter boundaries.
+"""Integrated durable Task lifecycle slice with a trusted test principal.
 
-This test composes the deterministic PolicyRuntime with durable Task/Agent/lease/
-operation/verification primitives. The principal and filesystem adapter are synthetic
-fixtures, not production authentication or Execution Environment implementations.
+This test composes PolicyRuntime, durable Task/Agent/lease/operation/verification
+primitives and the root-confined LocalWorkspaceFileAdapter. Principal construction
+remains a synthetic fixture; no production authentication service is claimed.
 """
 from datetime import datetime, timezone
 from hashlib import sha256
