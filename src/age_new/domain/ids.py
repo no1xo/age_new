@@ -88,6 +88,21 @@ class PageId(OpaqueId):
 
 
 @dataclass(frozen=True, slots=True)
+class BrowserSessionId(OpaqueId):
+    pass
+
+
+@dataclass(frozen=True, slots=True)
+class BrowserActionId(OpaqueId):
+    pass
+
+
+@dataclass(frozen=True, slots=True)
+class PolicyDecisionId(OpaqueId):
+    pass
+
+
+@dataclass(frozen=True, slots=True)
 class ConversationId(OpaqueId):
     pass
 
