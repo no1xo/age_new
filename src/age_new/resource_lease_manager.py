@@ -1,10 +1,11 @@
 """Shared/exclusive resource lease arbitration with Task-lease fencing."""
 from __future__ import annotations
 
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 import math
-from typing import Callable, Iterable
+from typing import Callable, Iterable, Iterator
 
 from age_new.domain.events import DomainEvent
 from age_new.domain.ids import (
@@ -348,6 +349,57 @@ class ResourceLeaseManager:
                 )
                 results.append(created)
             return tuple(results)
+
+    @contextmanager
+    def publication_guard(
+        self,
+        lease_id: ResourceLeaseId,
+        fencing_token: int,
+        task_lease_id: LeaseId,
+        task_fencing_token: int,
+    ) -> Iterator[None]:
+        """Hold the authoritative SQLite write lock across a local publication.
+
+        Every Task/resource lease mutation uses the same BEGIN IMMEDIATE database
+        transaction boundary. Keeping this transaction open until the caller's
+        publication completes makes lease revocation and publication ordered:
+        either revocation commits first and validation fails, or publication
+        completes before revocation can commit.
+        """
+        if not isinstance(lease_id, ResourceLeaseId):
+            raise TypeError("lease_id must be ResourceLeaseId")
+        if not isinstance(task_lease_id, LeaseId):
+            raise TypeError("task_lease_id must be LeaseId")
+        with self.database.transaction() as unit_of_work:
+            # Read time only after BEGIN IMMEDIATE has acquired the writer lock.
+            now = self._now()
+            record = unit_of_work.get_resource_lease(lease_id)
+            if record is None:
+                raise StaleResourceLease("resource lease does not exist")
+            lease = record.lease
+            if lease.status is not LeaseStatus.ACTIVE:
+                raise StaleResourceLease("resource lease is not active")
+            if lease.fencing_token != fencing_token:
+                raise StaleResourceLease("resource lease fencing token is stale")
+            if now >= lease.expires_at:
+                raise StaleResourceLease("resource lease has expired")
+            task_record = unit_of_work.get_task(lease.task_id)
+            if task_record is None:
+                raise StaleResourceLease("resource lease owner Task no longer exists")
+            try:
+                task_lease = unit_of_work.validate_task_lease(
+                    task_record.task, task_lease_id, task_fencing_token, now=now,
+                ).lease
+            except ValueError as error:
+                raise StaleResourceLease("owning Task execution lease is no longer valid") from error
+            if lease.workspace_id != task_record.task.contract.workspace_id:
+                raise StaleResourceLease("resource and Task workspace scopes differ")
+            if not self._same_owner(
+                lease, task_record.task.contract.task_id, task_lease.agent_id,
+                task_lease.attempt_id, task_lease.execution_session_id,
+            ):
+                raise StaleResourceLease("resource and Task lease ownership identities differ")
+            yield
 
     def validate(
         self,

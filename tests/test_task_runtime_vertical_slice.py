@@ -255,27 +255,19 @@ class TaskRuntimeVerticalSliceTests(unittest.TestCase):
             self.assertTrue(created)
             self.assertEqual(prepared.status, OperationStatus.PREPARED)
 
-            # The real local-file adapter calls this gate both before access and
-            # immediately before atomic publication; lease facts are re-read each time.
+            # The publication guard re-reads both authoritative lease records
+            # while holding SQLite's writer lock. This callback rechecks the
+            # immutable PolicyRuntime decision without opening a nested transaction.
             def revalidate_policy():
-                active_task_lease = TaskLeaseManager(database).validate(
-                    task_lease.lease_id, task_lease.fencing_token,
-                )
-                active_resource_lease = resource_manager.validate(
-                    resource.lease.lease_id,
-                    resource.lease.fencing_token,
-                    task_lease.lease_id,
-                    task_lease.fencing_token,
-                )
                 policy_runtime.revalidate(
                     policy_decision,
                     policy_principal,
                     policy_request,
                     now=datetime.now(timezone.utc),
-                    active_task_lease_id=str(active_task_lease.lease.lease_id),
-                    active_task_fencing_token=active_task_lease.lease.fencing_token,
-                    active_resource_lease_id=str(active_resource_lease.lease.lease_id),
-                    active_resource_fencing_token=active_resource_lease.lease.fencing_token,
+                    active_task_lease_id=str(task_lease.lease_id),
+                    active_task_fencing_token=task_lease.fencing_token,
+                    active_resource_lease_id=str(resource.lease.lease_id),
+                    active_resource_fencing_token=resource.lease.fencing_token,
                 )
 
             workspace_root = root / "workspace"
@@ -286,6 +278,12 @@ class TaskRuntimeVerticalSliceTests(unittest.TestCase):
                     payload,
                     expected_request_sha256=request_hash,
                     before_publish=revalidate_policy,
+                    publication_guard=lambda: resource_manager.publication_guard(
+                        resource.lease.lease_id,
+                        resource.lease.fencing_token,
+                        task_lease.lease_id,
+                        task_lease.fencing_token,
+                    ),
                 )
                 result_bytes = adapter.read_verified(
                     "result.txt",
