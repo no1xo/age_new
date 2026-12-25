@@ -375,10 +375,13 @@ class BrowserObservationProjectionBuilder:
     ) -> GraphProjectionBatch:
         if event.event_type != _EVENT_TYPE:
             raise ValueError("event must be a browser observation event")
-        if event.workspace_id is None or event.workspace_id != self._workspace_id(observation, event):
-            raise BrowserIngressError("stored_observation_workspace_mismatch")
-        if event.conversation_id != observation.conversation_id:
-            raise BrowserIngressError("stored_observation_conversation_mismatch")
+        if (
+            event.workspace_id is None
+            or event.tab_id != observation.tab_id
+            or event.page_id != observation.page_id
+            or event.conversation_id != observation.conversation_id
+        ):
+            raise BrowserIngressError("stored_observation_identity_mismatch")
 
         workspace_id = event.workspace_id
         scope = ScopeRef(ScopeType.WORKSPACE, workspace_id)
@@ -481,10 +484,6 @@ class BrowserObservationProjectionBuilder:
             projection_name="browser-observation-context-graph",
             projection_version=1, nodes=tuple(nodes), edges=tuple(edges),
         )
-
-    @staticmethod
-    def _workspace_id(observation: BrowserObservation, event: DomainEvent) -> WorkspaceId | None:
-        return event.workspace_id
 
 
 def create_browser_ingress_server(
