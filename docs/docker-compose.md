@@ -71,9 +71,16 @@ The process initializes SQLite, replays and validates the journal, and verifies/
 - Linux host networking shares the host network namespace, so this container does not receive Docker bridge-network isolation. The process binds to host loopback only, retains the ingress's existing loopback-client and Host-header checks, and exposes no listener on a public interface. Run only the reviewed image; the endpoint remains `http://127.0.0.1:8766` by default.
 - The host port must be unused. No Docker port-publishing rule is configured.
 - The image runs as UID/GID 10001, has a read-only root filesystem, drops Linux capabilities, enables `no-new-privileges`, and provides only a small `/tmp` tmpfs.
+- Compose restarts the service unless an operator explicitly stops it. Docker's `json-file` logs are rotated at 10 MiB per file with five files retained; export logs separately if longer retention is required.
 - The health check verifies that a TCP listener accepts loopback connections. It is a liveness/socket check, not a semantic database, journal, or graph health attestation.
 - The pairing token belongs in the untracked `.env` file or a future deployment secret manager. Never commit it or put it in command-line arguments.
 - Do not expose the ingress on a public interface or reverse proxy it.
+
+## Automated deployment smoke test
+
+GitHub-hosted CI runs `bash scripts/test-docker-compose.sh` on a Linux runner. The test uses an isolated Compose project name and a dedicated non-default loopback port. It validates the Compose model, builds the image, bootstraps a fresh tombstone journal, starts the actual ingress, checks the configured non-root/read-only/host-network properties, verifies the listener and durable DB/journal files, restarts the container, and repeats the runtime checks.
+
+The script refuses to overwrite an existing `.env` and removes only its uniquely named CI Compose project's containers and volumes. It validates SQLite integrity and the tombstone journal/head anchor before and after restart. It does not test host power-loss behavior, off-host backup recovery, physical purge, browser-extension pairing, or production storage durability. Those remain deployment acceptance exercises.
 
 ## Stop and preserve data
 

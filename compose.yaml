@@ -4,11 +4,16 @@ services:
       context: .
       dockerfile: Dockerfile
     image: age-new:local
-    container_name: age-new
     network_mode: host
     env_file:
       - .env
     init: true
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "5"
     read_only: true
     tmpfs:
       - /tmp:rw,noexec,nosuid,size=16m

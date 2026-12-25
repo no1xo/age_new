@@ -46,9 +46,5 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Validate Compose configuration
-        run: |
-          cp .env.example .env
-          docker compose config --quiet
-      - name: Build deployment image
-        run: docker compose build
+      - name: Build and exercise Docker Compose runtime
+        run: bash scripts/test-docker-compose.sh
