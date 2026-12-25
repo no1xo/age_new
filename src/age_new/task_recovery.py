@@ -18,6 +18,7 @@ from age_new.persistence.recovery import (
 )
 from age_new.persistence.task_lease_repository import TaskLeaseRecord
 from age_new.persistence.task_repository import TaskRecord
+from age_new.persistence.supervisor_inbox import SupervisorAction
 
 
 class TaskRecoveryError(RuntimeError):
@@ -114,6 +115,37 @@ class TaskRecoveryCoordinator:
                 or lease.execution_session_id != task.execution_session_id
             ):
                 raise TaskRecoveryBlocked("latest durable lease is not the expired owner of this Task")
+
+            expiry_events = unit_of_work.events.list_for_task(
+                unit_of_work.connection, task_id,
+            )
+            expiry_event = next((
+                event for event in reversed(expiry_events)
+                if event.event_type == "task.lease_expired"
+                and event.payload.get("lease_id") == str(lease.lease_id)
+                and event.agent_id == lease.agent_id
+            ), None)
+            if expiry_event is None:
+                raise TaskRecoveryBlocked(
+                    "durable lease-expiry event for the latest lease is missing"
+                )
+            supervisor_record = unit_of_work.get_supervisor_decision(
+                expiry_event.event_id,
+            )
+            if supervisor_record is None:
+                raise TaskRecoveryBlocked(
+                    "Supervisor must consume the durable lease-expiry event before recovery"
+                )
+            supervisor_decision = supervisor_record.decision
+            if (
+                supervisor_decision.action is not SupervisorAction.RECOVERY_CANDIDATE
+                or supervisor_decision.task_id != task_id
+                or supervisor_decision.task_state is not task.state
+                or supervisor_decision.observed_task_version != task_record.version
+            ):
+                raise TaskRecoveryBlocked(
+                    "Supervisor has not recorded a current recovery-candidate decision"
+                )
 
             agent_record = unit_of_work.get_agent(task.assigned_agent_id)
             if agent_record is None:
