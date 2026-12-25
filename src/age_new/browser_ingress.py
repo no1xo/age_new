@@ -103,10 +103,10 @@ class BrowserObservationIngress:
             rows = unit.connection.execute(
                 """
                 SELECT * FROM events
-                WHERE event_type = ? AND tab_id = ?
+                WHERE event_type = ? AND tab_id = ? AND workspace_id = ?
                 ORDER BY sequence ASC, event_id ASC
                 """,
-                (_EVENT_TYPE, str(observation.tab_id)),
+                (_EVENT_TYPE, str(observation.tab_id), str(self._workspace_id)),
             ).fetchall()
             state = BrowserSessionState(
                 observation.browser_session_id, observation.tab_id
@@ -143,7 +143,7 @@ class BrowserObservationIngress:
         observed_at = observation.observed_at
         workspace_node_id = self._graph_identifier("browser-workspace", str(self._workspace_id), GraphNodeId)
         tab_node_id = self._graph_identifier("browser-tab", f"{self._workspace_id}:{observation.tab_id}", GraphNodeId)
-        page_node_id = self._graph_identifier("browser-page", f"{self._workspace_id}:{observation.page_id}", GraphNodeId)
+        page_node_id = self._graph_identifier("browser-page", f"{self._workspace_id}:{observation.tab_id}:{observation.page_id}", GraphNodeId)
         observation_node_id = self._graph_identifier("browser-observation", str(event.event_id), GraphNodeId)
 
         def stable_node(node_id: GraphNodeId, node_type: GraphNodeType, canonical_ref: str) -> GraphNode:
@@ -160,7 +160,7 @@ class BrowserObservationIngress:
 
         workspace_node = stable_node(workspace_node_id, GraphNodeType.WORKSPACE, f"workspace:{self._workspace_id}")
         tab_node = stable_node(tab_node_id, GraphNodeType.BROWSER_TAB, f"browser-tab:{self._workspace_id}:{observation.tab_id}")
-        page_node = stable_node(page_node_id, GraphNodeType.PAGE, f"browser-page:{self._workspace_id}:{observation.page_id}")
+        page_node = stable_node(page_node_id, GraphNodeType.PAGE, f"browser-page:{self._workspace_id}:{observation.tab_id}:{observation.page_id}")
         observation_node = GraphNode(
             node_id=observation_node_id, node_type=GraphNodeType.OBSERVATION,
             schema_version=1, canonical_ref=f"browser-observation:{event.event_id}",
