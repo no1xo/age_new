@@ -21,6 +21,10 @@ from .database import (
 from .event_store import EventStore, OutboxLeaseConflict, OutboxRecord, OutboxRepository
 from .graph_repository import GraphRecordConflict, GraphRepository
 from .graph_projector import GraphProjectionBatch, GraphProjectionConflict, GraphProjector
+from .graph_rebuild import (
+    GraphProjectionGeneration, GraphProjectionRebuilder,
+    ProjectionGenerationError, ProjectionGenerationIncomplete,
+)
 from .memory_repository import MemoryIdempotencyConflict, MemoryRecordConflict, MemoryRepository
 from .tombstone_journal import (
     TombstoneJournal, TombstoneJournalEntry, TombstoneJournalError,
@@ -72,6 +76,10 @@ __all__ = [
     "DispatchResult",
     "EventStore",
     "GraphProjectionBatch",
+    "GraphProjectionGeneration",
+    "GraphProjectionRebuilder",
+    "ProjectionGenerationError",
+    "ProjectionGenerationIncomplete",
     "GraphProjectionConflict",
     "GraphProjector",
     "GraphRecordConflict",
