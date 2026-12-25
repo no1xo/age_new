@@ -645,6 +645,13 @@ class SQLiteUnitOfWork:
         lease = lease_record.lease
         if lease.status is not LeaseStatus.EXPIRED or now < lease.expires_at:
             raise ValueError("recovery requires a durably expired Task lease")
+        if self._task_leases.active_for_task(self.connection, task.contract.task_id) is not None:
+            raise ValueError("recovery cannot proceed while another active Task lease exists")
+        if (
+            current.task.contract.deadline is not None
+            and now >= current.task.contract.deadline
+        ):
+            raise ValueError("Task deadline has expired")
         if (
             lease.task_id != current.task.contract.task_id
             or lease.agent_id != current.task.assigned_agent_id
