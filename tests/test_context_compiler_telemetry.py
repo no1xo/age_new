@@ -1,7 +1,9 @@
 import unittest
+from datetime import datetime, timezone
 from age_new.context_compiler import ContextBudget, ContextBudgetExceeded, ContextCompilationRequest, ContextCompiler, ContextLayer, ContextSegment, TokenCount
 from age_new.domain.contexts import ContextAssembly
 from age_new.domain.ids import ContextAssemblyId, ContextQueryId
+from age_new.domain.graph import ScopeRef, ScopeType
 from age_new.telemetry import InMemoryTelemetrySink, TelemetryKind
 
 class ExactCounter:
@@ -9,7 +11,7 @@ class ExactCounter:
         return TokenCount(len(text.split()), "test-v1", True)
 
 def assembly(ref):
-    return ContextAssembly(ContextAssemblyId(ref), ContextQueryId("query-"+ref), (), (), 1, True, None)
+    return ContextAssembly(ContextAssemblyId(ref), ContextQueryId("query-"+ref), (ScopeRef(ScopeType.GLOBAL),), (), "snapshot-1", datetime.now(timezone.utc), True, None)
 
 class ContextCompilerTelemetryTests(unittest.TestCase):
     def test_success_records_layer_counts_truncation_and_no_content(self):
