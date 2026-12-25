@@ -826,6 +826,7 @@ MIGRATIONS = (
               OR OLD.created_at <> NEW.created_at
               OR OLD.revoked_at IS NOT NULL
               OR NEW.revoked_at IS NULL
+              OR length(trim(NEW.revoked_at)) = 0
             BEGIN
                 SELECT RAISE(ABORT, 'artifact references are immutable except one-way revocation');
             END
