@@ -6,7 +6,8 @@ from pathlib import Path
 
 from age_new.domain import (
     Agent, AgentContract, AgentId, AgentState, AgentTransitionCause,
-    ConversationId, DomainEvent, TabId, TaskId, WorkspaceId,
+    AcceptanceCriterion, ConversationId, DomainEvent, TabId, Task, TaskContract,
+    TaskId, WorkspaceId,
 )
 from age_new.persistence import AgentConcurrencyConflict, SQLiteDatabase
 
@@ -43,6 +44,28 @@ class DurableAgentRepositoryTests(unittest.TestCase):
             task_id=task_id,
         )
 
+    def create_assigned_task(self, task_id=None):
+        task_id = task_id or TaskId("task-1")
+        task = Task(
+            TaskContract(
+                task_id=task_id,
+                workspace_id=self.workspace_id,
+                goal="Execute a bounded test task",
+                scope="Agent lifecycle integration",
+                acceptance_criteria=(
+                    AcceptanceCriterion("complete", "Complete task", ("test",)),
+                ),
+            ),
+            assigned_agent_id=self.contract.agent_id,
+        )
+        event = DomainEvent.now(
+            event_type="task.created", sequence=1, payload={"state": task.state.value},
+            task_id=task_id, workspace_id=self.workspace_id,
+        )
+        with self.database.transaction() as unit_of_work:
+            unit_of_work.create_task(task, event)
+        return task_id
+
     def get_agent(self, agent_id=None):
         with self.database.transaction() as unit_of_work:
             return unit_of_work.get_agent(agent_id or self.contract.agent_id)
@@ -76,7 +99,7 @@ class DurableAgentRepositoryTests(unittest.TestCase):
 
     def test_task_assignment_transition_is_persisted_with_matching_event(self):
         self.create_agent()
-        task_id = TaskId("task-1")
+        task_id = self.create_assigned_task()
         active = self.agent.transition(
             AgentState.ACTIVE,
             cause=AgentTransitionCause.TASK_ASSIGNED,
@@ -96,24 +119,25 @@ class DurableAgentRepositoryTests(unittest.TestCase):
 
     def test_stale_agent_version_is_rejected_without_appending_event(self):
         self.create_agent()
+        task_id = self.create_assigned_task()
         active = self.agent.transition(
             AgentState.ACTIVE,
             cause=AgentTransitionCause.TASK_ASSIGNED,
-            task_id=TaskId("task-1"),
+            task_id=task_id,
             at=self.now + timedelta(seconds=1),
         )
         with self.database.transaction() as unit_of_work:
             unit_of_work.update_agent(
-                active, self.event(active, "agent.state_changed", task_id=TaskId("task-1")),
+                active, self.event(active, "agent.state_changed", task_id=task_id),
                 expected_version=1, cause=AgentTransitionCause.TASK_ASSIGNED,
-                task_id=TaskId("task-1"),
+                task_id=task_id,
             )
         with self.assertRaises(AgentConcurrencyConflict):
             with self.database.transaction() as unit_of_work:
                 unit_of_work.update_agent(
-                    active, self.event(active, "agent.state_changed", task_id=TaskId("task-1")),
+                    active, self.event(active, "agent.state_changed", task_id=task_id),
                     expected_version=1, cause=AgentTransitionCause.TASK_ASSIGNED,
-                    task_id=TaskId("task-1"),
+                    task_id=task_id,
                 )
         with self.database.transaction() as unit_of_work:
             count = unit_of_work.connection.execute(
@@ -124,6 +148,7 @@ class DurableAgentRepositoryTests(unittest.TestCase):
 
     def test_repository_revalidates_transition_instead_of_trusting_replaced_object(self):
         self.create_agent()
+        task_id = self.create_assigned_task()
         forged = Agent(
             self.contract, state=AgentState.ACTIVE, version=2,
             created_at=self.now, updated_at=self.now + timedelta(seconds=1),
@@ -131,8 +156,9 @@ class DurableAgentRepositoryTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             with self.database.transaction() as unit_of_work:
                 unit_of_work.update_agent(
-                    forged, self.event(forged, "agent.state_changed"),
-                    expected_version=1, cause=AgentTransitionCause.TASK_ASSIGNED,
+                    forged, self.event(forged, "agent.state_changed", task_id=task_id),
+                    expected_version=1, cause=AgentTransitionCause.TAB_REOPENED,
+                    task_id=task_id,
                 )
         self.assertEqual(self.get_agent().agent.state, AgentState.DORMANT)
 
