@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from hashlib import sha256
+import errno
 import hmac
 import os
 from pathlib import Path
@@ -59,7 +60,11 @@ class LocalWorkspaceFileAdapter:
             raise ValueError("workspace root must be owned by the service user and not group/world writable")
         flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
         self._root_fd = os.open(self.root, flags)
-        self._validate_directory_fd(self._root_fd)
+        try:
+            self._validate_directory_fd(self._root_fd)
+        except BaseException:
+            os.close(self._root_fd)
+            raise
         self.max_file_bytes = max_file_bytes
         self._closed = False
 
@@ -206,10 +211,14 @@ class LocalWorkspaceFileAdapter:
                 try:
                     next_fd = os.open(component, flags, dir_fd=current_fd)
                 except OSError as exc:
-                    if exc.errno in {getattr(os, "ELOOP", 40), getattr(os, "ENOTDIR", 20)}:
+                    if exc.errno in {errno.ELOOP, errno.ENOTDIR}:
                         raise WorkspacePathError("parent path contains a symlink or non-directory") from exc
                     raise
-                self._validate_directory_fd(next_fd)
+                try:
+                    self._validate_directory_fd(next_fd)
+                except BaseException:
+                    os.close(next_fd)
+                    raise
                 os.close(current_fd)
                 current_fd = next_fd
             return current_fd, parts[-1]
@@ -256,7 +265,7 @@ class LocalWorkspaceFileAdapter:
         try:
             descriptor = os.open(name, flags, dir_fd=parent_fd)
         except OSError as exc:
-            if exc.errno in {getattr(os, "ELOOP", 40), getattr(os, "ENOTDIR", 20)}:
+            if exc.errno in {errno.ELOOP, errno.ENOTDIR}:
                 raise WorkspacePathError("workspace target is a symlink or non-regular file") from exc
             raise
         opened = os.fstat(descriptor)
