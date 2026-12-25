@@ -27,7 +27,9 @@ result = GraphProjectionRebuilder(database).rebuild(
 )
 ```
 
-The application must supply `projection_builder`. It should be a deterministic mapping from a canonical event to zero or more graph batches; increment `builder_version` whenever its semantics change. It must not read untrusted event payloads as executable instructions or invent provenance. Any external artifact references used by graph records must already satisfy the artifact subsystem's integrity contract.
+The application must supply `projection_builder`. The repository now provides `BrowserObservationProjectionBuilder` for the existing `browser.observation_received` projection; it rebuilds the same workspace/tab/page/conversation/observation nodes and provenance edges from the stored observation event payload. Other event types currently produce no graph batches. Instantiate a fresh builder for each rebuild; it is stateful and reconstructs stable-node creation history as the full event stream is replayed.
+
+The builder should be a deterministic mapping from a canonical event to zero or more graph batches; increment `builder_version` whenever its semantics change. It must not read untrusted event payloads as executable instructions or invent provenance. Any external artifact references used by graph records must already satisfy the artifact subsystem's integrity contract.
 
 ## Failure and concurrency behavior
 
@@ -37,7 +39,7 @@ The application must supply `projection_builder`. It should be a deterministic m
 - If an event is appended but its projection has not yet been applied, activation detects the missing receipt and fails without switching. Run the rebuild again to catch up.
 - If the process exits during replay, the candidate remains `building`; a subsequent invocation with the same builder version resumes the unfinished generation.
 - Only one building generation per projection name is allowed.
-- The event-to-graph builder is not currently registered by a default application-wide event handler. This API supplies safe generation mechanics, not an assertion that every Age New event type already has a production projection mapping.
+- The browser observation mapping is now available as an explicit builder, but no default application-wide rebuild command is registered. Other future graph-producing event families must add explicit deterministic builder mappings before they can be rebuilt.
 
 ## Scope boundary
 
