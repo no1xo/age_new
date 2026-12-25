@@ -129,10 +129,12 @@ class ContextFact:
                 raise ValueError("path_edges must form a continuous directed path")
         if edges and edges[-1].to_node != self.node.node_id:
             raise ValueError("the final path edge must terminate at the retrieved node")
-        evidence_by_source = {item.source_ref: item for item in evidence}
         for edge in edges:
-            evidence_item = evidence_by_source.get(edge.source_ref)
-            if evidence_item is None or evidence_item.evidence_grade != edge.evidence_grade:
+            if not any(
+                item.source_ref == edge.source_ref
+                and item.evidence_grade == edge.evidence_grade
+                for item in evidence
+            ):
                 raise ValueError("every path edge must have matching source evidence and grade")
         object.__setattr__(self, "path_edges", edges)
         object.__setattr__(self, "evidence_refs", evidence)
