@@ -81,6 +81,8 @@ class AgentRuntime:
         capability_refs: Iterable[str] = (),
         outbox_destinations: tuple[str, ...] = (),
     ) -> AgentRecord:
+        if not isinstance(tab_id, TabId):
+            raise TypeError("tab_id must be TabId")
         capabilities = self._capabilities(capability_refs)
         with self.database.transaction() as unit_of_work:
             existing = unit_of_work.find_primary_agent(workspace_id, conversation_id)
@@ -254,6 +256,36 @@ class AgentRuntime:
                 updated_records.append(unit_of_work.update_agent(
                     updated, event, expected_version=current.version,
                     cause=AgentTransitionCause.TAB_CLOSED,
+                    outbox_destinations=outbox_destinations,
+                ))
+            return tuple(updated_records)
+
+    def resume_conversation_agents(
+        self,
+        workspace_id: WorkspaceId,
+        tab_id: TabId,
+        conversation_id: ConversationId,
+        *,
+        outbox_destinations: tuple[str, ...] = (),
+    ) -> tuple[AgentRecord, ...]:
+        with self.database.transaction() as unit_of_work:
+            records = unit_of_work.list_agents_for_conversation(
+                workspace_id, tab_id, conversation_id,
+            )
+            updated_records = []
+            for current in records:
+                if current.agent.state is not AgentState.SUSPENDED:
+                    continue
+                updated = current.agent.transition(
+                    AgentState.DORMANT, cause=AgentTransitionCause.TAB_REOPENED,
+                )
+                event = self._event(
+                    updated, "agent.state_changed",
+                    cause=AgentTransitionCause.TAB_REOPENED,
+                )
+                updated_records.append(unit_of_work.update_agent(
+                    updated, event, expected_version=current.version,
+                    cause=AgentTransitionCause.TAB_REOPENED,
                     outbox_destinations=outbox_destinations,
                 ))
             return tuple(updated_records)
