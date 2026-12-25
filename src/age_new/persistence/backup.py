@@ -434,6 +434,67 @@ def create_sqlite_backup(
             temporary_metadata.unlink(missing_ok=True)
 
 
+def reconcile_sqlite_backup_pin_set(
+    database: Any,
+    backup_path: str | Path,
+    *,
+    artifact_backup: ArtifactStorage | None = None,
+    metadata_path: str | Path | None = None,
+    artifact_pin_store: ArtifactBackupPinStore | None = None,
+) -> SQLiteBackupMetadata:
+    """Complete a published backup pin set after a crash in the final commit.
+
+    Reconciliation is intentionally non-destructive: it verifies the SQLite
+    snapshot, strict manifest, pin coverage, and every backup object before
+    changing a still-building pin set to complete.
+    """
+    if not getattr(database, "_initialized", False):
+        raise BackupError("database.initialize() must complete before backup reconciliation")
+    backup = Path(backup_path)
+    manifest_path = Path(metadata_path) if metadata_path is not None else metadata_path_for(backup)
+    if not backup.is_file() or not manifest_path.is_file():
+        raise BackupMetadataError("backup file and adjacent metadata are both required")
+
+    try:
+        raw = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+        raise BackupMetadataError("backup metadata cannot be read") from exc
+    metadata = SQLiteBackupMetadata.from_json(raw)
+    if metadata.artifact_manifest_version != 1:
+        raise BackupMetadataError("only version-1 artifact-aware backups can be reconciled")
+    if _sha256(backup) != metadata.integrity_sha256:
+        raise BackupIntegrityError("backup SHA-256 does not match metadata")
+    _validate_database(backup, metadata.schema_version)
+    actual_manifest = _artifact_manifest_from_snapshot(backup)
+    _validate_artifact_manifest(metadata.artifact_manifest)
+    if metadata.artifact_manifest != actual_manifest:
+        raise BackupIntegrityError("artifact manifest does not match the SQLite snapshot reference set")
+    _validate_backup_pin_coverage(backup, metadata.snapshot_id, actual_manifest)
+    if actual_manifest and artifact_backup is None:
+        raise BackupError("backup reconciliation requires the artifact_backup store")
+    if artifact_backup is not None:
+        for item in actual_manifest:
+            reference = ArtifactRef(item["sha256"], item["byte_size"])
+            try:
+                with artifact_backup.open_verified(reference):
+                    pass
+            except Exception as exc:
+                raise BackupIntegrityError(
+                    f"required backup artifact {reference.sha256} is missing or corrupt"
+                ) from exc
+
+    pin_store = artifact_pin_store or ArtifactBackupPinStore()
+    with database.transaction() as unit_of_work:
+        current = pin_store.get_snapshot(unit_of_work.connection, metadata.snapshot_id)
+        if not set(item["sha256"] for item in actual_manifest).issubset(current.sha256s):
+            raise BackupIntegrityError("live backup pin set does not cover the verified manifest")
+        if current.state == "building":
+            pin_store.complete_snapshot(unit_of_work.connection, metadata.snapshot_id)
+        elif current.state != "complete":
+            raise BackupIntegrityError("only a building or complete backup pin set can be reconciled")
+    return metadata
+
+
 def restore_sqlite_backup(
     backup_path: str | Path,
     destination: str | Path,
