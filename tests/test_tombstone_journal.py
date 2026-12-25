@@ -10,7 +10,10 @@ from age_new.domain import (
 )
 from age_new.domain.events import DomainEvent
 from age_new.domain.graph import ScopeRef, ScopeType
-from age_new.persistence import (\n    SQLiteDatabase, create_sqlite_backup, replay_tombstone_journal,\n    restore_sqlite_backup_with_tombstone_replay,\n)
+from age_new.persistence import (
+    SQLiteDatabase, create_sqlite_backup, replay_tombstone_journal,
+    restore_sqlite_backup_with_tombstone_replay,
+)
 from age_new.persistence.tombstone_journal import (
     TombstoneJournal, TombstoneJournalError,
 )
