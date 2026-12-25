@@ -80,6 +80,22 @@ class TaskLeaseRepository:
         ).fetchall()
         return tuple(self._from_row(row) for row in rows)
 
+    def latest_for_task(
+        self, connection: sqlite3.Connection, task_id: TaskId,
+    ) -> TaskLeaseRecord | None:
+        if not isinstance(task_id, TaskId):
+            raise TypeError("task_id must be TaskId")
+        row = connection.execute(
+            """
+            SELECT * FROM task_leases
+            WHERE task_id = ?
+            ORDER BY fencing_token DESC
+            LIMIT 1
+            """,
+            (str(task_id),),
+        ).fetchone()
+        return self._from_row(row) if row is not None else None
+
     def next_fencing_token(self, connection: sqlite3.Connection, task_id: TaskId) -> int:
         row = connection.execute(
             "SELECT COALESCE(MAX(fencing_token), 0) + 1 AS next_token FROM task_leases WHERE task_id = ?",

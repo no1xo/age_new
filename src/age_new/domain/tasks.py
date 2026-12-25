@@ -63,6 +63,7 @@ ALLOWED_TRANSITIONS: dict[TaskState, frozenset[TaskState]] = {
     TaskState.ASSIGNED: frozenset(
         {
             TaskState.RUNNING,
+            TaskState.RECOVERING,
             TaskState.QUEUED,
             TaskState.BLOCKED,
             TaskState.CANCELLED,
