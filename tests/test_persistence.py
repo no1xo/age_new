@@ -133,7 +133,7 @@ class SQLitePersistenceTests(unittest.TestCase):
                 "SELECT MAX(version) AS version FROM schema_migrations"
             ).fetchone()["version"]
         self.assertIn("agents", tables)
-        self.assertEqual(version, 17)
+        self.assertEqual(version, 18)
 
     def test_task_lease_migration_upgrades_existing_v9_database(self):
         legacy_path = Path(self.temp_dir.name) / "legacy-v9.sqlite3"
@@ -181,7 +181,7 @@ class SQLitePersistenceTests(unittest.TestCase):
     def test_migrations_are_idempotent(self):
         self.database.initialize()
         row = self.query_one("SELECT COUNT(*) AS count FROM schema_migrations")
-        self.assertEqual(row["count"], 17)
+        self.assertEqual(row["count"], 18)
 
     def test_domain_state_event_and_outbox_commit_together(self):
         task_id = TaskId.new()
