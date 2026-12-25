@@ -4,6 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Mapping
+from uuid import uuid4
 
 from age_new.artifacts import ArtifactPurgeStorage, ArtifactRef
 
@@ -95,32 +96,33 @@ class ArtifactPurgeWorker:
                     continue
                 connection.execute(
                     """
-                    INSERT INTO artifact_purge_jobs(sha256, state, created_at)
-                    VALUES (?, 'claimed', ?)
+                    INSERT INTO artifact_purge_jobs(job_id, sha256, state, created_at)
+                    VALUES (?, ?, 'claimed', ?)
                     """,
-                    (decision.sha256, evaluation_time.isoformat()),
+                    (str(uuid4()), decision.sha256, evaluation_time.isoformat()),
                 )
                 newly_claimed += 1
 
             jobs = connection.execute(
                 """
-                SELECT j.sha256, j.state, o.byte_size
+                SELECT j.job_id, j.sha256, j.state, o.byte_size
                 FROM artifact_purge_jobs j
                 JOIN artifact_objects o ON o.sha256 = j.sha256
                 WHERE j.state IN ('claimed', 'deleting')
-                ORDER BY j.created_at, j.sha256
+                ORDER BY j.created_at, j.job_id
                 LIMIT ?
                 """,
                 (max_objects,),
             ).fetchall()
-            jobs = tuple((row["sha256"], row["state"], row["byte_size"]) for row in jobs)
+            jobs = tuple((row["job_id"], row["sha256"], row["state"], row["byte_size"]) for row in jobs)
             pending_without_job = tuple(
                 row["sha256"]
                 for row in connection.execute(
                     """
                     SELECT o.sha256 FROM artifact_objects o
-                    LEFT JOIN artifact_purge_jobs j ON j.sha256 = o.sha256
-                    WHERE o.state = 'purge_pending' AND j.sha256 IS NULL
+                    LEFT JOIN artifact_purge_jobs j
+                      ON j.sha256 = o.sha256 AND j.state IN ('claimed', 'deleting')
+                    WHERE o.state = 'purge_pending' AND j.job_id IS NULL
                     ORDER BY o.sha256 LIMIT ?
                     """,
                     (max_objects,),
@@ -129,13 +131,13 @@ class ArtifactPurgeWorker:
 
         purged = 0
         failures: list[ArtifactPurgeFailure] = []
-        for sha256, _observed_state, byte_size in jobs:
+        for job_id, sha256, _observed_state, byte_size in jobs:
             try:
-                self._process_job(sha256, byte_size, now=evaluation_time)
+                self._process_job(job_id, sha256, byte_size, now=evaluation_time)
                 with self.database.transaction() as unit:
                     row = unit.connection.execute(
-                        "SELECT state FROM artifact_purge_jobs WHERE sha256 = ?",
-                        (sha256,),
+                        "SELECT state FROM artifact_purge_jobs WHERE job_id = ?",
+                        (job_id,),
                     ).fetchone()
                 if row is not None and row["state"] == "completed":
                     purged += 1
@@ -152,13 +154,13 @@ class ArtifactPurgeWorker:
             pending_without_job=pending_without_job,
         )
 
-    def _process_job(self, sha256: str, byte_size: int, *, now: datetime) -> None:
+    def _process_job(self, job_id: str, sha256: str, byte_size: int, *, now: datetime) -> None:
         reference = ArtifactRef(sha256, byte_size)
         with self.database.transaction() as unit:
             connection = unit.connection
             job = connection.execute(
-                "SELECT state FROM artifact_purge_jobs WHERE sha256 = ?",
-                (sha256,),
+                "SELECT state FROM artifact_purge_jobs WHERE job_id = ? AND sha256 = ?",
+                (job_id, sha256),
             ).fetchone()
             obj = connection.execute(
                 "SELECT state FROM artifact_objects WHERE sha256 = ?",
@@ -206,9 +208,9 @@ class ArtifactPurgeWorker:
                         """
                         UPDATE artifact_purge_jobs
                         SET state = 'deleting', deletion_started_at = ?
-                        WHERE sha256 = ? AND state = 'claimed'
+                        WHERE job_id = ? AND state = 'claimed'
                         """,
-                        (now.isoformat(), sha256),
+                        (now.isoformat(), job_id),
                     )
                 elif current["state"] != "deleting":
                     raise ArtifactPurgeError("purge job changed to an invalid state")
@@ -237,7 +239,7 @@ class ArtifactPurgeWorker:
                 """
                 UPDATE artifact_purge_jobs
                 SET state = 'completed', completed_at = ?
-                WHERE sha256 = ? AND state = 'deleting'
+                WHERE job_id = ? AND state = 'deleting'
                 """,
-                (now.isoformat(), sha256),
+                (now.isoformat(), job_id),
             )
