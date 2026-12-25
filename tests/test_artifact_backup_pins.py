@@ -137,6 +137,10 @@ class ArtifactBackupPinTests(unittest.TestCase):
 
         with self.database.transaction() as uow:
             uow.connection.execute(
+                "UPDATE artifact_references SET revoked_at = ? WHERE sha256 = ? AND revoked_at IS NULL",
+                ("2026-12-25T00:01:00+00:00", digest),
+            )
+            uow.connection.execute(
                 "UPDATE artifact_objects SET state = 'purge_pending' WHERE sha256 = ?",
                 (digest,),
             )
@@ -158,6 +162,10 @@ class ArtifactBackupPinTests(unittest.TestCase):
             self.assertEqual(self.store.abort_snapshot(uow.connection, snapshot_id), aborted)
 
         with self.database.transaction() as uow:
+            uow.connection.execute(
+                "UPDATE artifact_references SET revoked_at = ? WHERE sha256 = ? AND revoked_at IS NULL",
+                ("2026-12-25T00:01:00+00:00", digest),
+            )
             uow.connection.execute(
                 "UPDATE artifact_objects SET state = 'purge_pending' WHERE sha256 = ?",
                 (digest,),
