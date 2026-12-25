@@ -61,3 +61,20 @@ unredacted credential or personal-data values are not accepted by this contract.
 Successful intake returns HTTP 202 with the accepted sequence, revision, and
 sanitized snapshot hash. This acknowledges durable observation intake only; it
 does not mean an Agent processed the observation or that any browser action ran. Graph projection is an idempotent, same-transaction projection of the accepted event.
+
+
+## Tab close lifecycle
+
+When the opt-in extension bridge is enabled, a closed Chrome tab sends
+`POST /v1/browser/tabs/closed` with the exact extension Origin, the same Bearer
+pairing secret, and `{"tab_id":"chrome-tab-<id>","browser_session_id":"<32 lowercase hex>" }`.
+The ingress accepts the close only when that browser session matches the latest
+durably accepted observation for the tab in the configured Workspace. A stale or
+replayed close for an older session is rejected with HTTP 409. The close event and
+suspension of all non-terminal Agents bound to that immutable TabId are committed
+in one SQLite transaction. Repeated close notifications for the same session are
+idempotent. Tasks are not cancelled, reassigned, or modified.
+
+A different Chrome tab that exposes the same application conversation remains a
+different immutable TabId scope. It cannot inherit or rebind the previous tab's
+Agent; the existing conversation scope conflict remains HTTP 409.
