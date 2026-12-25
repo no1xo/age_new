@@ -8,6 +8,7 @@ from typing import Callable
 from age_new.domain.events import DomainEvent
 from age_new.domain.ids import AgentId, AttemptId, ExecutionSessionId, LeaseId, TaskId
 from age_new.domain.leases import LeaseStatus, TaskLease
+from age_new.domain.agents import AgentState
 from age_new.domain.tasks import TaskState
 from age_new.persistence.database import SQLiteDatabase
 from age_new.persistence.task_lease_repository import TaskLeaseRecord
@@ -75,7 +76,15 @@ class TaskLeaseManager:
             raise TaskDeadlineExceeded("Task deadline has expired")
 
     @staticmethod
-    def _event(lease: TaskLease, event_type: str, sequence: int) -> DomainEvent:
+    def _event(
+        lease: TaskLease,
+        event_type: str,
+        sequence: int,
+        *,
+        workspace_id,
+        tab_id,
+        conversation_id,
+    ) -> DomainEvent:
         return DomainEvent.now(
             event_type=event_type,
             sequence=sequence,
@@ -85,7 +94,9 @@ class TaskLeaseManager:
                 "lease_version": lease.version,
                 "status": lease.status.value,
             },
-            workspace_id=None,
+            workspace_id=workspace_id,
+            tab_id=tab_id,
+            conversation_id=conversation_id,
             task_id=lease.task_id,
             agent_id=lease.agent_id,
         )
@@ -115,7 +126,7 @@ class TaskLeaseManager:
             if task.attempt_id != attempt_id or task.execution_session_id != execution_session_id:
                 raise TaskLeaseOwnershipError("attempt or execution-session identity does not match Task")
             agent_record = unit_of_work.get_agent(agent_id)
-            if agent_record is None or agent_record.agent.state.value != "active":
+            if agent_record is None or agent_record.agent.state is not AgentState.ACTIVE:
                 raise TaskLeaseOwnershipError("lease acquisition requires an existing ACTIVE Agent")
 
             active = unit_of_work.get_active_task_lease(task_id)
@@ -141,6 +152,9 @@ class TaskLeaseManager:
             event = self._event(
                 lease, "task.lease_acquired",
                 unit_of_work.next_task_event_sequence(task_id),
+                workspace_id=agent_record.agent.contract.workspace_id,
+                tab_id=agent_record.agent.contract.tab_id,
+                conversation_id=agent_record.agent.contract.conversation_id,
             )
             unit_of_work.append_event(event, outbox_destinations=outbox_destinations)
             return record
@@ -223,9 +237,15 @@ class TaskLeaseManager:
             updated = unit_of_work.update_task_lease(
                 closed, expected_version=current.version,
             )
+            agent_record = unit_of_work.get_agent(closed.agent_id)
+            if agent_record is None:
+                raise TaskLeaseOwnershipError("lease Agent no longer exists")
             event = self._event(
                 closed, "task.lease_released" if status is LeaseStatus.RELEASED else "task.lease_expired",
-                unit_of_work.next_task_event_sequence(lease_id=closed.task_id),
+                unit_of_work.next_task_event_sequence(closed.task_id),
+                workspace_id=agent_record.agent.contract.workspace_id,
+                tab_id=agent_record.agent.contract.tab_id,
+                conversation_id=agent_record.agent.contract.conversation_id,
             )
             unit_of_work.append_event(event, outbox_destinations=outbox_destinations)
             return updated
