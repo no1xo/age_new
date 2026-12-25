@@ -1,6 +1,6 @@
 # Architecture diagram alignment and implementation status
 
-**Review baseline:** main at 6d14fe6fcf34de8d36412ed662bb276ffd21fee7  
+**Review baseline:** main at 786217eccb5c301f36066c0b7c2a4cb1bd5c42c9  
 **Review date:** 2026-12-25  
 **Scope:** Documentation-only alignment of the approved architecture diagrams with the frozen architecture charter and capabilities verified through the baseline above.  
 **Change boundary:** This review does not authorize a new subsystem, product-scope expansion, runtime implementation, or change to frozen architecture contracts.
@@ -44,8 +44,8 @@ The table distinguishes implemented/CI-verified slices from the frozen target ar
 
 ### Partial, not yet end-to-end proven
 
-- **Durable Task Runtime:** task domain states, transition contract and persistence primitives exist. The complete harness path—Supervisor plan, durable DAG, admission, assignment/lease/fencing, worker execution, checkpoint/recovery, operation reconciliation, independent verification and terminal commit—has not yet been demonstrated as one end-to-end production-capable flow.
-- **Fair scheduling:** bounded process-local ready-task admission exists. Cross-process fairness, durable queue ordering and distributed scheduling are not claimed.
+- **Durable Task Runtime:** PR #114 adds an isolated CI integration slice covering Task creation/planning/READY, Supervisor admission decision, process-local fair scheduling, atomic Agent assignment, durable Task lease/fencing, workspace resource lease arbitration, operation intent/result journaling, final lease/resource revalidation, temporary adapter execution, independent artifact verification, side-effect reconciliation, Succeeded commit, Supervisor terminal decision and Agent return to DORMANT. The authorization grant and filesystem adapter are test fixtures; this is not production Policy Runtime or general Execution Environment coverage. Checkpoint/recovery and production adapter integration remain separate.
+- **Fair scheduling:** bounded process-local ready-task admission exists and is exercised in the PR #114 vertical slice. Cross-process fairness, durable queue ordering and distributed scheduling are not claimed.
 - **Artifact deletion:** logical tombstone/read denial and explicit physical purge are implemented. A universal deletion completion barrier across every future derived projection, cache, external adapter and immutable backup medium is not claimed.
 - **Restore:** artifact-aware restore, tombstone replay, artifact-reference revocation and graph rebuild now have a single isolated end-to-end CI recovery drill (PR #113). The test simulates the deployment cutover boundary while the stable lock is held; it does not perform an actual Compose-volume replacement, host restart, off-host restore, or production cutover.
 - **Deployment:** Compose smoke tests run on GitHub-hosted Linux CI. No production host deployment, host reboot/power-loss test, off-host backup recovery, real extension pairing, or measured production RPO/RTO has been performed.
@@ -64,11 +64,13 @@ The table distinguishes implemented/CI-verified slices from the frozen target ar
 These are validation/integration tasks within the approved architecture, not permission to add new architectural scope.
 
 1. **Backup/restore CI drill — passed in PR #113:** the isolated GitHub-hosted test exercises the actual backup API, matched metadata sidecar, independent tombstone journal/head, artifact manifest/bytes, stable maintenance-control DB, deletion replay, artifact-reference revocation, graph rebuild/receipts, validation and lock-held simulated cutover. Deployment-specific host-loss and off-host restore remain separate acceptance work.
-2. **Task harness vertical slice:** demonstrate one task from user goal through durable plan, independent policy/resource/dependency admission, assignment with lease/fencing, adapter execution, evidence, independent verification and Task Runtime terminal commit.
+2. **Task harness vertical slice — partial CI proof in PR #114:** one synthetic task now traverses durable planning, Supervisor admission, fair queue admission, Agent assignment, Task/resource leases, operation journaling, test-adapter execution, independent artifact verification and terminal commit. The test uses a synthetic authorization grant and temporary filesystem adapter; it does not prove production authorization or a production Execution Environment. Remaining acceptance work is a trusted authorization source/Policy Runtime and a real adapter integration with final execution-boundary enforcement.
 3. **Unknown-outcome recovery:** deterministically test disconnect after a side-effecting operation, proving that reconciliation precedes any retry and stale workers cannot commit.
 4. **Policy boundary coverage:** prove every implemented execution path rechecks authorization, observation freshness, resource scope and fencing immediately before the side effect.
 5. **Deletion reconciliation:** test tombstone replay, reference revocation, all currently implemented derived projections, backup-retention/pin constraints and safe physical purge without claiming erasure from retained immutable backup media.
 6. **Deployment-specific acceptance:** only on an explicitly provisioned Linux host, validate volume durability, host restart, off-host backup recovery, extension pairing and measured RPO/RTO. CI container smoke tests are not substitutes for this exercise.
+
+Run the focused integration regression with `PYTHONPATH=src python -m unittest tests.test_task_runtime_vertical_slice -v`. Its CI run also executes the full unit/regression suite and Docker Compose validation. The test's policy grant and filesystem adapter are intentionally test-only.
 
 Large-scale stress, endurance and production capacity measurements remain final validation work. Do not run them early merely to make the architecture appear complete.
 
