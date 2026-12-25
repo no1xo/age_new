@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
+from dataclasses import replace
+from hashlib import sha256
 from datetime import datetime, timezone
 from pathlib import Path
 import sqlite3
@@ -9,12 +11,12 @@ from typing import Iterator
 
 from age_new.domain.agents import Agent, AgentState, AgentTransitionCause
 from age_new.domain.events import DomainEvent
-from age_new.domain.ids import AgentId, CheckpointId, ConversationId, EventId, LeaseId, OperationId, TabId, TaskId, WorkflowId, WorkspaceId
+from age_new.domain.ids import AgentId, CheckpointId, ConversationId, EventId, LeaseId, MemoryId, OperationId, TabId, TaskId, WorkflowId, WorkspaceId
 from age_new.domain.tasks import Task, TaskState
 from age_new.domain.leases import LeaseStatus
 from age_new.task_graph import TaskGraphResolver
-from age_new.domain.graph import GraphEdge, GraphNode
-from age_new.domain.memory import MemoryRecord
+from age_new.domain.graph import GraphEdge, GraphNode, ScopeType
+from age_new.domain.memory import MemoryRecord, MemoryStatus
 
 from .checkpoint_store import Checkpoint, CheckpointStore
 from .migrations import MIGRATIONS, Migration
@@ -26,6 +28,7 @@ from .operation_journal import (
 )
 from .task_repository import TaskRecord
 from .agent_repository import AgentRecord
+from .tombstone_journal import TombstoneJournal, TombstoneJournalError
 
 
 class MigrationError(RuntimeError):
@@ -41,13 +44,24 @@ class SchemaVersionError(MigrationError):
 
 
 class SQLiteDatabase:
-    def __init__(self, path: str | Path, *, busy_timeout_ms: int = 5_000) -> None:
+    def __init__(
+        self, path: str | Path, *, busy_timeout_ms: int = 5_000,
+        tombstone_journal: TombstoneJournal | None = None,
+    ) -> None:
         if str(path) == ":memory:":
             raise ValueError("file-backed SQLite is required for per-transaction connections")
         if busy_timeout_ms < 1:
             raise ValueError("busy_timeout_ms must be positive")
         self.path = Path(path)
         self.busy_timeout_ms = busy_timeout_ms
+        if tombstone_journal is not None:
+            if not isinstance(tombstone_journal, TombstoneJournal):
+                raise TypeError("tombstone_journal must be TombstoneJournal")
+            if tombstone_journal.path.resolve() == self.path.resolve():
+                raise ValueError("tombstone journal must not be the SQLite database file")
+            if tombstone_journal.path.parent.resolve() == self.path.parent.resolve():
+                raise ValueError("tombstone journal must be outside the SQLite database directory")
+        self.tombstone_journal = tombstone_journal
         self._initialized = False
         self._validate_migration_catalog(MIGRATIONS)
 
@@ -148,7 +162,7 @@ class SQLiteDatabase:
         connection = self._connect()
         try:
             connection.execute("BEGIN IMMEDIATE")
-            yield SQLiteUnitOfWork(connection)
+            yield SQLiteUnitOfWork(connection, tombstone_journal=self.tombstone_journal)
             connection.commit()
         except BaseException:
             if connection.in_transaction:
@@ -161,7 +175,10 @@ class SQLiteDatabase:
 class SQLiteUnitOfWork:
     """One SQLite transaction shared by domain writes, events, and outbox rows."""
 
-    def __init__(self, connection: sqlite3.Connection) -> None:
+    def __init__(
+        self, connection: sqlite3.Connection, *,
+        tombstone_journal: TombstoneJournal | None = None,
+    ) -> None:
         from .event_store import EventStore, OutboxRepository
         from .graph_repository import GraphRepository
         from .graph_projector import GraphProjector
@@ -174,6 +191,7 @@ class SQLiteUnitOfWork:
         from .resource_lease_repository import ResourceLeaseRepository
 
         self.connection = connection
+        self.tombstone_journal = tombstone_journal
         self.events = EventStore()
         self.graph = GraphRepository()
         self.graph_projector = GraphProjector(self.graph)
@@ -281,6 +299,71 @@ class SQLiteUnitOfWork:
 
     def enqueue_outbox(self, event_id: EventId, destination: str) -> bool:
         return self.outbox.enqueue(self.connection, event_id, destination)
+
+    def delete_memory(
+        self, memory_id: MemoryId, *, at: datetime, reason: str,
+        outbox_destinations: tuple[str, ...] = (),
+    ) -> MemoryRecord:
+        """Durably journal a full tombstone before committing its event and outbox rows."""
+        if self.tombstone_journal is None:
+            raise RuntimeError("memory deletion requires a configured durable tombstone journal")
+        if not isinstance(memory_id, MemoryId):
+            raise TypeError("memory_id must be MemoryId")
+        if not isinstance(at, datetime) or at.tzinfo is None or at.utcoffset() is None:
+            raise ValueError("deletion time must be timezone-aware")
+        if not isinstance(reason, str) or not reason.strip():
+            raise ValueError("deletion reason must be non-empty")
+        if not isinstance(outbox_destinations, tuple):
+            raise TypeError("outbox_destinations must be a tuple")
+        latest = self.memories.get_latest(
+            self.connection, memory_id, include_tombstoned=True,
+        )
+        if latest is None:
+            raise KeyError("memory identity does not exist")
+        if latest.status is MemoryStatus.TOMBSTONED:
+            entries = self.tombstone_journal.read_all()
+            if not any(
+                item.tombstone.memory_id == memory_id
+                and item.tombstone.record_version == latest.record_version
+                for item in entries
+            ):
+                raise TombstoneJournalError("existing database tombstone has no durable journal entry")
+            return latest
+
+        version = latest.record_version + 1
+        key_suffix = sha256(str(memory_id).encode("utf-8")).hexdigest()[:32]
+        tombstone = replace(
+            latest, record_version=version, claim="deleted",
+            created_at=at, observed_at=at, created_by="system:deletion",
+            idempotency_key=f"tombstone-{key_suffix}-{version}",
+            status=MemoryStatus.TOMBSTONED, supersedes=None, retracts=None,
+        )
+        identities = {}
+        if latest.scope.scope_type is ScopeType.WORKSPACE:
+            identities["workspace_id"] = latest.scope.scope_id
+        elif latest.scope.scope_type is ScopeType.TASK:
+            identities["task_id"] = latest.scope.scope_id
+        elif latest.scope.scope_type is ScopeType.AGENT_LOCAL:
+            identities["agent_id"] = latest.scope.scope_id
+        sequence = (
+            self.next_task_event_sequence(latest.scope.scope_id)
+            if latest.scope.scope_type is ScopeType.TASK else 1
+        )
+        event = DomainEvent.now(
+            event_type="memory.tombstoned", sequence=sequence,
+            payload={
+                "memory_id": str(memory_id), "record_version": version,
+                "reason": reason.strip(),
+            },
+            **identities,
+        )
+        self.tombstone_journal.append(
+            tombstone, event, outbox_destinations=outbox_destinations,
+        )
+        self.memories.append(self.connection, tombstone)
+        self.events.append(self.connection, event)
+        self._enqueue_destinations(event.event_id, outbox_destinations)
+        return tombstone
 
     @staticmethod
     def _validate_task_event(task: Task, event: DomainEvent) -> None:
