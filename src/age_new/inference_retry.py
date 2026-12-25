@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 import math
 import random
+import re
 import time
 from typing import Callable
 
@@ -38,8 +39,11 @@ class ProviderTransientError(RuntimeError):
             or retry_after_seconds < 0
         ):
             raise ValueError("retry_after_seconds must be a finite non-negative number")
-        if error_code is not None and (not isinstance(error_code, str) or not error_code.strip()):
-            raise ValueError("error_code must be non-empty when supplied")
+        if error_code is not None and (
+            not isinstance(error_code, str)
+            or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,64}", error_code)
+        ):
+            raise ValueError("error_code must be a short machine-readable code")
         self.retry_safe = retry_safe
         self.retry_after_seconds = retry_after_seconds
         self.error_code = error_code

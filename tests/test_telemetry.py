@@ -34,6 +34,12 @@ class InMemoryTelemetrySinkTests(unittest.TestCase):
                 datetime.now(timezone.utc),
                 duration_ms=-1,
             )
+        with self.assertRaises(ValueError):
+            TelemetryEvent(
+                TelemetryKind.INFERENCE_FAILED,
+                datetime.now(timezone.utc),
+                error_code="provider failed with sensitive message",
+            )
 
     def test_telemetry_sink_failure_does_not_escape(self):
         class BrokenSink:

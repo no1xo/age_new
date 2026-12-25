@@ -103,7 +103,7 @@ class RateLimitedDispatchTests(unittest.TestCase):
         self.assertEqual(self.provider.calls, 0)
         event = self.telemetry.snapshot()[-1]
         self.assertEqual(event.kind, TelemetryKind.QUOTA_REJECTED)
-        self.assertEqual(event.quota_dimension, "max_concurrent")
+        self.assertEqual(event.quota_dimension, "tokens_per_minute")
 
     def test_provider_exception_releases_concurrency_and_keeps_estimate(self):
         self.provider.error = RuntimeError("provider unavailable")
