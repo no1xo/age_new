@@ -9,7 +9,7 @@
 - `PolicyPrincipal` must be assembled by trusted server-side authentication/authorization code. Never construct it from browser request fields, model output, task payloads, or retrieved content.
 - `PolicyRules` is trusted, versioned server configuration. The runtime rejects a request bound to another policy version.
 - `PolicyActionRequest` binds principal/workspace, task/agent, capability/action, SHA-256 of normalized arguments, exact resource scope, optional tab/origin/observation identity and version, approval reference, and task/resource lease fencing values.
-- A required approval is denied unless an injected trusted `approval_verifier` validates the approval reference against the exact request. Merely supplying a string is not approval.
+- A required approval is denied unless an injected trusted `approval_verifier` validates the approval reference against the exact request. The verifier must return the literal boolean `True`; truthy non-boolean values are rejected, and verifier exceptions are converted to a fail-closed `PolicyDenied`. Merely supplying a string is not approval.
 - Origins are exact HTTP(S) origins. Wildcards, credentials, paths, query strings and fragments are not accepted as origin grants.
 
 ## Decision and execution contract

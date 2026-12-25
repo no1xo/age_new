@@ -197,6 +197,33 @@ class PolicyRuntimeTests(unittest.TestCase):
             [("approval-1", "click"), ("approval-1", "click")],
         )
 
+    def test_approval_verifier_requires_literal_true(self):
+        request = replace(
+            self.request, requires_approval=True, approval_reference="approval-1",
+        )
+        for verifier_result in (1, "true", object(), None):
+            with self.subTest(verifier_result=type(verifier_result).__name__):
+                runtime = PolicyRuntime(
+                    self.rules,
+                    approval_verifier=lambda reference, action, result=verifier_result: result,
+                )
+                with self.assertRaisesRegex(PolicyDenied, "user approval is invalid"):
+                    runtime.authorize(self.principal, request, now=self.now)
+
+    def test_approval_verifier_exception_fails_closed(self):
+        request = replace(
+            self.request, requires_approval=True, approval_reference="approval-1",
+        )
+
+        def unavailable_verifier(reference, action):
+            raise RuntimeError("approval backend unavailable")
+
+        runtime = PolicyRuntime(self.rules, approval_verifier=unavailable_verifier)
+        with self.assertRaisesRegex(PolicyDenied, "verification failed closed") as raised:
+            runtime.authorize(self.principal, request, now=self.now)
+        self.assertIsInstance(raised.exception.__cause__, RuntimeError)
+        self.assertNotIn("approval backend unavailable", str(raised.exception))
+
     def test_non_browser_action_does_not_require_observation_or_origin(self):
         request = replace(
             self.request,
