@@ -45,11 +45,11 @@ _SENSITIVE_LABEL = re.compile(
     re.IGNORECASE,
 )
 _SECRET_VALUE = re.compile(
-    r"(?:bearer\\s+[A-Za-z0-9._~+/-]{16,}|"
+    r"(?:bearer\s+[A-Za-z0-9._~+/-]{16,}|"
     r"sk-[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9_]{20,}|"
     r"github_pat_[A-Za-z0-9_]{20,}|"
-    r"(?:\\d[ -]?){13,19}|"
-    r"[A-Z]{2}\\d{2}[A-Z0-9]{11,30})",
+    r"(?:\d[ -]?){13,19}|"
+    r"[A-Z]{2}\d{2}[A-Z0-9]{11,30})",
     re.IGNORECASE,
 )
 
