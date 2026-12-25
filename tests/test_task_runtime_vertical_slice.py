@@ -151,7 +151,7 @@ class TaskRuntimeVerticalSliceTests(unittest.TestCase):
             with database.transaction() as unit:
                 decision = unit.get_supervisor_decision(ready_event.event_id)
                 durable_ready = unit.get_task(task_id)
-            self.assertEqual(decision.action.value, "ready_for_admission")
+            self.assertEqual(decision.decision.action.value, "ready_for_admission")
             self.assertEqual(durable_ready.task.state, TaskState.READY)
 
             scheduler = FairTaskScheduler(
@@ -366,7 +366,7 @@ class TaskRuntimeVerticalSliceTests(unittest.TestCase):
             self.assertEqual(final_operation.status, OperationStatus.SUCCEEDED)
             self.assertEqual(final_operation.result_ref, f"sha256:{artifact_reference.sha256}")
             self.assertEqual(final_resource.lease.status.value, "revoked")
-            self.assertEqual(terminal_decision.action.value, "terminal")
+            self.assertEqual(terminal_decision.decision.action.value, "terminal")
             self.assertEqual(grant.calls, 2)
 
 
