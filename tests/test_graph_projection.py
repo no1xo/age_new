@@ -8,7 +8,7 @@ from age_new.domain import DomainEvent, EventId, EvidenceGrade, GraphEdgeId, Gra
 from age_new.domain.graph import GraphEdge, GraphEdgeType, GraphNode, GraphNodeType, ScopeRef, ScopeType
 from age_new.persistence import (
     GraphProjectionBatch, GraphProjectionConflict, GraphProjectionRebuilder,
-    ProjectionGenerationError, SQLiteDatabase,
+    ProjectionGenerationError, ProjectionGenerationIncomplete, SQLiteDatabase,
 )
 
 
@@ -117,6 +117,68 @@ class GraphProjectionTests(unittest.TestCase):
             )
         self.assertTrue(GraphProjectionRebuilder(self.database).is_current(builder_version=2))
 
+    def test_event_appended_at_activation_boundary_is_caught_up_before_switch(self):
+        workspace_id = WorkspaceId("activation-race-workspace")
+        task_id = TaskId("activation-race-task")
+        initial = DomainEvent.now(
+            event_type="task.created", sequence=1, payload={"state": "Created"},
+            workspace_id=workspace_id, task_id=task_id,
+        )
+        late_child = DomainEvent.now(
+            event_type="task.updated", sequence=2, payload={"state": "Running"},
+            workspace_id=workspace_id, task_id=task_id,
+            parent_event_id=initial.event_id, causation_id=initial.event_id,
+        )
+        with self.database.transaction() as uow:
+            uow.append_event(initial)
+            original_active = uow.graph.active_generation_id(uow.connection)
+
+        class AppendAtActivationBoundary(GraphProjectionRebuilder):
+            def _activate(self, generation_id, *, projection_name, builder_version):
+                with self.database.transaction() as uow:
+                    uow.append_event(late_child)
+                return super()._activate(
+                    generation_id, projection_name=projection_name,
+                    builder_version=builder_version,
+                )
+
+        with self.assertRaisesRegex(
+            ProjectionGenerationIncomplete, "missing one or more canonical event receipts"
+        ):
+            AppendAtActivationBoundary(self.database).rebuild(
+                lambda event: (), builder_version=2, page_size=1,
+            )
+
+        with self.database.transaction() as uow:
+            self.assertEqual(
+                uow.graph.active_generation_id(uow.connection), original_active,
+            )
+            self.assertEqual(
+                uow.connection.execute("SELECT COUNT(*) FROM events").fetchone()[0], 2,
+            )
+
+        rebuilt = GraphProjectionRebuilder(self.database).rebuild(
+            lambda event: (), builder_version=2, page_size=1,
+        )
+        self.assertEqual(rebuilt.source_event_count, 2)
+        with self.database.transaction() as uow:
+            active = uow.graph.active_generation_id(uow.connection)
+            nodes = uow.graph.list_nodes(
+                uow.connection, ScopeRef(ScopeType.WORKSPACE, workspace_id),
+            )
+            self.assertEqual(
+                {node.canonical_ref for node in nodes if node.node_type is GraphNodeType.EVENT},
+                {f"event:{initial.event_id}", f"event:{late_child.event_id}"},
+            )
+            child = next(node for node in nodes if node.canonical_ref == f"event:{late_child.event_id}")
+            edges = uow.graph.list_edges_for_node(
+                uow.connection, child.node_id, direction="outbound",
+            )
+            self.assertEqual(
+                {edge.edge_type for edge in edges},
+                {GraphEdgeType.DERIVED_FROM, GraphEdgeType.CAUSED_BY},
+            )
+        self.assertTrue(GraphProjectionRebuilder(self.database).is_current(builder_version=2))
     def test_event_causal_reference_cannot_cross_graph_scope(self):
         parent = DomainEvent.now(
             event_type="task.created", sequence=1,
