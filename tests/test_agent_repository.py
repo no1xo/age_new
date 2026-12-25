@@ -329,7 +329,7 @@ class DurableAgentRepositoryTests(unittest.TestCase):
             with self.database.transaction() as unit_of_work:
                 unit_of_work.create_agent(self.agent, wrong_scope)
         wrong_sequence = DomainEvent.now(
-            event_type="agent.created", sequence=2, payload={},
+            event_type="agent.created", sequence=2, payload={"state": "dormant", "version": 1},
             workspace_id=self.workspace_id, tab_id=self.tab_id,
             conversation_id=self.conversation_id, agent_id=self.contract.agent_id,
         )
