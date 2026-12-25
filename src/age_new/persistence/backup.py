@@ -151,6 +151,13 @@ def _temporary_path(directory: Path, prefix: str) -> Path:
     return Path(name)
 
 
+def _remove_temporary_database(path: Path) -> None:
+    """Remove a closed temporary SQLite database and any journal sidecars."""
+    for suffix in ("-wal", "-shm", "-journal"):
+        Path(f"{path}{suffix}").unlink(missing_ok=True)
+    path.unlink(missing_ok=True)
+
+
 def create_sqlite_backup(
     database: Any,
     destination: str | Path,
@@ -230,7 +237,7 @@ def create_sqlite_backup(
             pass
         raise
     finally:
-        temporary_backup.unlink(missing_ok=True)
+        _remove_temporary_database(temporary_backup)
         temporary_metadata.unlink(missing_ok=True)
 
 
@@ -278,4 +285,4 @@ def restore_sqlite_backup(
         os.link(staging, target)
         return metadata
     finally:
-        staging.unlink(missing_ok=True)
+        _remove_temporary_database(staging)
