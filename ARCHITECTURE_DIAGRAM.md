@@ -209,7 +209,7 @@ flowchart TB
     PROJ --> SEARCH[Retrieval / summaries / embeddings]
     GRAPH --> CTX[Context Compiler]
     SEARCH --> CTX
-    MEM[Versioned memory records<br/>Scope · evidence · conflict state] --> EVT
+    MEM[Versioned memory records<br/>Scope · evidence · conflict state] --> TX
     MEM --> DEL[Deletion / retention tombstones]
     DEL --> SEARCH
     DEL --> GRAPH
