@@ -155,6 +155,49 @@ class OutboxDispatcherTests(unittest.TestCase):
                 )
             )
 
+    def test_expired_worker_publish_is_at_least_once_and_ack_is_fenced(self):
+        second_transport = FakeTransport()
+        second_dispatcher = self.dispatcher(
+            second_transport,
+            worker_id="worker-b",
+        )
+
+        class SlowFirstTransport:
+            def __init__(self):
+                self.calls = 0
+
+            def publish(inner_self, destination, event):
+                inner_self.calls += 1
+                self.now += timedelta(seconds=11)
+                takeover = second_dispatcher.dispatch_once()
+                self.assertEqual(
+                    (takeover.claimed, takeover.delivered, takeover.outcome_unknown),
+                    (1, 1, 0),
+                )
+
+        first_transport = SlowFirstTransport()
+        first_dispatcher = self.dispatcher(
+            first_transport,
+            worker_id="worker-a",
+        )
+        first_result = first_dispatcher.dispatch_once()
+
+        self.assertEqual(
+            (
+                first_result.claimed,
+                first_result.delivered,
+                first_result.outcome_unknown,
+            ),
+            (1, 0, 1),
+        )
+        self.assertEqual(first_transport.calls, 1)
+        self.assertEqual(second_transport.event_ids, [self.event.event_id])
+        with self.database.transaction() as unit_of_work:
+            self.assertEqual(
+                unit_of_work.outbox.list_pending(unit_of_work.connection),
+                (),
+            )
+
     def test_active_claim_cannot_be_claimed_by_another_worker(self):
         with self.database.transaction() as unit_of_work:
             first = unit_of_work.outbox.claim_pending(
