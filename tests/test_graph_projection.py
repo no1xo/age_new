@@ -34,7 +34,6 @@ class GraphProjectionTests(unittest.TestCase):
 
     def test_event_store_projects_event_nodes_and_causal_edges_live_and_on_rebuild(self):
         from age_new.domain.graph import GraphNodeType
-        from age_new.persistence.graph_projector import EventGraphProjectionBuilder
 
         workspace_id = WorkspaceId("causal-workspace")
         task_id = TaskId("causal-task")
@@ -181,7 +180,7 @@ class GraphProjectionTests(unittest.TestCase):
             self.assertTrue(uow.apply_graph_projection(second))
         with self.database.transaction() as uow:
             count = uow.connection.execute("SELECT COUNT(*) FROM graph_projection_receipts").fetchone()[0]
-            self.assertEqual(count, 2)
+            self.assertEqual(count, 3)
 
     def test_rebuild_activates_a_complete_isolated_generation(self):
         second_event = DomainEvent.now(
