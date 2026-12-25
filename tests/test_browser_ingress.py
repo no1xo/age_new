@@ -18,7 +18,7 @@ from age_new.browser_ingress import (
     main,
 )
 from age_new.persistence import GraphProjectionRebuilder, SQLiteDatabase
-from age_new.domain.ids import AgentId, ConversationId, PageId, TabId, WorkspaceId
+from age_new.domain.ids import AgentId, ContextId, ConversationId, ModelId, PageId, TabId, WorkspaceId
 from age_new.domain.agents import AgentState
 from age_new.agent_runtime import AgentRuntime, AgentScopeConflict
 from age_new.domain.graph import ScopeRef, ScopeType
@@ -243,6 +243,49 @@ class BrowserObservationIngressTests(unittest.TestCase):
             ).fetchone()
         self.assertNotIn("thread-123", row["payload_json"])
         self.assertIn(str(accepted.conversation_id), row["payload_json"])
+
+    def test_context_and_model_identity_survive_ingress_event_and_graph_rebuild(self):
+        payload = dict(self.payload)
+        payload["conversation_ref"] = "thread-identity"
+        payload["context_id"] = "context-identity-1"
+        payload["model_id"] = "model-identity-a"
+
+        accepted = self.accept(payload)
+        self.assertEqual(accepted.context_id, ContextId("context-identity-1"))
+        self.assertEqual(accepted.model_id, ModelId("model-identity-a"))
+
+        with self.database.transaction() as unit:
+            row = unit.connection.execute(
+                "SELECT * FROM events WHERE event_type = ?",
+                ("browser.observation_received",),
+            ).fetchone()
+            event = unit.events._from_row(row)
+            self.assertEqual(event.context_id, accepted.context_id)
+            self.assertEqual(event.model_id, accepted.model_id)
+            self.assertEqual(event.conversation_id, accepted.conversation_id)
+            self.assertNotIn("thread-identity", row["payload_json"])
+            self.assertIn(str(accepted.context_id), row["payload_json"])
+            self.assertIn(str(accepted.model_id), row["payload_json"])
+
+            nodes = unit.graph.list_nodes(
+                unit.connection,
+                ScopeRef(ScopeType.WORKSPACE, WorkspaceId("workspace-test")),
+            )
+            node_types = {node.node_type.value for node in nodes}
+            self.assertIn("Context", node_types)
+            self.assertIn("Model", node_types)
+
+        GraphProjectionRebuilder(self.database).rebuild(
+            BrowserObservationProjectionBuilder(), builder_version=1,
+        )
+        with self.database.transaction() as unit:
+            rebuilt_nodes = unit.graph.list_nodes(
+                unit.connection,
+                ScopeRef(ScopeType.WORKSPACE, WorkspaceId("workspace-test")),
+            )
+            rebuilt_refs = {node.canonical_ref for node in rebuilt_nodes}
+            self.assertIn("context:context-identity-1", rebuilt_refs)
+            self.assertIn("model:model-identity-a", rebuilt_refs)
 
     def test_missing_explicit_conversation_identity_does_not_create_tab_agent(self):
         observation = self.accept()

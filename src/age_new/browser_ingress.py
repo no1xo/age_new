@@ -29,7 +29,7 @@ from age_new.browser_bridge import (
 from age_new.domain.events import DomainEvent
 from age_new.domain.evidence import EvidenceGrade
 from age_new.domain.graph import GraphEdge, GraphEdgeType, GraphNode, GraphNodeType, ScopeRef, ScopeType
-from age_new.domain.ids import ConversationId, GraphEdgeId, GraphNodeId, PageId, TabId, WorkspaceId
+from age_new.domain.ids import ContextId, ConversationId, GraphEdgeId, GraphNodeId, ModelId, PageId, TabId, WorkspaceId
 from age_new.persistence import GraphProjectionBatch, GraphProjectionRebuilder
 from age_new.agent_runtime import AgentRuntime, AgentScopeConflict
 from age_new.persistence import SQLiteDatabase, TombstoneJournal
@@ -157,6 +157,8 @@ class BrowserObservationIngress:
                 page_id=observation.page_id,
                 workspace_id=self._workspace_id,
                 conversation_id=observation.conversation_id,
+                context_id=observation.context_id,
+                model_id=observation.model_id,
                 payload=self._event_payload(observation),
             )
             unit.append_event(event)
@@ -252,10 +254,14 @@ class BrowserObservationIngress:
             "browser_session_id", "tab_id", "page_id", "origin", "page_url",
             "sequence", "revision", "reason", "observed_at", "slots",
         }
-        if not isinstance(payload, dict) or not (
-            set(payload) == expected_keys
-            or set(payload) == expected_keys | {"conversation_ref"}
-            or set(payload) == expected_keys | {"conversation_id"}
+        optional_keys = {
+            "conversation_ref", "conversation_id", "context_id", "model_id",
+        }
+        if (
+            not isinstance(payload, dict)
+            or not expected_keys.issubset(payload)
+            or set(payload) - expected_keys - optional_keys
+            or {"conversation_ref", "conversation_id"}.issubset(payload)
         ):
             raise BrowserIngressError("invalid_observation_schema")
         if not isinstance(payload["browser_session_id"], str) or not _SESSION_ID.fullmatch(
@@ -308,6 +314,8 @@ class BrowserObservationIngress:
                 observed_at=observed_at,
                 slots=tuple(slots),
                 conversation_id=conversation_id,
+                context_id=ContextId(payload["context_id"]) if "context_id" in payload else None,
+                model_id=ModelId(payload["model_id"]) if "model_id" in payload else None,
             )
         except (KeyError, TypeError, ValueError) as error:
             raise BrowserIngressError("invalid_observation_payload") from error
@@ -326,6 +334,8 @@ class BrowserObservationIngress:
             "observed_at": observation.observed_at.isoformat(),
             "snapshot_hash": observation.snapshot_hash,
             **({"conversation_id": str(observation.conversation_id)} if observation.conversation_id is not None else {}),
+            **({"context_id": str(observation.context_id)} if observation.context_id is not None else {}),
+            **({"model_id": str(observation.model_id)} if observation.model_id is not None else {}),
             "slots": [
                 {
                     "slot_ref": slot.slot_ref,
@@ -346,7 +356,13 @@ class BrowserObservationIngress:
         payload = dict(event.payload)
         stored_hash = payload.pop("snapshot_hash", None)
         observation = cls._parse_observation(payload)
-        if event.tab_id != observation.tab_id or event.page_id != observation.page_id:
+        if (
+            event.tab_id != observation.tab_id
+            or event.page_id != observation.page_id
+            or event.conversation_id != observation.conversation_id
+            or event.context_id != observation.context_id
+            or event.model_id != observation.model_id
+        ):
             raise BrowserIngressError("stored_observation_identity_mismatch")
         if stored_hash != observation.snapshot_hash:
             raise BrowserIngressError("stored_observation_integrity_failure")
@@ -380,6 +396,8 @@ class BrowserObservationProjectionBuilder:
             or event.tab_id != observation.tab_id
             or event.page_id != observation.page_id
             or event.conversation_id != observation.conversation_id
+            or event.context_id != observation.context_id
+            or event.model_id != observation.model_id
         ):
             raise BrowserIngressError("stored_observation_identity_mismatch")
 
@@ -396,6 +414,14 @@ class BrowserObservationProjectionBuilder:
         conversation_node_id = (
             identifier("browser-conversation", f"{workspace_id}:{observation.conversation_id}", GraphNodeId)
             if observation.conversation_id is not None else None
+        )
+        context_node_id = (
+            identifier("browser-context", f"{workspace_id}:{observation.context_id}", GraphNodeId)
+            if observation.context_id is not None else None
+        )
+        model_node_id = (
+            identifier("browser-model", f"{workspace_id}:{observation.model_id}", GraphNodeId)
+            if observation.model_id is not None else None
         )
 
         def stable_node(node_id: GraphNodeId, node_type: GraphNodeType, canonical_ref: str) -> GraphNode:
@@ -441,6 +467,20 @@ class BrowserObservationProjectionBuilder:
             schema_version=1, canonical_ref=f"browser-observation:{event.event_id}",
             scope=scope, created_at=observed_at, observed_at=observed_at,
         )
+        context_node = (
+            stable_node(
+                context_node_id, GraphNodeType.CONTEXT,
+                f"context:{observation.context_id}",
+            )
+            if context_node_id is not None else None
+        )
+        model_node = (
+            stable_node(
+                model_node_id, GraphNodeType.MODEL,
+                f"model:{observation.model_id}",
+            )
+            if model_node_id is not None else None
+        )
         source_ref = f"event:{event.event_id}"
         edges = [
             GraphEdge(
@@ -479,6 +519,38 @@ class BrowserObservationProjectionBuilder:
                     source_ref=source_ref, evidence_grade=EvidenceGrade("direct"),
                 ),
             ))
+        if context_node is not None and context_node_id is not None:
+            nodes.append(context_node)
+            edges.extend((
+                GraphEdge(
+                    edge_id=identifier(f"browser-context-page-edge-{event.event_id}", str(page_node_id), GraphEdgeId),
+                    edge_type=GraphEdgeType.OBSERVED_IN, from_node=context_node_id, to_node=page_node_id,
+                    scope=scope, schema_version=1, observed_at=observed_at,
+                    source_ref=source_ref, evidence_grade=EvidenceGrade("direct"),
+                ),
+                GraphEdge(
+                    edge_id=identifier(f"browser-observation-context-edge-{event.event_id}", str(context_node_id), GraphEdgeId),
+                    edge_type=GraphEdgeType.REFERENCES, from_node=observation_node_id, to_node=context_node_id,
+                    scope=scope, schema_version=1, observed_at=observed_at,
+                    source_ref=source_ref, evidence_grade=EvidenceGrade("direct"),
+                ),
+            ))
+            if conversation_node_id is not None:
+                edges.append(GraphEdge(
+                    edge_id=identifier(f"browser-context-conversation-edge-{event.event_id}", str(conversation_node_id), GraphEdgeId),
+                    edge_type=GraphEdgeType.BELONGS_TO, from_node=context_node_id, to_node=conversation_node_id,
+                    scope=scope, schema_version=1, observed_at=observed_at,
+                    source_ref=source_ref, evidence_grade=EvidenceGrade("direct"),
+                ))
+            if model_node_id is not None:
+                edges.append(GraphEdge(
+                    edge_id=identifier(f"browser-context-model-edge-{event.event_id}", str(model_node_id), GraphEdgeId),
+                    edge_type=GraphEdgeType.REFERENCES, from_node=context_node_id, to_node=model_node_id,
+                    scope=scope, schema_version=1, observed_at=observed_at,
+                    source_ref=source_ref, evidence_grade=EvidenceGrade("direct"),
+                ))
+        if model_node is not None:
+            nodes.append(model_node)
         return GraphProjectionBatch(
             event_id=event.event_id,
             projection_name="browser-observation-context-graph",
