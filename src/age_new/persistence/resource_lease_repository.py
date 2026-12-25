@@ -67,6 +67,22 @@ class ResourceLeaseRepository:
         ).fetchone()
         return self._from_row(row) if row is not None else None
 
+    def resource_kind_for(
+        self,
+        connection: sqlite3.Connection,
+        workspace_id: WorkspaceId,
+        resource_id: ResourceId,
+    ) -> ResourceKind | None:
+        row = connection.execute(
+            """
+            SELECT resource_kind FROM resource_leases
+            WHERE workspace_id = ? AND resource_id = ?
+            ORDER BY fencing_token ASC LIMIT 1
+            """,
+            (str(workspace_id), str(resource_id)),
+        ).fetchone()
+        return ResourceKind(row["resource_kind"]) if row is not None else None
+
     def active_for_resource(
         self,
         connection: sqlite3.Connection,
