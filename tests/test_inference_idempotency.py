@@ -10,6 +10,9 @@ from age_new.inference_idempotency import (
     IdempotencyCapacityExceeded, IdempotencyConflict, InferenceIdempotencyDispatcher,
     InferenceIdempotencyStore, InferenceOutcomeUnknown, InferenceRequestInProgress,
 )
+from age_new.inference_retry import (
+    InferenceRetryDispatcher, InferenceRetryPolicy, ProviderTransientError,
+)
 from age_new.model_registry import (
     InferenceDispatcher, InferenceRequest, InferenceResponse, ModelCapability,
     ModelDescriptor, ModelModality, ModelRegistry, ProviderRegistry,
@@ -38,11 +41,14 @@ class FakeProvider:
         self.response = response
         self.calls = 0
         self.error = None
+        self.errors = []
         self.entered = threading.Event()
         self.release = threading.Event()
     def generate(self, descriptor, request):
         self.calls += 1
         self.entered.set()
+        if self.errors:
+            raise self.errors.pop(0)
         if self.error is not None:
             raise self.error
         if self.release.is_set():
@@ -160,6 +166,35 @@ class InferenceIdempotencyTests(unittest.TestCase):
         self.assertFalse(result.replayed)
         self.assertEqual(self.provider.calls, 2)
         self.assertEqual(self.telemetry.snapshot()[-1].kind, TelemetryKind.IDEMPOTENCY_SAFE_RETRY)
+
+    def test_idempotency_wraps_safe_retry_without_duplicate_final_provider_call(self):
+        self.provider.errors = [
+            ProviderTransientError("provider confirmed not accepted", retry_safe=True)
+        ]
+        retry = InferenceRetryDispatcher(
+            self.rate_limited,
+            InferenceRetryPolicy(
+                max_attempts=2, base_delay_seconds=0.001,
+                max_delay_seconds=0.01, jitter_fraction=0.0,
+            ),
+            sleeper=lambda delay: None,
+            clock=lambda: self.clock.wall,
+        )
+        store = InferenceIdempotencyStore(ttl_seconds=10, max_entries=4, clock=self.clock)
+        idempotent = InferenceIdempotencyDispatcher(
+            retry, store, clock=lambda: self.clock.wall, telemetry=self.telemetry,
+        )
+        first = idempotent.dispatch(
+            self.request, (self.reservation,), task_scope_ref="task-1",
+        )
+        replay = idempotent.dispatch(
+            self.request, (self.reservation,), task_scope_ref="task-1",
+        )
+        self.assertFalse(first.replayed)
+        self.assertTrue(replay.replayed)
+        self.assertIs(first.dispatch_result, replay.dispatch_result)
+        self.assertEqual(self.provider.calls, 2)
+        self.assertEqual(self.telemetry.snapshot()[-1].kind, TelemetryKind.IDEMPOTENCY_REPLAY)
 
     def test_quota_rejection_does_not_poison_idempotency_identity(self):
         leases = (
