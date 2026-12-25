@@ -31,7 +31,7 @@ from age_new.domain.evidence import EvidenceGrade
 from age_new.domain.graph import GraphEdge, GraphEdgeType, GraphNode, GraphNodeType, ScopeRef, ScopeType
 from age_new.domain.ids import ConversationId, GraphEdgeId, GraphNodeId, PageId, TabId, WorkspaceId
 from age_new.persistence import GraphProjectionBatch
-from age_new.agent_runtime import AgentRuntime
+from age_new.agent_runtime import AgentRuntime, AgentScopeConflict
 from age_new.persistence import SQLiteDatabase
 
 _EXTENSION_ID = re.compile(r"^[a-p]{32}$")
@@ -431,6 +431,9 @@ def create_browser_ingress_server(
             except BrowserIngressError as error:
                 self._json(400 if str(error).startswith("invalid_") else 403,
                            {"error": str(error)}, cors=True)
+                return
+            except AgentScopeConflict:
+                self._json(409, {"error": "conversation_agent_scope_conflict"}, cors=True)
                 return
             except StaleBrowserObservation:
                 self._json(409, {"error": "stale_observation"}, cors=True)
