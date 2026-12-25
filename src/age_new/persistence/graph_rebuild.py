@@ -17,7 +17,7 @@ class ProjectionGenerationError(RuntimeError):
 
 
 class ProjectionGenerationIncomplete(ProjectionGenerationError):
-    """At least one canonical event has no receipt in the candidate generation."""
+    """At least one canonical event has no completed replay receipt."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -25,7 +25,7 @@ class GraphProjectionGeneration:
     generation_id: str
     state: str
     projection_name: str
-    projection_version: int
+    builder_version: int
     source_event_count: int
     source_high_watermark: int
     content_hash: str | None
@@ -36,11 +36,11 @@ ProjectionBuilder = Callable[[DomainEvent], GraphProjectionBatch]
 
 
 class GraphProjectionRebuilder:
-    """Rebuilds into an isolated generation; active reads switch in one transaction.
+    """Rebuilds an isolated graph generation and atomically switches active reads.
 
-    The builder is deliberately supplied by the caller. This layer does not infer
-    domain-event semantics or invent graph nodes/edges from arbitrary payloads.
-    Every event must yield one batch; an empty batch is an explicit no-op receipt.
+    The caller supplies the deterministic event-to-graph builder. This layer does
+    not infer domain semantics from event names or payloads. Exactly one batch is
+    required per event; empty batches explicitly mark events with no graph effect.
     """
 
     def __init__(self, database) -> None:
@@ -48,42 +48,38 @@ class GraphProjectionRebuilder:
 
     @staticmethod
     def _validate_contract(
-        projection_name: str, projection_version: int, page_size: int,
+        projection_name: str, builder_version: int, page_size: int,
     ) -> None:
         if projection_name != "context-graph":
             raise ValueError("only the Context Graph projection is rebuildable through this API")
-        if (
-            isinstance(projection_version, bool)
-            or not isinstance(projection_version, int)
-            or projection_version < 1
-        ):
-            raise ValueError("projection_version must be a positive integer")
+        if isinstance(builder_version, bool) or not isinstance(builder_version, int) or builder_version < 1:
+            raise ValueError("builder_version must be a positive integer")
         if isinstance(page_size, bool) or not isinstance(page_size, int) or not 1 <= page_size <= 1_000:
             raise ValueError("page_size must be between 1 and 1000")
 
     def _prepare_generation(
-        self, *, projection_name: str, projection_version: int,
+        self, *, projection_name: str, builder_version: int,
         generation_id: str | None,
     ) -> str:
         with self.database.transaction() as uow:
             connection = uow.connection
             if generation_id is None:
                 existing = connection.execute(
-                    "SELECT generation_id, projection_version FROM graph_projection_generations "
+                    "SELECT generation_id, builder_version FROM graph_projection_generations "
                     "WHERE projection_name = ? AND state = 'building'",
                     (projection_name,),
                 ).fetchone()
                 if existing is not None:
-                    if existing["projection_version"] != projection_version:
+                    if existing["builder_version"] != builder_version:
                         raise ProjectionGenerationError(
-                            "an unfinished generation exists with a different projection version"
+                            "an unfinished generation exists with a different builder version"
                         )
                     return existing["generation_id"]
                 generation_id = f"graph-{uuid4().hex}"
             if not isinstance(generation_id, str) or not generation_id.strip():
                 raise ValueError("generation_id must be non-empty")
             existing = connection.execute(
-                "SELECT state, projection_name, projection_version "
+                "SELECT state, projection_name, builder_version "
                 "FROM graph_projection_generations WHERE generation_id = ?",
                 (generation_id,),
             ).fetchone()
@@ -91,7 +87,7 @@ class GraphProjectionRebuilder:
                 if (
                     existing["state"] != "building"
                     or existing["projection_name"] != projection_name
-                    or existing["projection_version"] != projection_version
+                    or existing["builder_version"] != builder_version
                 ):
                     raise ProjectionGenerationError(
                         "generation_id does not identify a matching building generation"
@@ -102,11 +98,11 @@ class GraphProjectionRebuilder:
             ).fetchone()
             connection.execute(
                 """INSERT INTO graph_projection_generations (
-                    generation_id, state, projection_name, projection_version,
+                    generation_id, state, projection_name, builder_version,
                     started_at, source_event_count, source_high_watermark
                 ) VALUES (?, 'building', ?, ?, ?, ?, ?)""",
                 (
-                    generation_id, projection_name, projection_version,
+                    generation_id, projection_name, builder_version,
                     datetime.now(timezone.utc).isoformat(),
                     event_state["count"], event_state["watermark"],
                 ),
@@ -114,8 +110,7 @@ class GraphProjectionRebuilder:
             return generation_id
 
     def _project_missing(
-        self, generation_id: str, *, projection_name: str,
-        projection_version: int, builder: ProjectionBuilder, page_size: int,
+        self, generation_id: str, *, builder: ProjectionBuilder, page_size: int,
     ) -> None:
         from .event_store import EventStore
 
@@ -123,9 +118,8 @@ class GraphProjectionRebuilder:
             with self.database.transaction() as uow:
                 rows = uow.connection.execute(
                     """SELECT e.* FROM events e
-                       LEFT JOIN graph_generation_receipts r
-                         ON r.generation_id = ?
-                        AND r.event_id = e.event_id
+                       LEFT JOIN graph_generation_event_receipts r
+                         ON r.generation_id = ? AND r.event_id = e.event_id
                        WHERE r.event_id IS NULL
                        ORDER BY e.rowid ASC
                        LIMIT ?""",
@@ -140,15 +134,24 @@ class GraphProjectionRebuilder:
                         raise TypeError("projection builder must return GraphProjectionBatch")
                     if batch.event_id != event.event_id:
                         raise ProjectionGenerationError(
-                            "projection builder returned a batch outside the rebuild contract"
+                            "projection builder returned a batch for a different event"
                         )
                     uow.graph_projector.apply(
                         uow.connection, batch, generation_id=generation_id,
                     )
+                    uow.connection.execute(
+                        """INSERT INTO graph_generation_event_receipts (
+                            generation_id, event_id, projection_hash, processed_at
+                        ) VALUES (?, ?, ?, ?)""",
+                        (
+                            generation_id, str(event.event_id), batch.content_hash,
+                            datetime.now(timezone.utc).isoformat(),
+                        ),
+                    )
 
     def _activate(
         self, generation_id: str, *, projection_name: str,
-        projection_version: int,
+        builder_version: int,
     ) -> GraphProjectionGeneration:
         with self.database.transaction() as uow:
             connection = uow.connection
@@ -159,7 +162,7 @@ class GraphProjectionRebuilder:
             if (
                 generation is None or generation["state"] != "building"
                 or generation["projection_name"] != projection_name
-                or generation["projection_version"] != projection_version
+                or generation["builder_version"] != builder_version
             ):
                 raise ProjectionGenerationError("candidate generation is no longer buildable")
 
@@ -167,25 +170,35 @@ class GraphProjectionRebuilder:
                 "SELECT COUNT(*) AS count, COALESCE(MAX(rowid), 0) AS watermark FROM events"
             ).fetchone()
             receipt_state = connection.execute(
-                """SELECT COUNT(DISTINCT event_id) AS count
-                   FROM graph_generation_receipts WHERE generation_id = ?""",
+                "SELECT COUNT(*) AS count FROM graph_generation_event_receipts WHERE generation_id = ?",
                 (generation_id,),
             ).fetchone()
             if receipt_state["count"] != event_state["count"]:
                 raise ProjectionGenerationIncomplete(
                     "candidate generation is missing one or more canonical event receipts"
                 )
-            receipts = connection.execute(
+
+            event_receipts = connection.execute(
+                """SELECT event_id, projection_hash FROM graph_generation_event_receipts
+                   WHERE generation_id = ? ORDER BY event_id ASC""",
+                (generation_id,),
+            ).fetchall()
+            projection_receipts = connection.execute(
                 """SELECT event_id, projection_name, projection_version, content_hash
-                   FROM graph_generation_receipts
-                   WHERE generation_id = ?
+                   FROM graph_generation_receipts WHERE generation_id = ?
                    ORDER BY event_id ASC, projection_name ASC, projection_version ASC""",
                 (generation_id,),
             ).fetchall()
             material = "\n".join(
-                f"{row['event_id']}:{row['projection_name']}:{row['projection_version']}:{row['content_hash']}" for row in receipts
+                [f"event:{row['event_id']}:{row['projection_hash']}" for row in event_receipts]
+                + [
+                    f"projection:{row['event_id']}:{row['projection_name']}:"
+                    f"{row['projection_version']}:{row['content_hash']}"
+                    for row in projection_receipts
+                ]
             ).encode("utf-8")
             content_hash = sha256(material).hexdigest()
+
             old_active = connection.execute(
                 "SELECT generation_id FROM graph_projection_active WHERE singleton = 1"
             ).fetchone()
@@ -212,8 +225,7 @@ class GraphProjectionRebuilder:
             )
             return GraphProjectionGeneration(
                 generation_id=generation_id, state="active",
-                projection_name=projection_name,
-                projection_version=projection_version,
+                projection_name=projection_name, builder_version=builder_version,
                 source_event_count=event_state["count"],
                 source_high_watermark=event_state["watermark"],
                 content_hash=content_hash,
@@ -223,25 +235,20 @@ class GraphProjectionRebuilder:
     def rebuild(
         self, builder: ProjectionBuilder, *,
         projection_name: str = "context-graph",
-        projection_version: int = 1,
+        builder_version: int = 1,
         generation_id: str | None = None,
         page_size: int = 100,
     ) -> GraphProjectionGeneration:
         if not callable(builder):
             raise TypeError("builder must be callable")
-        self._validate_contract(projection_name, projection_version, page_size)
+        self._validate_contract(projection_name, builder_version, page_size)
         candidate = self._prepare_generation(
             projection_name=projection_name,
-            projection_version=projection_version,
+            builder_version=builder_version,
             generation_id=generation_id,
         )
-        self._project_missing(
-            candidate, projection_name=projection_name,
-            projection_version=projection_version,
-            builder=builder,
-            page_size=page_size,
-        )
+        self._project_missing(candidate, builder=builder, page_size=page_size)
         return self._activate(
             candidate, projection_name=projection_name,
-            projection_version=projection_version,
+            builder_version=builder_version,
         )
