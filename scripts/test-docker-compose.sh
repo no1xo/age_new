@@ -45,16 +45,27 @@ container_id="$(compose ps -q age-new)"
 test -n "$container_id"
 test "$(docker inspect -f '{{.HostConfig.NetworkMode}}' "$container_id")" = "host"
 test "$(docker inspect -f '{{.Config.User}}' "$container_id")" = "10001:10001"
+test "$(docker inspect -f '{{.HostConfig.RestartPolicy.Name}}' "$container_id")" = "unless-stopped"
 
 assert_runtime() {
   compose exec -T age-new python -c '
 import os
 import socket
+import sqlite3
 from pathlib import Path
+from age_new.persistence import TombstoneJournal
 
 assert os.getuid() == 10001, os.getuid()
-assert Path("/var/lib/age-new/data/age-new.sqlite3").is_file()
-assert Path("/var/lib/age-new/journal/tombstones.jsonl").is_file()
+database_path = Path("/var/lib/age-new/data/age-new.sqlite3")
+journal_path = Path("/var/lib/age-new/journal/tombstones.jsonl")
+assert database_path.is_file()
+assert journal_path.is_file()
+with sqlite3.connect(f"file:{database_path}?mode=ro", uri=True) as connection:
+    assert connection.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+    assert connection.execute("SELECT COUNT(*) FROM schema_migrations").fetchone()[0] > 0
+journal = TombstoneJournal(journal_path)
+assert journal.head_path.is_file()
+assert journal.read_all() == ()
 with socket.create_connection(("127.0.0.1", 18766), timeout=3):
     pass
 try:
