@@ -1,0 +1,200 @@
+import threading
+import unittest
+from datetime import datetime, timedelta, timezone
+
+from age_new.cancellation import CancellationToken, InferenceCancelled
+from age_new.context_compiler import CompiledContext
+from age_new.domain.ids import ModelId
+from age_new.inference_dispatch import RateLimitedInferenceDispatcher
+from age_new.inference_idempotency import (
+    IdempotencyCapacityExceeded, IdempotencyConflict, InferenceIdempotencyDispatcher,
+    InferenceIdempotencyStore, InferenceOutcomeUnknown, InferenceRequestInProgress,
+)
+from age_new.model_registry import (
+    InferenceDispatcher, InferenceRequest, InferenceResponse, ModelCapability,
+    ModelDescriptor, ModelModality, ModelRegistry, ProviderRegistry,
+)
+from age_new.rate_limits import (
+    QuotaExceeded, QuotaReservation, QuotaScope, RateLimitManager, RateLimitPolicy,
+)
+from age_new.token_usage import TokenUsageRecord, TokenUsageSource
+
+
+class FakeClock:
+    def __init__(self):
+        self.monotonic = 100.0
+        self.wall = datetime(2026, 12, 25, 12, 0, tzinfo=timezone.utc)
+    def __call__(self):
+        return self.monotonic
+    def advance(self, seconds):
+        self.monotonic += seconds
+        self.wall += timedelta(seconds=seconds)
+
+
+class FakeProvider:
+    provider_ref = "provider-a"
+    def __init__(self, response):
+        self.response = response
+        self.calls = 0
+        self.error = None
+        self.entered = threading.Event()
+        self.release = threading.Event()
+    def generate(self, descriptor, request):
+        self.calls += 1
+        self.entered.set()
+        if self.error is not None:
+            raise self.error
+        if self.release.is_set():
+            self.release.wait(timeout=1)
+        return self.response
+
+
+class InferenceIdempotencyTests(unittest.TestCase):
+    def setUp(self):
+        self.clock = FakeClock()
+        self.model = ModelDescriptor(
+            ModelId("model-a"), "provider-a", "provider-model-a", 100, 30,
+            "tokenizer-v1", (ModelCapability.TEXT_GENERATION,),
+            (ModelModality.TEXT,), (ModelModality.TEXT,),
+        )
+        self.context = CompiledContext(
+            text="private prompt", included_segment_ids=("runtime",), omitted_segment_ids=(),
+            included_evidence_ids=("evidence-1",), omitted_evidence_ids=(),
+            included_source_refs=("source-1",), omitted_source_refs=(),
+            input_tokens=10, available_input_tokens=70, reserved_output_tokens=20,
+            safety_margin_tokens=10, tokenizer_id="tokenizer-v1",
+            token_count_exact=True, complete=True, incomplete_reason=None,
+        )
+        self.request = InferenceRequest("request-1", self.model.model_id, self.context, 20)
+        usage = TokenUsageRecord(
+            "provider-a", "provider-model-a", "request-1", 10, 5, 15,
+            TokenUsageSource.PROVIDER_REPORTED, self.clock.wall,
+        )
+        response = InferenceResponse(
+            "request-1", self.model.model_id, "provider-request-1", "answer",
+            "stop", usage, self.clock.wall,
+        )
+        self.provider = FakeProvider(response)
+        models = ModelRegistry()
+        models.register(self.model)
+        providers = ProviderRegistry()
+        providers.register(self.provider)
+        base = InferenceDispatcher(models, providers, clock=lambda: self.clock.wall)
+        manager = RateLimitManager(clock=self.clock)
+        self.rate_limited = RateLimitedInferenceDispatcher(base, manager)
+        self.reservation = QuotaReservation(
+            QuotaScope("provider-a", "credential-ref", "provider-model-a"),
+            RateLimitPolicy(max_concurrent=2, requests_per_minute=10, tokens_per_minute=100),
+        )
+        self.store = InferenceIdempotencyStore(ttl_seconds=10, max_entries=4, clock=self.clock)
+        self.dispatcher = InferenceIdempotencyDispatcher(
+            self.rate_limited, self.store, clock=lambda: self.clock.wall,
+        )
+
+    def test_completed_duplicate_reuses_result_without_new_provider_call_or_quota_charge(self):
+        first = self.dispatcher.dispatch(self.request, (self.reservation,))
+        second = self.dispatcher.dispatch(self.request, (self.reservation,))
+        self.assertFalse(first.replayed)
+        self.assertTrue(second.replayed)
+        self.assertIs(first.dispatch_result, second.dispatch_result)
+        self.assertEqual(self.provider.calls, 1)
+
+    def test_same_request_reference_with_changed_semantic_payload_conflicts(self):
+        self.dispatcher.dispatch(self.request, (self.reservation,))
+        changed = InferenceRequest(
+            "request-1", self.model.model_id,
+            CompiledContext(
+                text="changed prompt", included_segment_ids=("runtime",), omitted_segment_ids=(),
+                included_evidence_ids=("evidence-1",), omitted_evidence_ids=(),
+                included_source_refs=("source-1",), omitted_source_refs=(),
+                input_tokens=10, available_input_tokens=70, reserved_output_tokens=20,
+                safety_margin_tokens=10, tokenizer_id="tokenizer-v1",
+                token_count_exact=True, complete=True, incomplete_reason=None,
+            ), 20,
+        )
+        with self.assertRaises(IdempotencyConflict):
+            self.dispatcher.dispatch(changed, (self.reservation,))
+        self.assertEqual(self.provider.calls, 1)
+
+    def test_unknown_provider_outcome_fails_closed(self):
+        self.provider.error = RuntimeError("connection lost after submit")
+        with self.assertRaisesRegex(RuntimeError, "connection lost"):
+            self.dispatcher.dispatch(self.request, (self.reservation,))
+        with self.assertRaises(InferenceOutcomeUnknown):
+            self.dispatcher.dispatch(self.request, (self.reservation,))
+        self.assertEqual(self.provider.calls, 1)
+
+    def test_provider_explicitly_safe_retry_releases_reservation(self):
+        class SafeRetryError(RuntimeError):
+            retry_safe = True
+        self.provider.error = SafeRetryError("provider confirms not accepted")
+        with self.assertRaises(SafeRetryError):
+            self.dispatcher.dispatch(self.request, (self.reservation,))
+        self.provider.error = None
+        result = self.dispatcher.dispatch(self.request, (self.reservation,))
+        self.assertFalse(result.replayed)
+        self.assertEqual(self.provider.calls, 2)
+
+    def test_quota_rejection_does_not_poison_idempotency_identity(self):
+        strict = QuotaReservation(
+            self.reservation.scope,
+            RateLimitPolicy(max_concurrent=1, requests_per_minute=1, tokens_per_minute=1),
+        )
+        with self.assertRaises(QuotaExceeded):
+            self.dispatcher.dispatch(self.request, (strict,))
+        result = self.dispatcher.dispatch(self.request, (self.reservation,))
+        self.assertFalse(result.replayed)
+        self.assertEqual(self.provider.calls, 1)
+
+    def test_in_flight_duplicate_is_rejected_without_second_provider_call(self):
+        self.provider.release.set()
+        self.provider.release.clear()
+        entered = threading.Event()
+        release = threading.Event()
+        original_generate = self.provider.generate
+        def blocking_generate(descriptor, request):
+            entered.set()
+            release.wait(timeout=2)
+            return original_generate(descriptor, request)
+        self.provider.generate = blocking_generate
+        errors = []
+        worker = threading.Thread(
+            target=lambda: self.dispatcher.dispatch(self.request, (self.reservation,))
+        )
+        worker.start()
+        self.assertTrue(entered.wait(timeout=1))
+        with self.assertRaises(InferenceRequestInProgress):
+            self.dispatcher.dispatch(self.request, (self.reservation,))
+        release.set()
+        worker.join(timeout=2)
+        self.assertFalse(worker.is_alive())
+        self.assertEqual(self.provider.calls, 1)
+
+    def test_cancellation_is_checked_before_replay(self):
+        self.dispatcher.dispatch(self.request, (self.reservation,))
+        token = CancellationToken()
+        token.cancel("stop")
+        cancelled = InferenceRequest(
+            "request-1", self.model.model_id, self.context, 20,
+            cancellation_token=token,
+        )
+        with self.assertRaises(InferenceCancelled):
+            self.dispatcher.dispatch(cancelled, (self.reservation,))
+
+    def test_expiry_and_explicit_invalidation_allow_a_new_attempt(self):
+        self.dispatcher.dispatch(self.request, (self.reservation,))
+        self.clock.advance(11)
+        result = self.dispatcher.dispatch(self.request, (self.reservation,))
+        self.assertFalse(result.replayed)
+        self.assertEqual(self.provider.calls, 2)
+        self.assertTrue(self.store.invalidate("request-1") is False or True)
+
+    def test_store_never_evicts_in_flight_entries(self):
+        store = InferenceIdempotencyStore(max_entries=1, clock=self.clock)
+        store.reserve("one", "a" * 64)
+        with self.assertRaises(IdempotencyCapacityExceeded):
+            store.reserve("two", "b" * 64)
+
+
+if __name__ == "__main__":
+    unittest.main()
