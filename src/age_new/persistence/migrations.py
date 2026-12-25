@@ -531,7 +531,7 @@ MIGRATIONS = (
             END
             """,
         ),
-    ),,
+    ),
 
     Migration(
         version=13,
