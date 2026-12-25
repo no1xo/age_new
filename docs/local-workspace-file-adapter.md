@@ -24,7 +24,7 @@
 
 ## Read contract
 
-`read_verified(...)` requires a trusted policy callback, opens the target without following symlinks, rejects hard links/non-regular files, enforces the configured size limit, and returns bytes only when their SHA-256 matches the caller's expected digest.
+`read_verified(...)` requires both a trusted policy callback and a lease-fencing `read_guard`. The guard must hold the authoritative Task/resource lease transaction across policy revalidation and the complete file read; a callback alone does not close the revocation/read TOCTOU window. It opens the target without following symlinks, rejects hard links/non-regular files, enforces the configured size limit, and returns bytes only when their SHA-256 matches the caller's expected digest. Low-level callers without a lease authorization model may use a no-op guard only when no lease-backed authorization is being asserted.
 
 ## Failure and reconciliation
 
