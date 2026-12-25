@@ -278,6 +278,8 @@ class SQLiteUnitOfWork:
             AgentTransitionCause.TASK_UNBLOCKED,
         }
         if cause in task_causes:
+            if task_id is None:
+                raise ValueError("task-related Agent transitions require TaskId")
             task_record = self.get_task(task_id)
             if task_record is None:
                 raise ValueError("Agent task transition requires an existing durable Task")
