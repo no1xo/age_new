@@ -405,8 +405,8 @@ def main() -> None:
     workspace_id = os.environ.get("AGE_NEW_WORKSPACE_ID")
     if not database_path or not extension_id or not pairing_token or not workspace_id:
         raise SystemExit(
-            "AGE_NEW_DB_PATH, AGE_NEW_EXTENSION_ID, and "
-            "AGE_NEW_BROWSER_BRIDGE_TOKEN, and AGE_NEW_WORKSPACE_ID must be configured"
+            "AGE_NEW_DB_PATH, AGE_NEW_EXTENSION_ID, AGE_NEW_BROWSER_BRIDGE_TOKEN, and "
+            "AGE_NEW_WORKSPACE_ID must be configured"
         )
     try:
         port = int(os.environ.get("AGE_NEW_BROWSER_BRIDGE_PORT", "8766"))
