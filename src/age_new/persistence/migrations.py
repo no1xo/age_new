@@ -929,6 +929,22 @@ MIGRATIONS = (
             END
             """,
             """
+            CREATE TRIGGER artifact_references_during_backup_require_pin
+            BEFORE INSERT ON artifact_references
+            WHEN EXISTS (
+                SELECT 1 FROM artifact_backup_sets WHERE state = 'building'
+            ) AND NOT EXISTS (
+                SELECT 1 FROM artifact_backup_pins
+                WHERE sha256 = NEW.sha256
+                  AND snapshot_id IN (
+                      SELECT snapshot_id FROM artifact_backup_sets WHERE state = 'building'
+                  )
+            )
+            BEGIN
+                SELECT RAISE(ABORT, 'new artifact reference is not covered by the active backup pin set');
+            END
+            """,
+            """
             CREATE TRIGGER artifact_objects_purge_requires_no_backup_pins
             BEFORE UPDATE OF state ON artifact_objects
             WHEN NEW.state = 'purge_pending' AND EXISTS (
