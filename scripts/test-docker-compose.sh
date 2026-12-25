@@ -118,7 +118,33 @@ with urlopen(request, timeout=5) as response:
     assert json.loads(response.read())["accepted"] is True
 '
 
-assert_event_persisted() {
+assert_event_appended() {
+  compose exec -T age-new python -c '
+import sqlite3
+from pathlib import Path
+
+database_path = Path("/var/lib/age-new/data/age-new.sqlite3")
+with sqlite3.connect(f"file:{database_path}?mode=ro", uri=True) as connection:
+    event_count = connection.execute(
+        "SELECT COUNT(*) FROM events WHERE event_type = ?",
+        ("browser.observation_received",),
+    ).fetchone()[0]
+    assert event_count == 1, event_count
+    generation = connection.execute(
+        "SELECT generation_id FROM graph_projection_generations WHERE state = ?",
+        ("active",),
+    ).fetchone()
+    assert generation is not None
+    event_nodes = connection.execute(
+        "SELECT COUNT(*) FROM graph_generation_nodes "
+        "WHERE generation_id = ? AND node_type = ?",
+        (generation[0], "Event"),
+    ).fetchone()[0]
+    assert event_nodes == 1, event_nodes
+'
+}
+
+assert_recovered_graph() {
   compose exec -T age-new python -c '
 import sqlite3
 from pathlib import Path
@@ -136,19 +162,18 @@ with sqlite3.connect(f"file:{database_path}?mode=ro", uri=True) as connection:
     ).fetchone()
     assert generation is not None
     receipt_count = connection.execute(
-        "SELECT COUNT(*) FROM graph_projection_receipts"
+        "SELECT COUNT(*) FROM graph_generation_event_receipts WHERE generation_id = ?",
+        (generation[0],),
     ).fetchone()[0]
-    assert receipt_count == 2, receipt_count
-    event_nodes = connection.execute(
-        "SELECT COUNT(*) FROM graph_generation_nodes "
-        "WHERE generation_id = ? AND node_type = ?",
-        (generation[0], "Event"),
+    assert receipt_count == 1, receipt_count
+    source_count = connection.execute(
+        "SELECT source_event_count FROM graph_projection_generations WHERE generation_id = ?",
+        (generation[0],),
     ).fetchone()[0]
-    assert event_nodes == 1, event_nodes
+    assert source_count == 1, source_count
 '
 }
-
-assert_event_persisted
+assert_event_appended
 
 # Restart must reuse the same DB and journal volumes and recover before listening.
 compose restart age-new
@@ -167,5 +192,5 @@ for attempt in $(seq 1 45); do
 done
 
 assert_runtime
-assert_event_persisted
+assert_recovered_graph
 echo "Docker Compose runtime and authenticated-ingress E2E smoke test passed."
