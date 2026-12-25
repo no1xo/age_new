@@ -18,7 +18,11 @@ cleanup() {
 trap cleanup EXIT
 
 cp .env.example .env
-sed -i 's/AGE_NEW_BROWSER_BRIDGE_PORT=8766/AGE_NEW_BROWSER_BRIDGE_PORT=18766/' .env
+sed -i \
+  -e 's/AGE_NEW_BROWSER_BRIDGE_PORT=8766/AGE_NEW_BROWSER_BRIDGE_PORT=18766/' \
+  -e 's/^AGE_NEW_EXTENSION_ID=.*/AGE_NEW_EXTENSION_ID=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/' \
+  -e 's/^AGE_NEW_WORKSPACE_ID=.*/AGE_NEW_WORKSPACE_ID=compose-smoke-workspace/' \
+  .env
 
 compose config --quiet
 compose build
