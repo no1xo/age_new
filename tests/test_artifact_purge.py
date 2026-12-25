@@ -146,20 +146,30 @@ class ArtifactPurgeWorkerTests(unittest.TestCase):
         self.assertEqual(second.failed, ())
         self.assertEqual(self.state(artifact), (ArtifactObjectState.PURGED, "completed"))
 
-    def test_new_reference_is_rejected_after_purge_claim(self):
+    def test_new_reference_is_rejected_while_purge_is_pending(self):
         artifact = self.register(b"reference race")
-        result = self.worker.run_once(now=self.now, max_objects=1)
-        self.assertEqual(result.purged, 1)
+
+        with patch.object(
+            self.storage, "delete_verified",
+            side_effect=RuntimeError("pause after durable deletion intent"),
+        ):
+            result = self.worker.run_once(now=self.now, max_objects=1)
+        self.assertEqual(result.purged, 0)
+        self.assertEqual(self.state(artifact), (ArtifactObjectState.PURGE_PENDING, "deleting"))
+
         with self.database.transaction() as unit:
             with self.assertRaises(Exception):
                 unit.artifacts.create_reference(
                     unit.connection,
                     artifact,
                     owner_type="event",
-                    owner_id="event-after-purge",
+                    owner_id="event-during-purge",
                     scope=self.scope,
                     created_at=self.now,
                 )
+
+        retried = self.worker.run_once(now=self.now + timedelta(minutes=1))
+        self.assertEqual(retried.purged, 1)
 
     def test_worker_batch_is_bounded(self):
         first = self.register(b"first")
