@@ -135,6 +135,49 @@ class GraphProjectionTests(unittest.TestCase):
             ).fetchone()["state"]
             self.assertEqual(old_state, "retired")
 
+    def test_live_projection_is_dual_written_while_rebuild_is_in_progress(self):
+        second_event = DomainEvent.now(
+            event_type="artifact.created", sequence=2,
+            payload={"artifact_id": "artifact:second"},
+        )
+        second_node = GraphNode(
+            GraphNodeId("node-second"), GraphNodeType.ARTIFACT, 1,
+            "artifact:second", self.scope, self.now, self.now,
+        )
+        second_batch = GraphProjectionBatch(
+            second_event.event_id, "context-graph", 1,
+            nodes=(second_node,), edges=(),
+        )
+        with self.database.transaction() as uow:
+            uow.append_event(self.event)
+            uow.apply_graph_projection(self.batch())
+        rebuilder = GraphProjectionRebuilder(self.database)
+        candidate = rebuilder._prepare_generation(
+            projection_name="context-graph", projection_version=1,
+            generation_id="graph-live-dual-write-test",
+        )
+        with self.database.transaction() as uow:
+            uow.append_event(second_event)
+            uow.apply_graph_projection(second_batch)
+            receipt_count = uow.connection.execute(
+                "SELECT COUNT(*) FROM graph_generation_receipts "
+                "WHERE generation_id = ? AND projection_name = 'context-graph' "
+                "AND projection_version = 1",
+                (candidate,),
+            ).fetchone()[0]
+        self.assertEqual(receipt_count, 1)
+
+        def builder(event):
+            if event.event_id == self.event.event_id:
+                return self.batch()
+            return second_batch
+
+        result = rebuilder.rebuild(builder, generation_id=candidate)
+        with self.database.transaction() as uow:
+            self.assertEqual(uow.graph.active_generation_id(uow.connection), result.generation_id)
+            self.assertEqual(uow.graph.get_node(uow.connection, self.node_a.node_id), self.node_a)
+            self.assertEqual(uow.graph.get_node(uow.connection, second_node.node_id), second_node)
+
     def test_failed_rebuild_does_not_switch_active_generation(self):
         with self.database.transaction() as uow:
             uow.append_event(self.event)
