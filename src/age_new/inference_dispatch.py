@@ -87,6 +87,20 @@ class RateLimitedInferenceDispatcher:
             ))
             raise
 
+        try:
+            active_concurrency = self.quota_manager.active_concurrency(reservations[0].scope)
+        except Exception:
+            active_concurrency = None
+        record_telemetry(self.telemetry, TelemetryEvent(
+            kind=TelemetryKind.INFERENCE_ADMITTED,
+            observed_at=self.clock(),
+            request_ref=request.request_ref,
+            provider_ref=descriptor.provider_ref,
+            model_ref=descriptor.provider_model_ref,
+            estimated_input_tokens=request.context.input_tokens,
+            reserved_output_tokens=request.max_output_tokens,
+            active_concurrency=active_concurrency,
+        ))
         started = self.duration_clock()
         try:
             response = self.dispatcher.dispatch(request)

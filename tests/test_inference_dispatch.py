@@ -91,6 +91,9 @@ class RateLimitedDispatchTests(unittest.TestCase):
         self.assertEqual(result.quota_reconciliation.token_delta, -14)
         event = self.telemetry.snapshot()[-1]
         self.assertEqual(event.kind, TelemetryKind.INFERENCE_SUCCEEDED)
+        admitted = self.telemetry.snapshot()[0]
+        self.assertEqual(admitted.kind, TelemetryKind.INFERENCE_ADMITTED)
+        self.assertEqual(admitted.active_concurrency, 1)
         self.assertEqual(event.provider_input_tokens, 11)
         self.assertEqual(event.provider_output_tokens, 5)
         self.assertEqual(event.context_segment_count, 1)
@@ -115,7 +118,10 @@ class RateLimitedDispatchTests(unittest.TestCase):
         # but the concurrency lease is released so a later request can be admitted.
         result = self.wrapper.dispatch(self.request, (self.reservation(),))
         self.assertEqual(result.response.output_text, "answer")
-        failed = self.telemetry.snapshot()[0]
+        failed = next(
+            event for event in self.telemetry.snapshot()
+            if event.kind is TelemetryKind.INFERENCE_FAILED
+        )
         self.assertEqual(failed.kind, TelemetryKind.INFERENCE_FAILED)
         self.assertEqual(failed.error_code, "RuntimeError")
 

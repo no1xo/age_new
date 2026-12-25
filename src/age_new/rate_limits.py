@@ -193,6 +193,18 @@ class RateLimitManager:
             self._leases[lease_id] = (now, reservations)
             return QuotaLease(lease_id, reservations, estimated_tokens, expiry)
 
+    def active_concurrency(self, scope: QuotaScope) -> int:
+        """Return live process-local concurrency leases for one quota scope."""
+        if not isinstance(scope, QuotaScope):
+            raise TypeError("scope must be QuotaScope")
+        now = self._clock()
+        if not isinstance(now, (int, float)) or isinstance(now, bool) or not math.isfinite(now):
+            raise ValueError("quota clock must return a finite monotonic timestamp")
+        with self._lock:
+            state = self._states.setdefault(scope, _ScopeState())
+            self._prune(state, now)
+            return len(state.active)
+
     def release(
         self,
         lease: QuotaLease,
