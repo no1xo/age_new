@@ -6,6 +6,7 @@ from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 
+from age_new.artifacts import ArtifactRef
 from age_new.domain import (
     AcceptanceCriterion,
     AttemptId,
@@ -362,6 +363,120 @@ class DurableRecoveryRecordTests(unittest.TestCase):
         with self.database.transaction() as unit_of_work:
             restored = unit_of_work.get_operation(operation.operation_id)
         self.assertEqual(restored.status, OperationStatus.PREPARED)
+
+    def test_checkpoint_sha256_refs_are_cataloged_with_task_scope(self):
+        task, version = self.advance_to_checkpointing(self.make_task())
+        artifact_bytes = b"checkpoint artifact bytes"
+        artifact_ref = ArtifactRef(hashlib.sha256(artifact_bytes).hexdigest(), len(artifact_bytes))
+        checkpoint = replace(
+            self.make_checkpoint(task, event_sequence=version + 1),
+            artifact_refs=(artifact_ref.uri,),
+        )
+        task_with_ref = replace(
+            task, checkpoint_ref=str(checkpoint.checkpoint_id),
+            updated_at=datetime.now(timezone.utc),
+        )
+        with self.database.transaction() as unit:
+            unit.artifacts.register_object(
+                unit.connection, artifact_ref,
+                media_type="application/octet-stream", retention_class="test",
+            )
+            unit.save_checkpoint(
+                checkpoint, task_with_ref,
+                self.event_for(task_with_ref, "task.checkpointed", version + 1),
+                expected_version=version,
+            )
+        with self.database.transaction() as unit:
+            references = unit.artifacts.list_references_for_object(
+                unit.connection, artifact_ref,
+            )
+
+        self.assertEqual(len(references), 1)
+        self.assertEqual(references[0].owner_type, "checkpoint")
+        self.assertEqual(references[0].owner_id, str(checkpoint.checkpoint_id))
+        self.assertEqual(references[0].purpose, "checkpoint_payload")
+        self.assertEqual(references[0].scope.scope_type.value, "task")
+        self.assertEqual(str(references[0].scope.scope_id), str(task.contract.task_id))
+
+    def test_missing_checkpoint_artifact_rolls_back_checkpoint_and_task_update(self):
+        task, version = self.advance_to_checkpointing(self.make_task())
+        artifact_ref = ArtifactRef(hashlib.sha256(b"missing checkpoint").hexdigest(), 18)
+        checkpoint = replace(
+            self.make_checkpoint(task, event_sequence=version + 1),
+            artifact_refs=(artifact_ref.uri,),
+        )
+        task_with_ref = replace(
+            task, checkpoint_ref=str(checkpoint.checkpoint_id),
+            updated_at=datetime.now(timezone.utc),
+        )
+        with self.database.transaction() as unit:
+            with self.assertRaises(KeyError):
+                unit.save_checkpoint(
+                    checkpoint, task_with_ref,
+                    self.event_for(task_with_ref, "task.checkpointed", version + 1),
+                    expected_version=version,
+                )
+            self.assertIsNone(unit.get_checkpoint(checkpoint.checkpoint_id))
+            current = unit.get_task(task.contract.task_id)
+            self.assertEqual(current.version, version)
+            self.assertEqual(current.task.checkpoint_ref, task.checkpoint_ref)
+
+    def test_operation_sha256_result_is_cataloged_with_task_scope(self):
+        task, _ = self.create_task(self.make_task())
+        intent = self.make_intent(task)
+        with self.database.transaction() as unit:
+            unit.prepare_operation(
+                intent, self.event_for(task, "operation.prepared", 2),
+            )
+        artifact_bytes = b"operation result artifact"
+        artifact_ref = ArtifactRef(hashlib.sha256(artifact_bytes).hexdigest(), len(artifact_bytes))
+        with self.database.transaction() as unit:
+            unit.artifacts.register_object(
+                unit.connection, artifact_ref,
+                media_type="application/octet-stream", retention_class="test",
+            )
+            record, changed = unit.complete_operation(
+                intent.operation_id,
+                OperationStatus.SUCCEEDED,
+                self.event_for(task, "operation.succeeded", 3),
+                result_ref=artifact_ref.uri,
+            )
+            self.assertTrue(changed)
+        with self.database.transaction() as unit:
+            references = unit.artifacts.list_references_for_object(
+                unit.connection, artifact_ref,
+            )
+
+        self.assertEqual(record.result_ref, artifact_ref.uri)
+        self.assertEqual(len(references), 1)
+        self.assertEqual(references[0].owner_type, "operation")
+        self.assertEqual(references[0].owner_id, str(intent.operation_id))
+        self.assertEqual(references[0].purpose, "operation_result")
+        self.assertEqual(str(references[0].scope.scope_id), str(task.contract.task_id))
+
+    def test_missing_operation_result_artifact_rolls_back_completion_and_event(self):
+        task, _ = self.create_task(self.make_task())
+        intent = self.make_intent(task)
+        with self.database.transaction() as unit:
+            unit.prepare_operation(
+                intent, self.event_for(task, "operation.prepared", 2),
+            )
+        artifact_ref = ArtifactRef(hashlib.sha256(b"missing operation result").hexdigest(), 23)
+        with self.database.transaction() as unit:
+            with self.assertRaises(KeyError):
+                unit.complete_operation(
+                    intent.operation_id,
+                    OperationStatus.SUCCEEDED,
+                    self.event_for(task, "operation.succeeded", 3),
+                    result_ref=artifact_ref.uri,
+                )
+            record = unit.get_operation(intent.operation_id)
+            self.assertEqual(record.status, OperationStatus.PREPARED)
+            self.assertIsNone(record.result_ref)
+            count = unit.connection.execute(
+                "SELECT COUNT(*) AS count FROM events WHERE event_type = 'operation.succeeded'"
+            ).fetchone()["count"]
+            self.assertEqual(count, 0)
 
 
 if __name__ == "__main__":
