@@ -211,8 +211,8 @@ class SQLiteUnitOfWork:
         for destination in destinations:
             self.outbox.enqueue(self.connection, event_id, destination)
 
-    @staticmethod
     def _validate_agent_event(
+        self,
         agent: Agent,
         event: DomainEvent,
         *,
@@ -231,12 +231,26 @@ class SQLiteUnitOfWork:
             or event.conversation_id != contract.conversation_id
         ):
             raise ValueError("Agent event identity and scope must match the persisted Agent")
-        if event.sequence != agent.version:
-            raise ValueError("Agent event sequence must equal the Agent version")
+        if task_id is None:
+            if event.sequence != agent.version:
+                raise ValueError("non-task Agent event sequence must equal the Agent version")
+        else:
+            expected_sequence = self.next_task_event_sequence(task_id)
+            if event.sequence != expected_sequence:
+                raise ValueError("task-associated Agent event must use the next Task event sequence")
         if event.event_type != expected_event_type:
             raise ValueError(f"Agent event type must be {expected_event_type}")
         if event.task_id != task_id:
             raise ValueError("Agent event task_id must match the lifecycle transition")
+
+    def next_task_event_sequence(self, task_id: TaskId) -> int:
+        if not isinstance(task_id, TaskId):
+            raise TypeError("task_id must be TaskId")
+        row = self.connection.execute(
+            "SELECT COALESCE(MAX(sequence), 0) + 1 AS next_sequence FROM events WHERE task_id = ?",
+            (str(task_id),),
+        ).fetchone()
+        return row["next_sequence"]
 
     def create_agent(
         self,
@@ -285,17 +299,37 @@ class SQLiteUnitOfWork:
                 raise ValueError("Agent task transition requires an existing durable Task")
             if task_record.task.contract.workspace_id != agent.contract.workspace_id:
                 raise ValueError("Agent and Task must share workspace scope")
-            if cause in {
-                AgentTransitionCause.TASK_ASSIGNED,
-                AgentTransitionCause.TASK_BLOCKED,
-                AgentTransitionCause.TASK_UNBLOCKED,
-            } and task_record.task.assigned_agent_id != agent.contract.agent_id:
-                raise ValueError("Task Runtime must assign the Task to this Agent before the transition")
-            if (
-                cause is AgentTransitionCause.TASK_DETACHED
-                and task_record.task.assigned_agent_id == agent.contract.agent_id
-            ):
-                raise ValueError("Task Runtime must detach or reassign the Task before the Agent transition")
+            if cause is AgentTransitionCause.TASK_ASSIGNED:
+                if task_record.task.state is not TaskState.ASSIGNED:
+                    raise ValueError("Task must be in Assigned state before Agent activation")
+                if task_record.task.assigned_agent_id != agent.contract.agent_id:
+                    raise ValueError("Task Runtime must assign the Task to this Agent before activation")
+            elif cause is AgentTransitionCause.TASK_BLOCKED:
+                if task_record.task.state is not TaskState.BLOCKED:
+                    raise ValueError("Task must be Blocked before its Agent becomes blocked")
+                if task_record.task.assigned_agent_id != agent.contract.agent_id:
+                    raise ValueError("blocked Task must remain assigned to this Agent")
+            elif cause is AgentTransitionCause.TASK_UNBLOCKED:
+                if task_record.task.state not in {
+                    TaskState.READY, TaskState.QUEUED, TaskState.ASSIGNED, TaskState.RUNNING,
+                }:
+                    raise ValueError("Task Runtime must unblock the Task before the Agent transition")
+                if task_record.task.assigned_agent_id != agent.contract.agent_id:
+                    raise ValueError("unblocked Task must remain assigned to this Agent")
+            elif cause is AgentTransitionCause.TASK_FINISHED:
+                if task_record.task.state not in {
+                    TaskState.SUCCEEDED, TaskState.FAILED,
+                    TaskState.CANCELLED, TaskState.TIMED_OUT,
+                }:
+                    raise ValueError("Task Runtime must commit a terminal Task state before Agent deactivation")
+            elif cause is AgentTransitionCause.TASK_WAITING:
+                if task_record.task.state not in {
+                    TaskState.WAITING_EXTERNAL, TaskState.WAITING_USER,
+                }:
+                    raise ValueError("Task Runtime must commit a waiting Task state before Agent deactivation")
+            elif cause is AgentTransitionCause.TASK_DETACHED:
+                if task_record.task.assigned_agent_id == agent.contract.agent_id:
+                    raise ValueError("Task Runtime must detach or reassign the Task before the Agent transition")
         if agent.state is AgentState.TERMINATED:
             active_tasks = self.connection.execute(
                 """
@@ -327,6 +361,15 @@ class SQLiteUnitOfWork:
 
     def get_agent(self, agent_id: AgentId) -> AgentRecord | None:
         return self._agents.get(self.connection, agent_id)
+
+    def find_primary_agent(
+        self,
+        workspace_id: WorkspaceId,
+        conversation_id: ConversationId,
+    ) -> AgentRecord | None:
+        return self._agents.find_primary_for_conversation(
+            self.connection, workspace_id, conversation_id,
+        )
 
     def list_agents_for_conversation(
         self,
