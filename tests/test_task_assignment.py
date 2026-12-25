@@ -12,7 +12,7 @@ from age_new.domain import (
 from age_new.domain.leases import LeaseStatus
 from age_new.persistence import SQLiteDatabase
 from age_new.task_assignment import (
-    AgentUnavailable, TaskAssignmentDeadlineExpired,
+    AgentUnavailable, TaskAlreadyOwned, TaskAssignmentDeadlineExpired,
     TaskAssignmentService, TaskNotAdmissible,
 )
 
@@ -125,6 +125,52 @@ class TaskAssignmentServiceTests(unittest.TestCase):
             ),
         )
 
+
+    def test_identical_active_assignment_retry_returns_existing_lease(self):
+        agent_id = self.create_agent()
+        task = self.create_ready_task("idempotent-assignment")
+        first = self.assign(task, agent_id)
+        with self.database.transaction() as unit_of_work:
+            event_count_before = unit_of_work.connection.execute(
+                "SELECT COUNT(*) AS count FROM events WHERE task_id = ?",
+                (str(task.contract.task_id),),
+            ).fetchone()["count"]
+        retry = self.assign(task, agent_id)
+        with self.database.transaction() as unit_of_work:
+            event_count_after = unit_of_work.connection.execute(
+                "SELECT COUNT(*) AS count FROM events WHERE task_id = ?",
+                (str(task.contract.task_id),),
+            ).fetchone()["count"]
+        self.assertEqual(retry.task.version, first.task.version)
+        self.assertEqual(retry.agent.version, first.agent.version)
+        self.assertEqual(retry.lease.lease.lease_id, first.lease.lease.lease_id)
+        self.assertEqual(retry.lease.lease.fencing_token, first.lease.lease.fencing_token)
+        self.assertEqual(event_count_after, event_count_before)
+
+    def test_changed_agent_or_attempt_cannot_reuse_existing_assignment(self):
+        first_agent = self.create_agent("first")
+        second_agent = self.create_agent("second")
+        task = self.create_ready_task("assignment-conflict")
+        self.assign(task, first_agent)
+        with self.assertRaises(TaskAlreadyOwned):
+            self.service.assign(
+                task.contract.task_id, second_agent,
+                AttemptId("attempt-1"), ExecutionSessionId("session-1"),
+            )
+        with self.assertRaises(TaskAlreadyOwned):
+            self.service.assign(
+                task.contract.task_id, first_agent,
+                AttemptId("different-attempt"), ExecutionSessionId("different-session"),
+            )
+
+    def test_expired_assignment_lease_is_not_returned_as_idempotent_success(self):
+        agent_id = self.create_agent()
+        task = self.create_ready_task("expired-idempotent")
+        self.assign(task, agent_id, ttl=2)
+        self.now += timedelta(seconds=3)
+        with self.assertRaises(TaskAlreadyOwned):
+            self.assign(task, agent_id, ttl=2)
+
     def test_assignment_rejects_task_that_is_not_ready(self):
         agent_id = self.create_agent()
         task = self.create_task(self.make_task("not-ready"))
@@ -155,7 +201,7 @@ class TaskAssignmentServiceTests(unittest.TestCase):
         agent_id = self.create_agent()
         task = self.create_ready_task("task-duplicate")
         first = self.assign(task, agent_id)
-        with self.assertRaises(TaskNotAdmissible):
+        with self.assertRaises(TaskAlreadyOwned):
             self.assign(task, agent_id, suffix="second")
         self.assertEqual(first.lease.lease.fencing_token, 1)
         with self.database.transaction() as unit_of_work:
