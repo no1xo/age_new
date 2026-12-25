@@ -328,6 +328,15 @@ class SQLiteUnitOfWork:
     def get_agent(self, agent_id: AgentId) -> AgentRecord | None:
         return self._agents.get(self.connection, agent_id)
 
+    def find_primary_agent(
+        self,
+        workspace_id: WorkspaceId,
+        conversation_id: ConversationId,
+    ) -> AgentRecord | None:
+        return self._agents.find_primary_for_conversation(
+            self.connection, workspace_id, conversation_id,
+        )
+
     def list_agents_for_conversation(
         self,
         workspace_id: WorkspaceId,
