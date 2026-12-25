@@ -10,7 +10,7 @@ from age_new.domain import (
     WorkflowId, WorkspaceId,
 )
 from age_new.persistence import SQLiteDatabase, SupervisorAction
-from age_new.task_assignment import TaskAssignmentService
+from age_new.task_assignment import AgentUnavailable, TaskAssignmentService
 from age_new.task_cancellation import TaskCancellationRegistry
 from age_new.task_supervisor import TaskSupervisor
 
