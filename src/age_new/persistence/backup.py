@@ -509,6 +509,11 @@ def restore_sqlite_backup(
     maintenance_owner_id: str | None = None,
 ) -> SQLiteBackupMetadata:
     """Restore a snapshot under the active DB lock; caller may hold it through cutover."""
+    if maintenance_database is not None and maintenance_catalog_database is None:
+        raise BackupError("maintenance_catalog_database is required with maintenance_database")
+    if maintenance_database is not None and maintenance_catalog_database is not None:
+        if maintenance_database.path.resolve() == maintenance_catalog_database.path.resolve():
+            raise BackupError("maintenance control DB must be separate from artifact catalog DB")
     if artifact_target is not None and (maintenance_database is None or maintenance_catalog_database is None):
         raise BackupError(
             "artifact restore requires separate maintenance_database and maintenance_catalog_database"
