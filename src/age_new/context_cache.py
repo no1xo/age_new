@@ -8,6 +8,7 @@ from enum import Enum
 import hashlib
 import json
 import math
+import re
 import threading
 from typing import Callable
 
@@ -56,7 +57,7 @@ class ContextCacheKey:
             value = getattr(self, name)
             if not isinstance(value, str) or not value.strip():
                 raise ValueError(f"{name} must be non-empty")
-        if not isinstance(self.input_digest, str) or len(self.input_digest) != 64:
+        if not isinstance(self.input_digest, str) or not re.fullmatch(r"[0-9a-f]{64}", self.input_digest):
             raise ValueError("input_digest must be a SHA-256 hex digest")
 
     @classmethod
@@ -136,6 +137,8 @@ class ContextCompilationCache:
             raise TypeError("value must be CompiledContext")
         if not value.complete:
             return False
+        if key.tokenizer_ref != value.tokenizer_id:
+            raise ValueError("cache key tokenizer_ref must match the compiled context tokenizer_id")
         now = self._clock()
         if not isinstance(now, (int, float)) or isinstance(now, bool) or not math.isfinite(now):
             raise ValueError("cache clock must return a finite monotonic timestamp")

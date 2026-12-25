@@ -97,6 +97,13 @@ class ContextCompilationCacheTests(unittest.TestCase):
         self.clock.advance(11)
         self.assertIsNone(self.cache.get(ContextCacheKey.build(self.request, **self.args)))
 
+    def test_cache_rejects_mismatched_tokenizer_identity(self):
+        req = make_request()
+        result = ContextCompiler().compile(req, ExactCounter())
+        key = ContextCacheKey.build(req, **{**self.args, "tokenizer_ref": "other-tokenizer"})
+        with self.assertRaises(ValueError):
+            self.cache.put(key, result)
+
     def test_lru_capacity_is_bounded(self):
         for index in range(3):
             req = make_request(content=f"runtime {index}")
