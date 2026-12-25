@@ -105,6 +105,7 @@ class ArtifactAwareBackupTests(unittest.TestCase):
             restored_path,
             artifact_backup=self.backup_store,
             artifact_target=self.target_store,
+            maintenance_database=self.database,
         )
         self.assertEqual(restored_metadata, metadata)
         with self.target_store.open_verified(reference) as stream:
@@ -177,6 +178,7 @@ class ArtifactAwareBackupTests(unittest.TestCase):
                 restored_path,
                 artifact_backup=self.backup_store,
                 artifact_target=self.target_store,
+                maintenance_database=self.database,
             )
         self.assertFalse(restored_path.exists())
 
