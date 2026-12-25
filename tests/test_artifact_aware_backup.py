@@ -202,6 +202,7 @@ class ArtifactAwareBackupTests(unittest.TestCase):
                 restored_path,
                 artifact_backup=empty_backup_store,
                 artifact_target=self.target_store,
+                maintenance_database=self.database,
             )
         self.assertFalse(restored_path.exists())
 
@@ -243,6 +244,22 @@ class ArtifactAwareBackupTests(unittest.TestCase):
                 unit.connection, metadata["snapshot_id"],
             )
         self.assertEqual(after.state, "complete")
+
+
+    def test_artifact_restore_requires_active_database_maintenance_gate(self):
+        self.register_live_artifact()
+        backup_path = self.root / "maintenance-gate-required.sqlite3"
+        create_sqlite_backup(
+            self.database, backup_path, retention_class="daily",
+            artifact_source=self.source_store, artifact_backup=self.backup_store,
+        )
+        restored_path = self.root / "restore-without-gate.sqlite3"
+        with self.assertRaisesRegex(BackupError, "requires maintenance_database"):
+            restore_sqlite_backup(
+                backup_path, restored_path,
+                artifact_backup=self.backup_store, artifact_target=self.target_store,
+            )
+        self.assertFalse(restored_path.exists())
 
     def test_no_artifact_backup_remains_supported_without_storage_adapters(self):
         backup_path = self.root / "sqlite-only.sqlite3"
