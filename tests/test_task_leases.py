@@ -9,7 +9,7 @@ from age_new.domain import (
     DomainEvent, ExecutionSessionId, LeaseStatus, Task, TaskContract, TaskId,
     TaskState, TabId, WorkspaceId,
 )
-from age_new.persistence import SQLiteDatabase
+from age_new.persistence import OperationIntent, OperationStatus, SQLiteDatabase
 from age_new.task_leases import (
     StaleTaskLease, TaskDeadlineExceeded, TaskLeaseExpired,
     TaskLeaseHeld, TaskLeaseManager, TaskLeaseOwnershipError,
@@ -237,6 +237,47 @@ class TaskLeaseManagerTests(unittest.TestCase):
             self.manager.validate(lease.lease_id, lease.fencing_token).lease.status,
             LeaseStatus.ACTIVE,
         )
+
+    def test_side_effect_operation_requires_current_task_fence(self):
+        lease = self.acquire().lease
+        intent = OperationIntent(
+            operation_id=__import__("age_new.domain", fromlist=["OperationId"]).OperationId("operation-1"),
+            task_id=self.task_id,
+            attempt_id=self.attempt_id,
+            idempotency_key="task-lease-op-1",
+            operation_type="external.write",
+            request_hash="a" * 64,
+        )
+        prepared_event = DomainEvent.now(
+            event_type="operation.prepared", sequence=8,
+            payload={"operation_id": "operation-1"},
+            task_id=self.task_id, workspace_id=self.workspace_id,
+        )
+        with self.assertRaisesRegex(ValueError, "requires a valid lease"):
+            with self.database.transaction() as unit_of_work:
+                unit_of_work.prepare_operation(intent, prepared_event)
+        with self.database.transaction() as unit_of_work:
+            operation, created = unit_of_work.prepare_operation(
+                intent, prepared_event,
+                lease_id=lease.lease_id, fencing_token=lease.fencing_token,
+                lease_now=self.clock.now,
+            )
+        self.assertTrue(created)
+        self.assertEqual(operation.status, OperationStatus.PREPARED)
+
+        completed_event = DomainEvent.now(
+            event_type="operation.succeeded", sequence=9,
+            payload={"operation_id": "operation-1"},
+            task_id=self.task_id, workspace_id=self.workspace_id,
+        )
+        with self.database.transaction() as unit_of_work:
+            completed, changed = unit_of_work.complete_operation(
+                operation.operation_id, OperationStatus.SUCCEEDED, completed_event,
+                lease_id=lease.lease_id, fencing_token=lease.fencing_token,
+                lease_now=self.clock.now,
+            )
+        self.assertTrue(changed)
+        self.assertEqual(completed.status, OperationStatus.SUCCEEDED)
 
     def test_task_waiting_transition_revokes_active_lease(self):
         lease = self.acquire().lease
