@@ -178,6 +178,9 @@ class TaskSupervisor:
         }:
             target = AgentState.DORMANT
             cause = AgentTransitionCause.TASK_FINISHED
+        elif task.state in {TaskState.READY, TaskState.QUEUED} and agent.state is AgentState.ACTIVE:
+            target = AgentState.DORMANT
+            cause = AgentTransitionCause.TASK_REQUEUED
         elif task.state in {TaskState.READY, TaskState.QUEUED} and agent.state is AgentState.BLOCKED:
             target = AgentState.DORMANT
             cause = AgentTransitionCause.TASK_UNBLOCKED
