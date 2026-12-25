@@ -331,6 +331,90 @@ class BrowserObservationIngressTests(unittest.TestCase):
                 [("context-stable", "model-a"), ("context-stable", "model-b")],
             )
 
+    def test_page_and_conversation_lifecycles_remain_independent_after_restart_and_rebuild(self):
+        first = dict(self.payload)
+        first.update({
+            "conversation_ref": "thread-continuity-a",
+            "context_id": "context-continuity",
+            "model_id": "model-continuity",
+        })
+        first_observation = self.accept(first)
+
+        # A new document lifecycle must not imply a new conversation/context.
+        second = dict(first)
+        second.update({
+            "page_id": "document-2",
+            "sequence": 2,
+            "revision": 1,
+            "observed_at": datetime.now(timezone.utc).isoformat(),
+        })
+        second_observation = self.accept(second)
+
+        # A new conversation on the same page must not create another Page node.
+        third = dict(second)
+        third.update({
+            "conversation_ref": "thread-continuity-b",
+            "sequence": 3,
+            "revision": 2,
+            "observed_at": datetime.now(timezone.utc).isoformat(),
+        })
+        third_observation = self.accept(third)
+
+        self.assertEqual(first_observation.conversation_id, second_observation.conversation_id)
+        self.assertEqual(second_observation.page_id, third_observation.page_id)
+        self.assertNotEqual(second_observation.conversation_id, third_observation.conversation_id)
+        self.assertEqual(first_observation.context_id, third_observation.context_id)
+        self.assertEqual(first_observation.model_id, third_observation.model_id)
+
+        database_path = self.database.path
+        restarted = SQLiteDatabase(database_path)
+        restarted.initialize()
+        self.database = restarted
+        rebuilt = _recover_context_graph_before_serving(restarted)
+        self.assertIsNotNone(rebuilt)
+
+        with restarted.transaction() as unit:
+            rows = unit.connection.execute(
+                "SELECT sequence, page_id, conversation_id, context_id, model_id "
+                "FROM events WHERE event_type = ? ORDER BY sequence ASC",
+                ("browser.observation_received",),
+            ).fetchall()
+            self.assertEqual(
+                [(row["sequence"], row["page_id"], row["conversation_id"]) for row in rows],
+                [
+                    (1, "document-1", str(first_observation.conversation_id)),
+                    (2, "document-2", str(first_observation.conversation_id)),
+                    (3, "document-2", str(third_observation.conversation_id)),
+                ],
+            )
+            self.assertEqual(
+                {(row["context_id"], row["model_id"]) for row in rows},
+                {("context-continuity", "model-continuity")},
+            )
+            nodes = unit.graph.list_nodes(
+                unit.connection,
+                ScopeRef(ScopeType.WORKSPACE, WorkspaceId("workspace-test")),
+            )
+            page_refs = {node.canonical_ref for node in nodes if node.node_type.value == "Page"}
+            conversation_refs = {
+                node.canonical_ref for node in nodes if node.node_type.value == "Conversation"
+            }
+            context_refs = {node.canonical_ref for node in nodes if node.node_type.value == "Context"}
+            model_refs = {node.canonical_ref for node in nodes if node.node_type.value == "Model"}
+            self.assertEqual(len(page_refs), 2)
+            self.assertEqual(len(conversation_refs), 2)
+            self.assertEqual(page_refs, {
+                "browser-page:workspace-test:browser-tab-7:document-1",
+                "browser-page:workspace-test:browser-tab-7:document-2",
+            })
+            self.assertEqual(conversation_refs, {
+                f"conversation:{first_observation.conversation_id}",
+                f"conversation:{third_observation.conversation_id}",
+            })
+            self.assertEqual(context_refs, {"context:context-continuity"})
+            self.assertEqual(model_refs, {"model:model-continuity"})
+            self.assertTrue(GraphProjectionRebuilder(restarted).is_current())
+
     def test_missing_explicit_conversation_identity_does_not_create_tab_agent(self):
         observation = self.accept()
         self.assertIsNone(observation.conversation_id)
