@@ -10,7 +10,7 @@ from typing import Iterator
 from age_new.domain.agents import Agent, AgentTransitionCause
 from age_new.domain.events import DomainEvent
 from age_new.domain.ids import AgentId, CheckpointId, ConversationId, EventId, OperationId, TabId, TaskId, WorkspaceId
-from age_new.domain.tasks import Task
+from age_new.domain.tasks import Task, TaskState
 from age_new.domain.graph import GraphEdge, GraphNode
 from age_new.domain.memory import MemoryRecord
 
@@ -269,6 +269,48 @@ class SQLiteUnitOfWork:
         self._validate_agent_event(
             agent, event, expected_event_type="agent.state_changed", task_id=task_id,
         )
+        task_causes = {
+            AgentTransitionCause.TASK_ASSIGNED,
+            AgentTransitionCause.TASK_FINISHED,
+            AgentTransitionCause.TASK_WAITING,
+            AgentTransitionCause.TASK_DETACHED,
+            AgentTransitionCause.TASK_BLOCKED,
+            AgentTransitionCause.TASK_UNBLOCKED,
+        }
+        if cause in task_causes:
+            task_record = self.get_task(task_id)
+            if task_record is None:
+                raise ValueError("Agent task transition requires an existing durable Task")
+            if task_record.task.contract.workspace_id != agent.contract.workspace_id:
+                raise ValueError("Agent and Task must share workspace scope")
+            if cause in {
+                AgentTransitionCause.TASK_ASSIGNED,
+                AgentTransitionCause.TASK_BLOCKED,
+                AgentTransitionCause.TASK_UNBLOCKED,
+            } and task_record.task.assigned_agent_id != agent.contract.agent_id:
+                raise ValueError("Task Runtime must assign the Task to this Agent before the transition")
+            if (
+                cause is AgentTransitionCause.TASK_DETACHED
+                and task_record.task.assigned_agent_id == agent.contract.agent_id
+            ):
+                raise ValueError("Task Runtime must detach or reassign the Task before the Agent transition")
+        if agent.state is AgentState.TERMINATED:
+            active_tasks = self.connection.execute(
+                """
+                SELECT COUNT(*) AS count FROM tasks
+                WHERE assigned_agent_id = ?
+                  AND state NOT IN (?, ?, ?, ?)
+                """,
+                (
+                    str(agent.contract.agent_id),
+                    TaskState.SUCCEEDED.value,
+                    TaskState.FAILED.value,
+                    TaskState.CANCELLED.value,
+                    TaskState.TIMED_OUT.value,
+                ),
+            ).fetchone()["count"]
+            if active_tasks:
+                raise ValueError("Task Runtime must reconcile all non-terminal task ownership before Agent termination")
         record = self._agents.update(
             self.connection,
             agent,
