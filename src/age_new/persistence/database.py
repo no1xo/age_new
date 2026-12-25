@@ -10,6 +10,7 @@ from typing import Iterator
 from age_new.domain.events import DomainEvent
 from age_new.domain.ids import CheckpointId, EventId, OperationId, TaskId
 from age_new.domain.tasks import Task
+from age_new.domain.graph import GraphEdge, GraphNode
 
 from .checkpoint_store import Checkpoint, CheckpointStore
 from .migrations import MIGRATIONS, Migration
@@ -157,10 +158,12 @@ class SQLiteUnitOfWork:
 
     def __init__(self, connection: sqlite3.Connection) -> None:
         from .event_store import EventStore, OutboxRepository
+        from .graph_repository import GraphRepository
         from .task_repository import TaskRepository
 
         self.connection = connection
         self.events = EventStore()
+        self.graph = GraphRepository()
         self.outbox = OutboxRepository()
         self.checkpoints = CheckpointStore()
         self.operations = OperationJournal()

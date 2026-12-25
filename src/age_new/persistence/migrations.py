@@ -195,4 +195,74 @@ MIGRATIONS = (
             "CREATE UNIQUE INDEX events_task_sequence_unique_idx ON events(task_id, sequence) WHERE task_id IS NOT NULL",
         ),
     ),
+    Migration(
+        version=6,
+        migration_id="006_context_graph_storage",
+        statements=(
+            """
+            CREATE TABLE graph_nodes (
+                node_id TEXT PRIMARY KEY,
+                node_type TEXT NOT NULL,
+                schema_version INTEGER NOT NULL CHECK (schema_version >= 1),
+                canonical_ref TEXT NOT NULL CHECK (length(trim(canonical_ref)) > 0),
+                scope_type TEXT NOT NULL CHECK (scope_type IN ('agent_local', 'task', 'workspace', 'global')),
+                scope_id TEXT,
+                created_at TEXT NOT NULL,
+                observed_at TEXT NOT NULL,
+                valid_from TEXT,
+                valid_until TEXT,
+                lifecycle_state TEXT NOT NULL CHECK (lifecycle_state IN ('active', 'superseded', 'retracted', 'tombstoned')),
+                CHECK ((scope_type = 'global' AND scope_id IS NULL) OR (scope_type <> 'global' AND scope_id IS NOT NULL)),
+                CHECK (valid_from IS NULL OR valid_until IS NULL OR valid_until >= valid_from)
+            )
+            """,
+            "CREATE INDEX graph_nodes_scope_idx ON graph_nodes(scope_type, scope_id, lifecycle_state, node_id)",
+            """
+            CREATE TABLE graph_edges (
+                edge_id TEXT PRIMARY KEY,
+                edge_type TEXT NOT NULL,
+                from_node TEXT NOT NULL,
+                to_node TEXT NOT NULL,
+                scope_type TEXT NOT NULL CHECK (scope_type IN ('agent_local', 'task', 'workspace', 'global')),
+                scope_id TEXT,
+                schema_version INTEGER NOT NULL CHECK (schema_version >= 1),
+                observed_at TEXT NOT NULL,
+                source_ref TEXT NOT NULL CHECK (length(trim(source_ref)) > 0),
+                evidence_grade TEXT NOT NULL CHECK (length(trim(evidence_grade)) > 0),
+                valid_from TEXT,
+                valid_until TEXT,
+                supersedes_edge_id TEXT,
+                lifecycle_state TEXT NOT NULL CHECK (lifecycle_state IN ('active', 'superseded', 'retracted', 'tombstoned')),
+                CHECK ((scope_type = 'global' AND scope_id IS NULL) OR (scope_type <> 'global' AND scope_id IS NOT NULL)),
+                CHECK (valid_from IS NULL OR valid_until IS NULL OR valid_until >= valid_from),
+                FOREIGN KEY (from_node) REFERENCES graph_nodes(node_id) ON DELETE RESTRICT,
+                FOREIGN KEY (to_node) REFERENCES graph_nodes(node_id) ON DELETE RESTRICT,
+                FOREIGN KEY (supersedes_edge_id) REFERENCES graph_edges(edge_id) ON DELETE RESTRICT
+            )
+            """,
+            "CREATE INDEX graph_edges_from_idx ON graph_edges(from_node, lifecycle_state, edge_id)",
+            "CREATE INDEX graph_edges_to_idx ON graph_edges(to_node, lifecycle_state, edge_id)",
+            "CREATE INDEX graph_edges_scope_idx ON graph_edges(scope_type, scope_id, lifecycle_state, edge_id)",
+            """
+            CREATE TRIGGER graph_nodes_append_only_update
+            BEFORE UPDATE ON graph_nodes
+            BEGIN SELECT RAISE(ABORT, 'graph nodes are append-only'); END
+            """,
+            """
+            CREATE TRIGGER graph_nodes_append_only_delete
+            BEFORE DELETE ON graph_nodes
+            BEGIN SELECT RAISE(ABORT, 'graph nodes are append-only'); END
+            """,
+            """
+            CREATE TRIGGER graph_edges_append_only_update
+            BEFORE UPDATE ON graph_edges
+            BEGIN SELECT RAISE(ABORT, 'graph edges are append-only'); END
+            """,
+            """
+            CREATE TRIGGER graph_edges_append_only_delete
+            BEFORE DELETE ON graph_edges
+            BEGIN SELECT RAISE(ABORT, 'graph edges are append-only'); END
+            """,
+        ),
+    ),
 )

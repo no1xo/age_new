@@ -8,6 +8,7 @@ from .database import (
     SQLiteUnitOfWork,
 )
 from .event_store import EventStore, OutboxLeaseConflict, OutboxRecord, OutboxRepository
+from .graph_repository import GraphRecordConflict, GraphRepository
 from .outbox_dispatcher import DispatchResult, EventTransport, OutboxDispatcher
 from .recovery import RecoveryDisposition, RecoveryPlan, RecoveryPlanner
 from .operation_journal import (
@@ -27,6 +28,8 @@ __all__ = [
     "ConcurrencyConflict",
     "DispatchResult",
     "EventStore",
+    "GraphRecordConflict",
+    "GraphRepository",
     "EventTransport",
     "IdempotencyConflict",
     "MigrationError",
