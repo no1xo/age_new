@@ -60,14 +60,10 @@ class ArtifactCatalogTests(unittest.TestCase):
         with self.database.transaction() as unit:
             obj = self.register(unit)
             unit.append_event(event)
-            reference = unit.artifacts.create_reference(
-                unit.connection,
-                self.artifact,
-                owner_type="event",
-                owner_id=str(event.event_id),
-                scope=self.scope,
-                created_at=self.now,
+            references = unit.artifacts.list_references_for_object(
+                unit.connection, self.artifact,
             )
+            reference, = references
 
             self.assertEqual(obj.state, ArtifactObjectState.AVAILABLE)
             self.assertEqual(obj.reference, self.artifact)
@@ -316,6 +312,22 @@ class ArtifactCatalogTests(unittest.TestCase):
                     unit.connection, self.artifact,
                     media_type="application/octet-stream", retention_class="long-term",
                 )
+
+    def test_sha256_event_append_requires_registered_object_and_rolls_back_event(self):
+        event = DomainEvent.now(
+            event_type="artifact.payload_created",
+            sequence=1,
+            payload_ref=self.artifact.uri,
+            workspace_id=WorkspaceId("workspace-1"),
+        )
+        with self.database.transaction() as unit:
+            with self.assertRaises(KeyError):
+                unit.append_event(event)
+            count = unit.connection.execute(
+                "SELECT COUNT(*) AS count FROM events WHERE event_id = ?",
+                (str(event.event_id),),
+            ).fetchone()["count"]
+        self.assertEqual(count, 0)
 
 
 if __name__ == "__main__":
