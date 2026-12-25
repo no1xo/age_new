@@ -10,6 +10,7 @@ from .backup import (
     restore_sqlite_backup_with_tombstone_replay,
 )
 from .agent_repository import AgentConcurrencyConflict, AgentRecord
+from .artifact_access import ArtifactAccessDenied, ArtifactReadService
 from .artifact_catalog import (
     ArtifactCatalog, ArtifactCatalogConflict, ArtifactCatalogError,
     ArtifactObjectRecord, ArtifactObjectState, ArtifactReferenceRecord,
@@ -65,6 +66,8 @@ from .supervisor_inbox import (
 )
 
 __all__ = [
+    "ArtifactAccessDenied",
+    "ArtifactReadService",
     "ArtifactCatalog",
     "ArtifactCatalogConflict",
     "ArtifactCatalogError",
