@@ -15,6 +15,13 @@ from .memory_repository import MemoryIdempotencyConflict, MemoryRecordConflict, 
 from .context_retrieval import ContextRetrievalEngine
 from .outbox_dispatcher import DispatchResult, EventTransport, OutboxDispatcher
 from .recovery import RecoveryDisposition, RecoveryPlan, RecoveryPlanner
+from .recovery_scheduler import (
+    DeferredRecovery,
+    RecoveryBlocker,
+    RecoveryCandidate,
+    RecoverySchedule,
+    RecoveryScheduler,
+)
 from .operation_journal import (
     IdempotencyConflict,
     OperationIntent,
@@ -60,6 +67,11 @@ __all__ = [
     "RecoveryDisposition",
     "RecoveryPlan",
     "RecoveryPlanner",
+    "DeferredRecovery",
+    "RecoveryBlocker",
+    "RecoveryCandidate",
+    "RecoverySchedule",
+    "RecoveryScheduler",
     "SQLiteDatabase",
     "SQLiteUnitOfWork",
     "SchemaVersionError",
