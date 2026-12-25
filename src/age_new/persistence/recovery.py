@@ -135,8 +135,16 @@ class RecoveryPlanner:
                     "assigned task has operation history but no checkpoint; worker reassignment could repeat side effects",
                 )
             if checkpoint is not None:
+                if checkpoint.event_sequence is None or any(
+                    item.last_event_sequence is None for item in operations
+                ):
+                    return build(
+                        RecoveryDisposition.MANUAL_INTERVENTION,
+                        "checkpoint or operation lacks causal event sequence; ordering cannot be proven safely",
+                    )
                 operations_after_checkpoint = tuple(
-                    item for item in operations if item.created_at >= checkpoint.created_at
+                    item for item in operations
+                    if item.last_event_sequence > checkpoint.event_sequence
                 )
                 if operations_after_checkpoint:
                     return build(
@@ -153,8 +161,16 @@ class RecoveryPlanner:
             )
 
         if checkpoint is not None:
+            if checkpoint.event_sequence is None or any(
+                item.last_event_sequence is None for item in operations
+            ):
+                return build(
+                    RecoveryDisposition.MANUAL_INTERVENTION,
+                    "checkpoint or operation lacks causal event sequence; ordering cannot be proven safely",
+                )
             operations_after_checkpoint = tuple(
-                item for item in operations if item.created_at >= checkpoint.created_at
+                item for item in operations
+                if item.last_event_sequence > checkpoint.event_sequence
             )
             if operations_after_checkpoint:
                 return build(

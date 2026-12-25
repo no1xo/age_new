@@ -241,6 +241,8 @@ class SQLiteUnitOfWork:
             raise ValueError("checkpoint attempt_id must match the task's active attempt")
         if task.checkpoint_ref != str(checkpoint.checkpoint_id):
             raise ValueError("task checkpoint_ref must point to the checkpoint being saved")
+        if checkpoint.event_sequence is None or checkpoint.event_sequence != event.sequence:
+            raise ValueError("checkpoint event_sequence must match its committed checkpoint event")
 
         self.checkpoints.save(self.connection, checkpoint)
         record = self._tasks.update(
@@ -272,7 +274,9 @@ class SQLiteUnitOfWork:
             raise KeyError("operation task does not exist")
         self._validate_task_event(task_record.task, event)
 
-        record, created = self.operations.prepare(self.connection, intent)
+        record, created = self.operations.prepare(
+            self.connection, intent, event_sequence=event.sequence
+        )
         if not created:
             return record, False
         if task_record.task.attempt_id != intent.attempt_id:
@@ -305,6 +309,7 @@ class SQLiteUnitOfWork:
             status,
             result_ref=result_ref,
             error_code=error_code,
+            event_sequence=event.sequence,
         )
         if changed:
             self.events.append(self.connection, event)

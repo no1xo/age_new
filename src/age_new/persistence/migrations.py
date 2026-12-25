@@ -186,4 +186,13 @@ MIGRATIONS = (
             "CREATE INDEX outbox_claim_idx ON outbox(status, next_attempt_at, lease_until, created_at)",
         ),
     ),
+    Migration(
+        version=5,
+        migration_id="005_causal_recovery_ordering",
+        statements=(
+            "ALTER TABLE checkpoints ADD COLUMN event_sequence INTEGER CHECK (event_sequence IS NULL OR event_sequence >= 1)",
+            "ALTER TABLE operations ADD COLUMN last_event_sequence INTEGER CHECK (last_event_sequence IS NULL OR last_event_sequence >= 1)",
+            "CREATE UNIQUE INDEX events_task_sequence_unique_idx ON events(task_id, sequence) WHERE task_id IS NOT NULL",
+        ),
+    ),
 )

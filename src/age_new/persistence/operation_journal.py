@@ -71,6 +71,7 @@ class OperationRecord:
     error_code: str | None
     created_at: datetime
     updated_at: datetime
+    last_event_sequence: int | None = None
 
 
 class OperationJournal:
@@ -80,11 +81,21 @@ class OperationJournal:
             raise RuntimeError("operation journal writes require an active unit-of-work transaction")
 
     def prepare(
-        self, connection: sqlite3.Connection, intent: OperationIntent
+        self,
+        connection: sqlite3.Connection,
+        intent: OperationIntent,
+        *,
+        event_sequence: int | None = None,
     ) -> tuple[OperationRecord, bool]:
         self._require_transaction(connection)
         if not isinstance(intent, OperationIntent):
             raise TypeError("intent must be OperationIntent")
+        if event_sequence is not None and (
+            isinstance(event_sequence, bool)
+            or not isinstance(event_sequence, int)
+            or event_sequence < 1
+        ):
+            raise ValueError("event_sequence must be a positive integer when supplied")
         existing = connection.execute(
             """
             SELECT * FROM operations
@@ -108,8 +119,9 @@ class OperationJournal:
             """
             INSERT INTO operations (
                 operation_id, task_id, attempt_id, idempotency_key,
-                operation_type, request_hash, status, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, 'prepared', ?, ?)
+                operation_type, request_hash, status, created_at, updated_at,
+                last_event_sequence
+            ) VALUES (?, ?, ?, ?, ?, ?, 'prepared', ?, ?, ?)
             """,
             (
                 str(intent.operation_id),
@@ -120,6 +132,7 @@ class OperationJournal:
                 intent.request_hash,
                 now,
                 now,
+                event_sequence,
             ),
         )
         return (
@@ -135,6 +148,7 @@ class OperationJournal:
                 error_code=None,
                 created_at=intent.created_at,
                 updated_at=intent.created_at,
+                last_event_sequence=event_sequence,
             ),
             True,
         )
@@ -147,12 +161,19 @@ class OperationJournal:
         *,
         result_ref: str | None = None,
         error_code: str | None = None,
+        event_sequence: int | None = None,
     ) -> tuple[OperationRecord, bool]:
         self._require_transaction(connection)
         if not isinstance(operation_id, OperationId):
             raise TypeError("operation_id must be OperationId")
         if not isinstance(status, OperationStatus):
             raise TypeError("status must be OperationStatus")
+        if event_sequence is not None and (
+            isinstance(event_sequence, bool)
+            or not isinstance(event_sequence, int)
+            or event_sequence < 1
+        ):
+            raise ValueError("event_sequence must be a positive integer when supplied")
         if status not in {
             OperationStatus.OUTCOME_UNKNOWN,
             OperationStatus.SUCCEEDED,
@@ -204,7 +225,8 @@ class OperationJournal:
         cursor = connection.execute(
             """
             UPDATE operations
-            SET status = ?, result_ref = ?, error_code = ?, updated_at = ?
+            SET status = ?, result_ref = ?, error_code = ?, updated_at = ?,
+                last_event_sequence = COALESCE(?, last_event_sequence)
             WHERE operation_id = ? AND status = ?
             """,
             (
@@ -212,6 +234,7 @@ class OperationJournal:
                 result_ref,
                 error_code,
                 updated_at.isoformat(),
+                event_sequence,
                 str(operation_id),
                 current.status.value,
             ),
@@ -297,4 +320,5 @@ class OperationJournal:
             error_code=row["error_code"],
             created_at=datetime.fromisoformat(row["created_at"]),
             updated_at=datetime.fromisoformat(row["updated_at"]),
+            last_event_sequence=row["last_event_sequence"],
         )

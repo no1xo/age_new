@@ -79,7 +79,7 @@ class SQLitePersistenceTests(unittest.TestCase):
                 "SELECT COUNT(*) AS count FROM schema_migrations"
             ).fetchone()["count"]
         self.assertTrue({"lease_owner", "lease_token", "lease_until", "next_attempt_at"}.issubset(columns))
-        self.assertEqual(versions, 4)
+        self.assertEqual(versions, 5)
 
     def test_migrations_are_idempotent(self):
         self.database.initialize()
@@ -170,6 +170,18 @@ class SQLitePersistenceTests(unittest.TestCase):
             )
         self.assertEqual([event.sequence for event in events], [1, 2])
         self.assertEqual(len(events), 2)
+
+    def test_task_event_sequence_is_unique(self):
+        task_id = TaskId.new()
+        first = self.make_event(task_id=task_id, sequence=7)
+        second = self.make_event(task_id=task_id, sequence=7)
+        with self.assertRaises(sqlite3.IntegrityError):
+            with self.database.transaction() as unit_of_work:
+                unit_of_work.append_event(first)
+                unit_of_work.append_event(second)
+        self.assertIsNone(
+            self.query_one("SELECT event_id FROM events WHERE event_id = ?", (str(first.event_id),))
+        )
 
     def test_event_history_is_append_only(self):
         event = self.make_event()

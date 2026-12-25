@@ -94,7 +94,7 @@ class DurableRecoveryRecordTests(unittest.TestCase):
         with self.database.transaction() as unit_of_work:
             return unit_of_work.get_task(task_id)
 
-    def make_checkpoint(self, task, sequence=1):
+    def make_checkpoint(self, task, sequence=1, event_sequence=None):
         return Checkpoint(
             checkpoint_id=CheckpointId.new(),
             task_id=task.contract.task_id,
@@ -102,6 +102,7 @@ class DurableRecoveryRecordTests(unittest.TestCase):
             sequence=sequence,
             state={"cursor": 12, "nested": {"step": "compile", "done": False}},
             artifact_refs=("artifact:sha256:abc123",),
+            event_sequence=event_sequence,
         )
 
     def make_intent(self, task, *, key="op-key-1", request="request-v1"):
@@ -129,7 +130,7 @@ class DurableRecoveryRecordTests(unittest.TestCase):
 
     def test_checkpoint_round_trip_and_task_reference_are_atomic(self):
         task, version = self.advance_to_checkpointing(self.make_task())
-        checkpoint = self.make_checkpoint(task)
+        checkpoint = self.make_checkpoint(task, event_sequence=version + 1)
         task_with_ref = replace(
             task,
             checkpoint_ref=str(checkpoint.checkpoint_id),
@@ -155,14 +156,14 @@ class DurableRecoveryRecordTests(unittest.TestCase):
 
     def test_checkpoint_duplicate_sequence_rolls_back_task_update(self):
         task, version = self.advance_to_checkpointing(self.make_task())
-        first = self.make_checkpoint(task, sequence=1)
+        first = self.make_checkpoint(task, sequence=1, event_sequence=version + 1)
         first_task = replace(task, checkpoint_ref=str(first.checkpoint_id), updated_at=datetime.now(timezone.utc))
         with self.database.transaction() as unit_of_work:
             first_record = unit_of_work.save_checkpoint(
                 first, first_task, self.event_for(first_task, "task.checkpointed", version + 1),
                 expected_version=version,
             )
-        second = self.make_checkpoint(task, sequence=1)
+        second = self.make_checkpoint(task, sequence=1, event_sequence=first_record.version + 1)
         second_task = replace(first_task, checkpoint_ref=str(second.checkpoint_id), updated_at=datetime.now(timezone.utc))
         with self.assertRaises(sqlite3.IntegrityError):
             with self.database.transaction() as unit_of_work:
@@ -177,7 +178,7 @@ class DurableRecoveryRecordTests(unittest.TestCase):
 
     def test_checkpoint_checksum_detects_corruption(self):
         task, version = self.advance_to_checkpointing(self.make_task())
-        checkpoint = self.make_checkpoint(task)
+        checkpoint = self.make_checkpoint(task, event_sequence=version + 1)
         task_with_ref = replace(task, checkpoint_ref=str(checkpoint.checkpoint_id), updated_at=datetime.now(timezone.utc))
         with self.database.transaction() as unit_of_work:
             unit_of_work.save_checkpoint(

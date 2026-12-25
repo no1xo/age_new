@@ -65,6 +65,7 @@ class Checkpoint:
     state: Mapping[str, JSONValue]
     artifact_refs: tuple[str, ...] = ()
     created_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
+    event_sequence: int | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.checkpoint_id, CheckpointId):
@@ -75,6 +76,12 @@ class Checkpoint:
             raise TypeError("attempt_id must be AttemptId")
         if isinstance(self.sequence, bool) or not isinstance(self.sequence, int) or self.sequence < 1:
             raise ValueError("checkpoint sequence must be a positive integer")
+        if self.event_sequence is not None and (
+            isinstance(self.event_sequence, bool)
+            or not isinstance(self.event_sequence, int)
+            or self.event_sequence < 1
+        ):
+            raise ValueError("event_sequence must be a positive integer when supplied")
         if not isinstance(self.state, Mapping):
             raise TypeError("checkpoint state must be a mapping")
         normalized = _normalize_json(self.state)
@@ -106,6 +113,7 @@ class Checkpoint:
                 self.created_at.isoformat(),
                 self.state_json,
                 self.artifact_refs_json,
+                *([str(self.event_sequence)] if self.event_sequence is not None else []),
             )
         )
         return sha256(material.encode("utf-8")).hexdigest()
@@ -125,8 +133,8 @@ class CheckpointStore:
             """
             INSERT INTO checkpoints (
                 checkpoint_id, task_id, attempt_id, sequence, created_at,
-                state_json, artifact_refs_json, checksum
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                state_json, artifact_refs_json, checksum, event_sequence
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 str(checkpoint.checkpoint_id),
@@ -137,6 +145,7 @@ class CheckpointStore:
                 checkpoint.state_json,
                 checkpoint.artifact_refs_json,
                 checkpoint.checksum,
+                checkpoint.event_sequence,
             ),
         )
         return checkpoint
@@ -179,6 +188,7 @@ class CheckpointStore:
                 created_at=datetime.fromisoformat(row["created_at"]),
                 state=json.loads(row["state_json"]),
                 artifact_refs=tuple(json.loads(row["artifact_refs_json"])),
+                event_sequence=row["event_sequence"],
             )
         except (KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
             raise CheckpointIntegrityError("checkpoint record is malformed") from exc

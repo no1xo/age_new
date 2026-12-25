@@ -117,6 +117,7 @@ class RecoveryPlannerTests(unittest.TestCase):
             sequence=1,
             state={"safe_cursor": "step-4"},
             created_at=created_at or datetime.now(timezone.utc),
+            event_sequence=version + 1,
         )
         updated = replace(
             task,
@@ -173,6 +174,22 @@ class RecoveryPlannerTests(unittest.TestCase):
                 self.event(stored, "operation.succeeded", version + 3),
                 result_ref="receipt:after-checkpoint",
             )
+        plan = self.planner.inspect(self.database, task.contract.task_id)
+        self.assertEqual(plan.disposition, RecoveryDisposition.MANUAL_INTERVENTION)
+        self.assertEqual(plan.checkpoint_id, checkpoint.checkpoint_id)
+
+    def test_recovery_order_uses_event_sequence_not_wall_clock(self):
+        task, version = self.advance_to(self.make_task(), TaskState.CHECKPOINTING)
+        checkpoint = self.save_checkpoint(
+            task, version, created_at=datetime(2026, 1, 2, tzinfo=timezone.utc)
+        )
+        with self.database.transaction() as unit_of_work:
+            stored = unit_of_work.get_task(task.contract.task_id).task
+        self.prepare_operation(
+            stored,
+            sequence=version + 2,
+            created_at=datetime(2026, 1, 1, tzinfo=timezone.utc),
+        )
         plan = self.planner.inspect(self.database, task.contract.task_id)
         self.assertEqual(plan.disposition, RecoveryDisposition.MANUAL_INTERVENTION)
         self.assertEqual(plan.checkpoint_id, checkpoint.checkpoint_id)
