@@ -262,8 +262,18 @@ class PolicyRuntime:
         if request.requires_approval:
             if not request.approval_reference or self.approval_verifier is None:
                 raise PolicyDenied("required user approval cannot be verified")
-            if not self.approval_verifier(request.approval_reference, request):
-                raise PolicyDenied("user approval is invalid, expired or bound to another action")
+            try:
+                approval_valid = self.approval_verifier(
+                    request.approval_reference, request,
+                )
+            except Exception as exc:
+                raise PolicyDenied(
+                    "user approval verification failed closed",
+                ) from exc
+            if approval_valid is not True:
+                raise PolicyDenied(
+                    "user approval is invalid, expired or bound to another action",
+                )
 
     def _sign_decision(
         self,
