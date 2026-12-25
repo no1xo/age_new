@@ -301,6 +301,7 @@ class SQLiteUnitOfWork:
             AgentTransitionCause.TASK_DETACHED,
             AgentTransitionCause.TASK_BLOCKED,
             AgentTransitionCause.TASK_UNBLOCKED,
+            AgentTransitionCause.TASK_REQUEUED,
         }
         if cause in task_causes:
             if task_id is None:
@@ -341,6 +342,11 @@ class SQLiteUnitOfWork:
             elif cause is AgentTransitionCause.TASK_DETACHED:
                 if task_record.task.assigned_agent_id == agent.contract.agent_id:
                     raise ValueError("Task Runtime must detach or reassign the Task before the Agent transition")
+            elif cause is AgentTransitionCause.TASK_REQUEUED:
+                if task_record.task.state not in {TaskState.READY, TaskState.QUEUED}:
+                    raise ValueError("Task Runtime must requeue the Task before deactivating its Agent")
+                if task_record.task.assigned_agent_id != agent.contract.agent_id:
+                    raise ValueError("requeued Task must remain assigned to this Agent")
         if agent.state is AgentState.TERMINATED:
             active_tasks = self.connection.execute(
                 """
