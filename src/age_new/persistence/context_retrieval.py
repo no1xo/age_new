@@ -58,13 +58,18 @@ class ContextRetrievalEngine:
 
     @staticmethod
     def _snapshot_version(connection: sqlite3.Connection) -> str:
+        generation_id = connection.execute(
+            "SELECT generation_id FROM graph_projection_active WHERE singleton = 1"
+        ).fetchone()["generation_id"]
         nodes = connection.execute(
-            "SELECT COUNT(*) AS count, COALESCE(MAX(rowid), 0) AS max_rowid FROM graph_nodes"
+            "SELECT COUNT(*) AS count FROM graph_generation_nodes WHERE generation_id = ?",
+            (generation_id,),
         ).fetchone()
         edges = connection.execute(
-            "SELECT COUNT(*) AS count, COALESCE(MAX(rowid), 0) AS max_rowid FROM graph_edges"
+            "SELECT COUNT(*) AS count FROM graph_generation_edges WHERE generation_id = ?",
+            (generation_id,),
         ).fetchone()
-        return f"graph:n{nodes['count']}:{nodes['max_rowid']}:e{edges['count']}:{edges['max_rowid']}"
+        return f"graph:{generation_id}:n{nodes['count']}:e{edges['count']}"
 
     def retrieve(
         self, connection: sqlite3.Connection, request: ContextRetrievalRequest

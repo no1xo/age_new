@@ -10,9 +10,10 @@ from pathlib import Path
 from age_new.browser_ingress import (
     BrowserIngressError,
     BrowserObservationIngress,
+    BrowserObservationProjectionBuilder,
     create_browser_ingress_server,
 )
-from age_new.persistence import SQLiteDatabase
+from age_new.persistence import GraphProjectionRebuilder, SQLiteDatabase
 from age_new.domain.ids import AgentId, ConversationId, PageId, TabId, WorkspaceId
 from age_new.domain.agents import AgentState
 from age_new.agent_runtime import AgentRuntime, AgentScopeConflict
@@ -258,8 +259,11 @@ class BrowserObservationIngressTests(unittest.TestCase):
         next_payload["observed_at"] = datetime.now(timezone.utc).isoformat()
         self.accept(next_payload)
         with self.database.transaction() as unit:
+            generation_id = unit.graph.active_generation_id(unit.connection)
             count = unit.connection.execute(
-                "SELECT node_type, COUNT(*) AS n FROM graph_nodes GROUP BY node_type"
+                "SELECT node_type, COUNT(*) AS n FROM graph_generation_nodes "
+                "WHERE generation_id = ? GROUP BY node_type",
+                (generation_id,),
             ).fetchall()
             counts = {row["node_type"]: row["n"] for row in count}
             self.assertEqual(counts, {
@@ -270,7 +274,25 @@ class BrowserObservationIngressTests(unittest.TestCase):
                 2,
             )
 
-    def test_loopback_http_endpoint_accepts_only_configured_extension(self):
+        rebuilt = GraphProjectionRebuilder(self.database).rebuild(
+            BrowserObservationProjectionBuilder(), builder_version=1, page_size=1,
+        )
+        with self.database.transaction() as unit:
+            generation_id = unit.graph.active_generation_id(unit.connection)
+            rebuilt_counts = {
+                row["node_type"]: row["n"]
+                for row in unit.connection.execute(
+                    "SELECT node_type, COUNT(*) AS n FROM graph_generation_nodes "
+                    "WHERE generation_id = ? GROUP BY node_type",
+                    (generation_id,),
+                ).fetchall()
+            }
+        self.assertEqual(rebuilt.generation_id, generation_id)
+        self.assertEqual(rebuilt_counts, {
+            "Workspace": 1, "BrowserTab": 1, "Page": 1, "Observation": 2,
+        })
+
+    def test_loopback_http_ingress_persists_and_rebuilds_context_graph(self):
         server = create_browser_ingress_server(
             self.database,
             extension_id="a" * 32,
@@ -303,6 +325,93 @@ class BrowserObservationIngressTests(unittest.TestCase):
             server.shutdown()
             server.server_close()
             worker.join(timeout=3)
+
+        database_path = self.database.path
+        node_columns = (
+            "node_id, node_type, schema_version, canonical_ref, scope_type, "
+            "scope_id, created_at, observed_at, valid_from, valid_until, lifecycle_state"
+        )
+        edge_columns = (
+            "edge_id, edge_type, from_node, to_node, scope_type, scope_id, "
+            "schema_version, observed_at, source_ref, evidence_grade, valid_from, "
+            "valid_until, supersedes_edge_id, lifecycle_state"
+        )
+        with self.database.transaction() as unit:
+            event = unit.connection.execute(
+                "SELECT event_id, event_type FROM events WHERE event_type = ?",
+                ("browser.observation_received",),
+            ).fetchone()
+            self.assertIsNotNone(event)
+            self.assertEqual(event["event_type"], "browser.observation_received")
+            original_generation = unit.graph.active_generation_id(unit.connection)
+            original_nodes = tuple(
+                tuple(row) for row in unit.connection.execute(
+                    f"SELECT {node_columns} FROM graph_generation_nodes "
+                    "WHERE generation_id = ? ORDER BY node_id",
+                    (original_generation,),
+                ).fetchall()
+            )
+            original_edges = tuple(
+                tuple(row) for row in unit.connection.execute(
+                    f"SELECT {edge_columns} FROM graph_generation_edges "
+                    "WHERE generation_id = ? ORDER BY edge_id",
+                    (original_generation,),
+                ).fetchall()
+            )
+            self.assertEqual(len(original_nodes), 4)
+            self.assertEqual(len(original_edges), 3)
+            self.assertTrue(all(
+                row[8] == f"event:{event['event_id']}" for row in original_edges
+            ))
+
+        restarted_database = SQLiteDatabase(database_path)
+        restarted_database.initialize()
+        self.database = restarted_database
+        rebuilt = GraphProjectionRebuilder(restarted_database).rebuild(
+            BrowserObservationProjectionBuilder(), builder_version=1, page_size=1,
+        )
+
+        with restarted_database.transaction() as unit:
+            active_generation = unit.graph.active_generation_id(unit.connection)
+            self.assertEqual(active_generation, rebuilt.generation_id)
+            self.assertNotEqual(active_generation, original_generation)
+            rebuilt_nodes = tuple(
+                tuple(row) for row in unit.connection.execute(
+                    f"SELECT {node_columns} FROM graph_generation_nodes "
+                    "WHERE generation_id = ? ORDER BY node_id",
+                    (active_generation,),
+                ).fetchall()
+            )
+            rebuilt_edges = tuple(
+                tuple(row) for row in unit.connection.execute(
+                    f"SELECT {edge_columns} FROM graph_generation_edges "
+                    "WHERE generation_id = ? ORDER BY edge_id",
+                    (active_generation,),
+                ).fetchall()
+            )
+            self.assertEqual(rebuilt_nodes, original_nodes)
+            self.assertEqual(rebuilt_edges, original_edges)
+            receipt_count = unit.connection.execute(
+                "SELECT COUNT(*) FROM graph_generation_event_receipts "
+                "WHERE generation_id = ?",
+                (active_generation,),
+            ).fetchone()[0]
+            self.assertEqual(receipt_count, 1)
+            generation = unit.connection.execute(
+                "SELECT state, source_event_count, content_hash "
+                "FROM graph_projection_generations WHERE generation_id = ?",
+                (active_generation,),
+            ).fetchone()
+            self.assertEqual(generation["state"], "active")
+            self.assertEqual(generation["source_event_count"], 1)
+            self.assertTrue(generation["content_hash"])
+            self.assertEqual(
+                unit.connection.execute(
+                    "SELECT COUNT(*) FROM events WHERE event_type = ?",
+                    ("browser.observation_received",),
+                ).fetchone()[0],
+                1,
+            )
 
     def test_rejects_unknown_fields_and_invalid_session_identity(self):
         payload = dict(self.payload, untrusted_extra="value")

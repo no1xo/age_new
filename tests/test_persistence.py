@@ -91,7 +91,7 @@ class SQLitePersistenceTests(unittest.TestCase):
         self.assertIn("event_sequence", checkpoint_columns)
         self.assertIn("last_event_sequence", operation_columns)
         self.assertIsNotNone(sequence_index)
-        self.assertEqual(versions, 12)
+        self.assertEqual(versions, 13)
 
     def test_agent_migration_upgrades_existing_v8_database(self):
         legacy_path = Path(self.temp_dir.name) / "legacy-v8.sqlite3"
@@ -132,7 +132,7 @@ class SQLitePersistenceTests(unittest.TestCase):
                 "SELECT MAX(version) AS version FROM schema_migrations"
             ).fetchone()["version"]
         self.assertIn("agents", tables)
-        self.assertEqual(version, 12)
+        self.assertEqual(version, 13)
 
     def test_task_lease_migration_upgrades_existing_v9_database(self):
         legacy_path = Path(self.temp_dir.name) / "legacy-v9.sqlite3"
@@ -175,12 +175,12 @@ class SQLitePersistenceTests(unittest.TestCase):
         self.assertIn("task_leases", tables)
         self.assertIn("supervisor_inbox", tables)
         self.assertIn("resource_leases", tables)
-        self.assertEqual(version, 12)
+        self.assertEqual(version, 13)
 
     def test_migrations_are_idempotent(self):
         self.database.initialize()
         row = self.query_one("SELECT COUNT(*) AS count FROM schema_migrations")
-        self.assertEqual(row["count"], 12)
+        self.assertEqual(row["count"], 13)
 
     def test_domain_state_event_and_outbox_commit_together(self):
         task_id = TaskId.new()

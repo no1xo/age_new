@@ -74,8 +74,6 @@ class GraphProjectionBatch:
             raise TypeError("nodes must contain GraphNode values")
         if any(not isinstance(item, GraphEdge) for item in edges):
             raise TypeError("edges must contain GraphEdge values")
-        if not nodes and not edges:
-            raise ValueError("projection batch must contain at least one graph record")
         if len({item.node_id for item in nodes}) != len(nodes):
             raise ValueError("projection batch contains duplicate node IDs")
         if len({item.edge_id for item in edges}) != len(edges):
@@ -102,7 +100,14 @@ class GraphProjector:
     def __init__(self, repository: GraphRepository | None = None) -> None:
         self.repository = repository or GraphRepository()
 
-    def apply(self, connection: sqlite3.Connection, batch: GraphProjectionBatch) -> bool:
+    def apply(
+        self, connection: sqlite3.Connection, batch: GraphProjectionBatch, *,
+        generation_id: str | None = None,
+    ) -> bool:
+        """Apply to active and building generations, or one explicit replay target.
+
+        Empty batches are durable no-op receipts for events with no graph effect.
+        """
         if not isinstance(batch, GraphProjectionBatch):
             raise TypeError("batch must be GraphProjectionBatch")
         if not connection.in_transaction:
@@ -112,27 +117,66 @@ class GraphProjector:
         ).fetchone()
         if source is None:
             raise ValueError("projection source event must be committed in the same database")
-        existing = connection.execute(
-            """SELECT content_hash FROM graph_projection_receipts
-               WHERE event_id = ? AND projection_name = ? AND projection_version = ?""",
-            (str(batch.event_id), batch.projection_name, batch.projection_version),
-        ).fetchone()
-        if existing is not None:
-            if existing["content_hash"] != batch.content_hash:
-                raise GraphProjectionConflict("projection key already committed with different content")
-            return False
 
-        for node in batch.nodes:
-            self.repository.add_node(connection, node)
-        for edge in batch.edges:
-            self.repository.add_edge(connection, edge)
-        connection.execute(
-            """INSERT INTO graph_projection_receipts
-               (event_id, projection_name, projection_version, content_hash, projected_at)
-               VALUES (?, ?, ?, ?, ?)""",
-            (
-                str(batch.event_id), batch.projection_name, batch.projection_version,
-                batch.content_hash, datetime.now(timezone.utc).isoformat(),
-            ),
-        )
-        return True
+        if generation_id is None:
+            active = GraphRepository.active_generation_id(connection)
+            targets = [active]
+            targets.extend(
+                row["generation_id"] for row in connection.execute(
+                    "SELECT generation_id FROM graph_projection_generations "
+                    "WHERE state = 'building' ORDER BY generation_id"
+                ).fetchall()
+                if row["generation_id"] != active
+            )
+        else:
+            targets = [generation_id]
+
+        changed = False
+        for target in targets:
+            generation = connection.execute(
+                "SELECT state FROM graph_projection_generations WHERE generation_id = ?",
+                (target,),
+            ).fetchone()
+            if generation is None or generation["state"] not in {"active", "building"}:
+                raise ValueError("target projection generation is missing or not writable")
+
+            existing = connection.execute(
+                """SELECT content_hash FROM graph_generation_receipts
+                   WHERE generation_id = ? AND event_id = ?
+                     AND projection_name = ? AND projection_version = ?""",
+                (target, str(batch.event_id), batch.projection_name, batch.projection_version),
+            ).fetchone()
+            if existing is not None:
+                if existing["content_hash"] != batch.content_hash:
+                    raise GraphProjectionConflict(
+                        "projection key already committed with different content"
+                    )
+                continue
+
+            for node in batch.nodes:
+                self.repository.add_node(connection, node, generation_id=target)
+            for edge in batch.edges:
+                self.repository.add_edge(connection, edge, generation_id=target)
+            projected_at = datetime.now(timezone.utc).isoformat()
+            connection.execute(
+                """INSERT INTO graph_generation_receipts
+                   (generation_id, event_id, projection_name, projection_version,
+                    content_hash, projected_at)
+                   VALUES (?, ?, ?, ?, ?, ?)""",
+                (
+                    target, str(batch.event_id), batch.projection_name,
+                    batch.projection_version, batch.content_hash, projected_at,
+                ),
+            )
+            if target == "legacy-v1":
+                connection.execute(
+                    """INSERT INTO graph_projection_receipts
+                       (event_id, projection_name, projection_version, content_hash, projected_at)
+                       VALUES (?, ?, ?, ?, ?)""",
+                    (
+                        str(batch.event_id), batch.projection_name,
+                        batch.projection_version, batch.content_hash, projected_at,
+                    ),
+                )
+            changed = True
+        return changed

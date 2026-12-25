@@ -532,4 +532,183 @@ MIGRATIONS = (
             """,
         ),
     ),
+
+    Migration(
+        version=13,
+        migration_id="013_context_graph_projection_generations",
+        statements=(
+            """
+            CREATE TABLE graph_projection_generations (
+                generation_id TEXT PRIMARY KEY,
+                state TEXT NOT NULL CHECK (state IN ('building', 'active', 'retired')),
+                projection_name TEXT NOT NULL CHECK (length(trim(projection_name)) BETWEEN 1 AND 128),
+                builder_version INTEGER NOT NULL CHECK (builder_version >= 1),
+                started_at TEXT NOT NULL,
+                activated_at TEXT,
+                source_event_count INTEGER NOT NULL CHECK (source_event_count >= 0),
+                source_high_watermark INTEGER NOT NULL DEFAULT 0 CHECK (source_high_watermark >= 0),
+                content_hash TEXT,
+                CHECK (
+                    (state = 'active' AND activated_at IS NOT NULL)
+                    OR (state <> 'active')
+                )
+            )
+            """,
+            "CREATE UNIQUE INDEX graph_projection_one_active_generation_idx ON graph_projection_generations(state) WHERE state = 'active'",
+            "CREATE UNIQUE INDEX graph_projection_one_building_per_name_idx ON graph_projection_generations(projection_name) WHERE state = 'building'",
+            """
+            CREATE TABLE graph_projection_active (
+                singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+                generation_id TEXT NOT NULL,
+                FOREIGN KEY (generation_id) REFERENCES graph_projection_generations(generation_id) ON DELETE RESTRICT
+            )
+            """,
+            """
+            CREATE TABLE graph_generation_nodes (
+                generation_id TEXT NOT NULL,
+                node_id TEXT NOT NULL,
+                node_type TEXT NOT NULL,
+                schema_version INTEGER NOT NULL CHECK (schema_version >= 1),
+                canonical_ref TEXT NOT NULL CHECK (length(trim(canonical_ref)) > 0),
+                scope_type TEXT NOT NULL CHECK (scope_type IN ('agent_local', 'task', 'workspace', 'global')),
+                scope_id TEXT,
+                created_at TEXT NOT NULL,
+                observed_at TEXT NOT NULL,
+                valid_from TEXT,
+                valid_until TEXT,
+                lifecycle_state TEXT NOT NULL CHECK (lifecycle_state IN ('active', 'superseded', 'retracted', 'tombstoned')),
+                PRIMARY KEY (generation_id, node_id),
+                CHECK ((scope_type = 'global' AND scope_id IS NULL) OR (scope_type <> 'global' AND scope_id IS NOT NULL)),
+                CHECK (valid_from IS NULL OR valid_until IS NULL OR valid_until >= valid_from),
+                FOREIGN KEY (generation_id) REFERENCES graph_projection_generations(generation_id) ON DELETE RESTRICT
+            )
+            """,
+            "CREATE INDEX graph_generation_nodes_scope_idx ON graph_generation_nodes(generation_id, scope_type, scope_id, lifecycle_state, node_id)",
+            """
+            CREATE TABLE graph_generation_edges (
+                generation_id TEXT NOT NULL,
+                edge_id TEXT NOT NULL,
+                edge_type TEXT NOT NULL,
+                from_node TEXT NOT NULL,
+                to_node TEXT NOT NULL,
+                scope_type TEXT NOT NULL CHECK (scope_type IN ('agent_local', 'task', 'workspace', 'global')),
+                scope_id TEXT,
+                schema_version INTEGER NOT NULL CHECK (schema_version >= 1),
+                observed_at TEXT NOT NULL,
+                source_ref TEXT NOT NULL CHECK (length(trim(source_ref)) > 0),
+                evidence_grade TEXT NOT NULL CHECK (length(trim(evidence_grade)) > 0),
+                valid_from TEXT,
+                valid_until TEXT,
+                supersedes_edge_id TEXT,
+                lifecycle_state TEXT NOT NULL CHECK (lifecycle_state IN ('active', 'superseded', 'retracted', 'tombstoned')),
+                PRIMARY KEY (generation_id, edge_id),
+                CHECK ((scope_type = 'global' AND scope_id IS NULL) OR (scope_type <> 'global' AND scope_id IS NOT NULL)),
+                CHECK (valid_from IS NULL OR valid_until IS NULL OR valid_until >= valid_from),
+                FOREIGN KEY (generation_id, from_node) REFERENCES graph_generation_nodes(generation_id, node_id) ON DELETE RESTRICT,
+                FOREIGN KEY (generation_id, to_node) REFERENCES graph_generation_nodes(generation_id, node_id) ON DELETE RESTRICT,
+                FOREIGN KEY (generation_id, supersedes_edge_id) REFERENCES graph_generation_edges(generation_id, edge_id) ON DELETE RESTRICT
+            )
+            """,
+            "CREATE INDEX graph_generation_edges_from_idx ON graph_generation_edges(generation_id, from_node, lifecycle_state, edge_id)",
+            "CREATE INDEX graph_generation_edges_to_idx ON graph_generation_edges(generation_id, to_node, lifecycle_state, edge_id)",
+            """
+            CREATE TABLE graph_generation_receipts (
+                generation_id TEXT NOT NULL,
+                event_id TEXT NOT NULL,
+                projection_name TEXT NOT NULL CHECK (length(trim(projection_name)) BETWEEN 1 AND 128),
+                projection_version INTEGER NOT NULL CHECK (projection_version >= 1),
+                content_hash TEXT NOT NULL CHECK (length(content_hash) = 64),
+                projected_at TEXT NOT NULL,
+                PRIMARY KEY (generation_id, event_id, projection_name, projection_version),
+                FOREIGN KEY (generation_id) REFERENCES graph_projection_generations(generation_id) ON DELETE RESTRICT,
+                FOREIGN KEY (event_id) REFERENCES events(event_id) ON DELETE RESTRICT
+            )
+            """,
+            "CREATE INDEX graph_generation_receipts_event_idx ON graph_generation_receipts(generation_id, event_id)",
+            """
+            CREATE TABLE graph_generation_event_receipts (
+                generation_id TEXT NOT NULL,
+                event_id TEXT NOT NULL,
+                projection_hash TEXT NOT NULL CHECK (length(projection_hash) = 64),
+                processed_at TEXT NOT NULL,
+                PRIMARY KEY (generation_id, event_id),
+                FOREIGN KEY (generation_id) REFERENCES graph_projection_generations(generation_id) ON DELETE RESTRICT,
+                FOREIGN KEY (event_id) REFERENCES events(event_id) ON DELETE RESTRICT
+            )
+            """,
+            """
+            CREATE TRIGGER graph_generation_event_receipts_append_only_update
+            BEFORE UPDATE ON graph_generation_event_receipts
+            BEGIN SELECT RAISE(ABORT, 'graph generation event receipts are append-only'); END
+            """,
+            """
+            CREATE TRIGGER graph_generation_event_receipts_append_only_delete
+            BEFORE DELETE ON graph_generation_event_receipts
+            BEGIN SELECT RAISE(ABORT, 'graph generation event receipts are append-only'); END
+            """,
+            "INSERT INTO graph_projection_generations (generation_id, state, projection_name, builder_version, started_at, activated_at, source_event_count, source_high_watermark) VALUES ('legacy-v1', 'active', 'context-graph', 1, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), (SELECT COUNT(*) FROM events), COALESCE((SELECT MAX(rowid) FROM events), 0))",
+            "INSERT INTO graph_projection_active (singleton, generation_id) VALUES (1, 'legacy-v1')",
+            """
+            INSERT INTO graph_generation_nodes (
+                generation_id, node_id, node_type, schema_version, canonical_ref,
+                scope_type, scope_id, created_at, observed_at, valid_from,
+                valid_until, lifecycle_state
+            )
+            SELECT 'legacy-v1', node_id, node_type, schema_version, canonical_ref,
+                   scope_type, scope_id, created_at, observed_at, valid_from,
+                   valid_until, lifecycle_state
+            FROM graph_nodes
+            """,
+            """
+            INSERT INTO graph_generation_edges (
+                generation_id, edge_id, edge_type, from_node, to_node, scope_type,
+                scope_id, schema_version, observed_at, source_ref, evidence_grade,
+                valid_from, valid_until, supersedes_edge_id, lifecycle_state
+            )
+            SELECT 'legacy-v1', edge_id, edge_type, from_node, to_node, scope_type,
+                   scope_id, schema_version, observed_at, source_ref, evidence_grade,
+                   valid_from, valid_until, supersedes_edge_id, lifecycle_state
+            FROM graph_edges
+            """,
+            """
+            INSERT INTO graph_generation_receipts (
+                generation_id, event_id, projection_name, projection_version,
+                content_hash, projected_at
+            )
+            SELECT 'legacy-v1', event_id, projection_name, projection_version,
+                   content_hash, projected_at
+            FROM graph_projection_receipts
+            """,
+            """
+            CREATE TRIGGER graph_generation_nodes_append_only_update
+            BEFORE UPDATE ON graph_generation_nodes
+            BEGIN SELECT RAISE(ABORT, 'graph generation nodes are append-only'); END
+            """,
+            """
+            CREATE TRIGGER graph_generation_nodes_append_only_delete
+            BEFORE DELETE ON graph_generation_nodes
+            BEGIN SELECT RAISE(ABORT, 'graph generation nodes are append-only'); END
+            """,
+            """
+            CREATE TRIGGER graph_generation_edges_append_only_update
+            BEFORE UPDATE ON graph_generation_edges
+            BEGIN SELECT RAISE(ABORT, 'graph generation edges are append-only'); END
+            """,
+            """
+            CREATE TRIGGER graph_generation_edges_append_only_delete
+            BEFORE DELETE ON graph_generation_edges
+            BEGIN SELECT RAISE(ABORT, 'graph generation edges are append-only'); END
+            """,
+            """
+            CREATE TRIGGER graph_generation_receipts_append_only_update
+            BEFORE UPDATE ON graph_generation_receipts
+            BEGIN SELECT RAISE(ABORT, 'graph generation receipts are append-only'); END
+            """,
+            """
+            CREATE TRIGGER graph_generation_receipts_append_only_delete
+            BEFORE DELETE ON graph_generation_receipts
+            BEGIN SELECT RAISE(ABORT, 'graph generation receipts are append-only'); END
+            """,
+        ),
+    ),
 )
