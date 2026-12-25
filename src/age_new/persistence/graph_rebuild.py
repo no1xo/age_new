@@ -57,7 +57,7 @@ class GraphProjectionRebuilder:
         if isinstance(page_size, bool) or not isinstance(page_size, int) or not 1 <= page_size <= 1_000:
             raise ValueError("page_size must be between 1 and 1000")
 
-    def is_current(self) -> bool:
+    def is_current(self, *, builder_version: int | null = None) -> bool:
         """Return whether the active generation covers the complete Event Store watermark.
 
         A missing digest or incomplete event-receipt set forces a rebuild, including
@@ -66,7 +66,8 @@ class GraphProjectionRebuilder:
         with self.database.transaction() as uow:
             connection = uow.connection
             generation = connection.execute(
-                """SELECT g.source_event_count, g.source_high_watermark, g.content_hash
+                """SELECT g.source_event_count, g.source_high_watermark, g.content_hash,
+                          g.builder_version
                    FROM graph_projection_active AS a
                    JOIN graph_projection_generations AS g
                      ON g.generation_id = a.generation_id
@@ -87,6 +88,10 @@ class GraphProjectionRebuilder:
             ).fetchone()
             return (
                 generation["content_hash"] is not None
+                and (
+                    builder_version is None
+                    or generation["builder_version"] == builder_version
+                )
                 and generation["source_event_count"] == event_state["count"]
                 and generation["source_high_watermark"] == event_state["watermark"]
                 and receipt_state["count"] == event_state["count"]
