@@ -31,11 +31,11 @@ class DurableAgentRepositoryTests(unittest.TestCase):
         self.temp_dir.cleanup()
 
     @staticmethod
-    def event(agent, event_type, *, task_id=None):
+    def event(agent, event_type, *, task_id=None, sequence=None):
         contract = agent.contract
         return DomainEvent.now(
             event_type=event_type,
-            sequence=agent.version,
+            sequence=sequence if sequence is not None else agent.version,
             payload={"state": agent.state.value, "version": agent.version},
             workspace_id=contract.workspace_id,
             tab_id=contract.tab_id,
@@ -106,7 +106,7 @@ class DurableAgentRepositoryTests(unittest.TestCase):
             task_id=task_id,
             at=self.now + timedelta(seconds=1),
         )
-        event = self.event(active, "agent.state_changed", task_id=task_id)
+        event = self.event(active, "agent.state_changed", task_id=task_id, sequence=6)
         with self.database.transaction() as unit_of_work:
             record = unit_of_work.update_agent(
                 active, event, expected_version=1,
@@ -129,7 +129,7 @@ class DurableAgentRepositoryTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "assign the Task to this Agent"):
             with self.database.transaction() as unit_of_work:
                 unit_of_work.update_agent(
-                    active, self.event(active, "agent.state_changed", task_id=task_id),
+                    active, self.event(active, "agent.state_changed", task_id=task_id, sequence=6),
                     expected_version=1, cause=AgentTransitionCause.TASK_ASSIGNED,
                     task_id=task_id,
                 )
@@ -146,14 +146,14 @@ class DurableAgentRepositoryTests(unittest.TestCase):
         )
         with self.database.transaction() as unit_of_work:
             unit_of_work.update_agent(
-                active, self.event(active, "agent.state_changed", task_id=task_id),
+                active, self.event(active, "agent.state_changed", task_id=task_id, sequence=6),
                 expected_version=1, cause=AgentTransitionCause.TASK_ASSIGNED,
                 task_id=task_id,
             )
         with self.assertRaises(AgentConcurrencyConflict):
             with self.database.transaction() as unit_of_work:
                 unit_of_work.update_agent(
-                    active, self.event(active, "agent.state_changed", task_id=task_id),
+                    active, self.event(active, "agent.state_changed", task_id=task_id, sequence=6),
                     expected_version=1, cause=AgentTransitionCause.TASK_ASSIGNED,
                     task_id=task_id,
                 )
@@ -174,7 +174,7 @@ class DurableAgentRepositoryTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             with self.database.transaction() as unit_of_work:
                 unit_of_work.update_agent(
-                    forged, self.event(forged, "agent.state_changed", task_id=task_id),
+                    forged, self.event(forged, "agent.state_changed", task_id=task_id, sequence=6),
                     expected_version=1, cause=AgentTransitionCause.TAB_REOPENED,
                     task_id=task_id,
                 )
