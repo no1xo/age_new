@@ -12,7 +12,7 @@ from age_new.domain import (
 from age_new.domain.leases import LeaseStatus
 from age_new.persistence import SQLiteDatabase
 from age_new.task_assignment import (
-    AgentUnavailable, TaskAssignmentDeadlineExpired,
+    AgentUnavailable, TaskAlreadyOwned, TaskAssignmentDeadlineExpired,
     TaskAssignmentService, TaskNotAdmissible,
 )
 
