@@ -112,18 +112,20 @@ class GraphProjectionRebuilder:
     def _project_missing(
         self, generation_id: str, *, builder: ProjectionBuilder, page_size: int,
     ) -> None:
+        """Replay the full ordered event stream to reconstruct stateful builders.
+
+        Existing candidate receipts are verified, not blindly skipped. This lets a
+        deterministic stateful builder reconstruct its in-memory state after restart.
+        """
         from .event_store import EventStore
 
+        last_rowid = 0
         while True:
             with self.database.transaction() as uow:
                 rows = uow.connection.execute(
-                    """SELECT e.* FROM events e
-                       LEFT JOIN graph_generation_event_receipts r
-                         ON r.generation_id = ? AND r.event_id = e.event_id
-                       WHERE r.event_id IS NULL
-                       ORDER BY e.rowid ASC
-                       LIMIT ?""",
-                    (generation_id, page_size),
+                    """SELECT rowid AS event_rowid, * FROM events
+                       WHERE rowid > ? ORDER BY rowid ASC LIMIT ?""",
+                    (last_rowid, page_size),
                 ).fetchall()
                 if not rows:
                     return
@@ -160,31 +162,45 @@ class GraphProjectionRebuilder:
                            WHERE generation_id = ? AND event_id = ?""",
                         (generation_id, str(event.event_id)),
                     ).fetchall()
-                    for receipt in existing:
-                        key = (receipt["projection_name"], receipt["projection_version"])
-                        if expected.get(key) != receipt["content_hash"]:
-                            raise GraphProjectionConflict(
-                                "live dual-written projection differs from the rebuild builder"
-                            )
-                    for batch in batches:
-                        uow.graph_projector.apply(
-                            uow.connection, batch, generation_id=generation_id,
+                    existing_hashes = {
+                        (receipt["projection_name"], receipt["projection_version"]):
+                        receipt["content_hash"] for receipt in existing
+                    }
+                    if any(expected.get(key) != digest for key, digest in existing_hashes.items()):
+                        raise GraphProjectionConflict(
+                            "live dual-written projection differs from the rebuild builder"
                         )
 
-                    projection_material = "\n".join(
+                    marker = uow.connection.execute(
+                        """SELECT projection_hash FROM graph_generation_event_receipts
+                           WHERE generation_id = ? AND event_id = ?""",
+                        (generation_id, str(event.event_id)),
+                    ).fetchone()
+                    projection_material = "\\n".join(
                         f"{name}:{version}:{digest}"
                         for (name, version), digest in sorted(expected.items())
                     ).encode("utf-8")
                     projection_hash = sha256(projection_material).hexdigest()
-                    uow.connection.execute(
-                        """INSERT INTO graph_generation_event_receipts (
-                            generation_id, event_id, projection_hash, processed_at
-                        ) VALUES (?, ?, ?, ?)""",
-                        (
-                            generation_id, str(event.event_id), projection_hash,
-                            datetime.now(timezone.utc).isoformat(),
-                        ),
-                    )
+                    if marker is not None:
+                        if marker["projection_hash"] != projection_hash or existing_hashes != expected:
+                            raise GraphProjectionConflict(
+                                "previously completed event projection no longer matches its builder"
+                            )
+                    else:
+                        for batch in batches:
+                            uow.graph_projector.apply(
+                                uow.connection, batch, generation_id=generation_id,
+                            )
+                        uow.connection.execute(
+                            """INSERT INTO graph_generation_event_receipts (
+                                generation_id, event_id, projection_hash, processed_at
+                            ) VALUES (?, ?, ?, ?)""",
+                            (
+                                generation_id, str(event.event_id), projection_hash,
+                                datetime.now(timezone.utc).isoformat(),
+                            ),
+                        )
+                    last_rowid = row["event_rowid"]
 
     def _activate(
         self, generation_id: str, *, projection_name: str,
