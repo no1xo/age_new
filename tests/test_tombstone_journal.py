@@ -85,6 +85,66 @@ class TombstoneJournalTests(unittest.TestCase):
         with self.assertRaises(TombstoneJournalError):
             self.journal.read_all()
 
+    def test_replay_restores_full_tombstone_event_and_outbox_idempotently(self):
+        database = SQLiteDatabase(Path(self.temp_dir.name) / "restored" / "state.sqlite3")
+        database.path.parent.mkdir()
+        database.initialize()
+        self.journal.append(
+            self.record, self.event, outbox_destinations=("graph-projection",),
+        )
+
+        self.assertEqual(replay_tombstone_journal(database, self.journal), 1)
+        self.assertEqual(replay_tombstone_journal(database, self.journal), 1)
+        with database.transaction() as uow:
+            self.assertIsNone(uow.memories.get_latest(uow.connection, self.record.memory_id))
+            self.assertEqual(
+                uow.memories.get_latest(
+                    uow.connection, self.record.memory_id, include_tombstoned=True,
+                ),
+                self.record,
+            )
+            self.assertEqual(uow.events.get(uow.connection, self.event.event_id), self.event)
+            pending = uow.outbox.list_pending(uow.connection)
+            self.assertEqual(len(pending), 1)
+            self.assertEqual(pending[0].destination, "graph-projection")
+
+    def test_delete_memory_journals_before_database_commit(self):
+        database_dir = Path(self.temp_dir.name) / "database"
+        journal_dir = Path(self.temp_dir.name) / "journal"
+        database_dir.mkdir()
+        journal_dir.mkdir()
+        journal = TombstoneJournal(journal_dir / "tombstones.jsonl")
+        journal.initialize()
+        database = SQLiteDatabase(
+            database_dir / "state.sqlite3", tombstone_journal=journal,
+        )
+        database.initialize()
+        with database.transaction() as uow:
+            uow.memories.append(uow.connection, replace(
+                self.record, record_version=1, status=MemoryStatus.ACTIVE,
+                claim="live", idempotency_key="initial-memory",
+            ))
+        with self.assertRaisesRegex(RuntimeError, "abort after journal"):
+            with database.transaction() as uow:
+                deleted = uow.delete_memory(
+                    self.record.memory_id, at=self.now, reason="user request",
+                    outbox_destinations=("graph-projection",),
+                )
+                self.assertEqual(deleted.status, MemoryStatus.TOMBSTONED)
+                raise RuntimeError("abort after journal")
+        self.assertEqual(len(journal.read_all()), 1)
+        with database.transaction() as uow:
+            self.assertIsNone(uow.memories.get_latest(uow.connection, self.record.memory_id))
+        self.assertEqual(replay_tombstone_journal(database, journal), 1)
+        with database.transaction() as uow:
+            self.assertIsNone(uow.memories.get_latest(uow.connection, self.record.memory_id))
+            self.assertEqual(
+                uow.memories.get_latest(
+                    uow.connection, self.record.memory_id, include_tombstoned=True,
+                ).status,
+                MemoryStatus.TOMBSTONED,
+            )
+
     def test_journal_requires_absolute_path_and_matching_event(self):
         with self.assertRaises(ValueError):
             TombstoneJournal("relative.jsonl")
