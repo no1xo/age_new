@@ -175,9 +175,12 @@ class SQLiteDatabase:
                 connection, tombstone_journal=self.tombstone_journal,
             )
             yield unit_of_work
-            if unit_of_work._tombstone_journal_failed:
+            if unit_of_work._tombstone_journal_failed or (
+                unit_of_work._tombstone_journal_pending
+                and not unit_of_work._tombstone_journal_complete
+            ):
                 raise TombstoneJournalError(
-                    "tombstone journal append failed; transaction cannot commit"
+                    "tombstone journal operation is incomplete; transaction cannot commit"
                 )
             connection.commit()
         except BaseException:
@@ -215,6 +218,7 @@ class SQLiteUnitOfWork:
         self.tombstone_journal = tombstone_journal
         self._tombstone_journal_pending = False
         self._tombstone_journal_failed = False
+        self._tombstone_journal_complete = False
         self.events = EventStore()
         self.graph = GraphRepository()
         self.graph_projector = GraphProjector(self.graph)
@@ -392,6 +396,7 @@ class SQLiteUnitOfWork:
         self.memories.append(self.connection, tombstone)
         self.events.append(self.connection, event)
         self._enqueue_destinations(event.event_id, outbox_destinations)
+        self._tombstone_journal_complete = True
         return tombstone
 
     @staticmethod
