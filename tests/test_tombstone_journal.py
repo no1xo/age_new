@@ -214,6 +214,46 @@ class TombstoneJournalTests(unittest.TestCase):
             self.assertEqual(tombstone.status, MemoryStatus.TOMBSTONED)
             self.assertEqual(len(uow.outbox.list_pending(uow.connection)), 1)
 
+    def test_restore_does_not_publish_when_journal_verification_fails(self):
+        database_dir = Path(self.temp_dir.name) / "failed-live-db"
+        journal_dir = Path(self.temp_dir.name) / "failed-durable-journal"
+        backup_dir = Path(self.temp_dir.name) / "failed-backups"
+        restore_dir = Path(self.temp_dir.name) / "failed-restored"
+        for directory in (database_dir, journal_dir, backup_dir, restore_dir):
+            directory.mkdir()
+        journal = TombstoneJournal(journal_dir / "tombstones.jsonl")
+        journal.initialize()
+        database = SQLiteDatabase(
+            database_dir / "live.sqlite3", tombstone_journal=journal,
+        )
+        database.initialize()
+        live_record = replace(
+            self.record, record_version=1, status=MemoryStatus.ACTIVE,
+            claim="live", idempotency_key="pre-backup-memory-failed-restore",
+        )
+        with database.transaction() as uow:
+            uow.memories.append(uow.connection, live_record)
+        backup = backup_dir / "before-delete.sqlite3"
+        create_sqlite_backup(database, backup, retention_class="test")
+        with database.transaction() as uow:
+            uow.delete_memory(
+                live_record.memory_id, at=self.now, reason="user request",
+                outbox_destinations=("graph-projection",),
+            )
+
+        journal_bytes = journal.path.read_bytes()
+        self.assertIn(b"memory.tombstoned", journal_bytes)
+        journal.path.write_bytes(journal_bytes.replace(
+            b"memory.tombstoned", b"memory.tampered",
+        ))
+        restored_path = restore_dir / "must-not-publish.sqlite3"
+        with self.assertRaises(TombstoneJournalError):
+            restore_sqlite_backup_with_tombstone_replay(
+                backup, restored_path, tombstone_journal=journal,
+            )
+        self.assertFalse(restored_path.exists())
+        self.assertEqual(tuple(restore_dir.iterdir()), ())
+
     def test_journal_requires_absolute_path_and_matching_event(self):
         with self.assertRaises(ValueError):
             TombstoneJournal("relative.jsonl")
