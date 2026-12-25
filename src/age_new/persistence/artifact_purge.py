@@ -163,7 +163,6 @@ class ArtifactPurgeWorker:
         reference = ArtifactRef(sha256, byte_size)
         with self.database.transaction() as unit:
             connection = unit.connection
-            ArtifactMaintenanceLock.assert_unlocked(connection)
             job = connection.execute(
                 "SELECT state FROM artifact_purge_jobs WHERE job_id = ? AND sha256 = ?",
                 (job_id, sha256),
