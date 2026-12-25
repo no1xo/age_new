@@ -9,6 +9,7 @@ from age_new.domain.events import DomainEvent
 from age_new.domain.ids import EventId, TaskId
 from age_new.domain.tasks import TaskState
 from age_new.persistence.database import SQLiteDatabase
+from age_new.task_cancellation import TaskCancellationRegistry
 from age_new.persistence.recovery import RecoveryDisposition, RecoveryPlanner
 from age_new.persistence.supervisor_inbox import (
     SupervisorAction,
@@ -58,6 +59,7 @@ class TaskSupervisor:
         *,
         graph_resolver: TaskGraphResolver | None = None,
         recovery_planner: RecoveryPlanner | None = None,
+        cancellation_registry: TaskCancellationRegistry | None = None,
         clock=None,
     ) -> None:
         if not callable(getattr(database, "transaction", None)):
@@ -65,6 +67,11 @@ class TaskSupervisor:
         self.database = database
         self.graph_resolver = graph_resolver or TaskGraphResolver()
         self.recovery_planner = recovery_planner or RecoveryPlanner()
+        if cancellation_registry is not None and not isinstance(
+            cancellation_registry, TaskCancellationRegistry,
+        ):
+            raise TypeError("cancellation_registry must be TaskCancellationRegistry or None")
+        self.cancellation_registry = cancellation_registry
         self.clock = clock or (lambda: datetime.now(timezone.utc))
 
     def handle_event(self, event_id: EventId) -> SupervisorResult:
@@ -120,6 +127,14 @@ class TaskSupervisor:
                 now,
             )
             self._reconcile_agent(unit_of_work, task_record, now)
+            if (
+                self.cancellation_registry is not None
+                and task.state not in self._EXECUTION_STATES
+            ):
+                self.cancellation_registry.cancel(
+                    task.contract.task_id,
+                    reason=f"task_state_{task.state.name.lower()}",
+                )
             decision = SupervisorDecision(
                 event_id=event.event_id,
                 task_id=task.contract.task_id,
