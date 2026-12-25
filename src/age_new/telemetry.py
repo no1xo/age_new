@@ -21,6 +21,17 @@ class TelemetryKind(StrEnum):
     CONTEXT_COMPILATION_FAILED = "context_compilation_failed"
     CACHE_HIT = "cache_hit"
     CACHE_MISS = "cache_miss"
+    INFERENCE_ADMITTED = "inference_admitted"
+    QUEUE_ENQUEUED = "queue_enqueued"
+    QUEUE_CLAIMED = "queue_claimed"
+    QUEUE_CANCELLED = "queue_cancelled"
+    QUEUE_EXPIRED = "queue_expired"
+    QUEUE_REJECTED = "queue_rejected"
+    IDEMPOTENCY_REPLAY = "idempotency_replay"
+    IDEMPOTENCY_CONFLICT = "idempotency_conflict"
+    IDEMPOTENCY_IN_PROGRESS = "idempotency_in_progress"
+    IDEMPOTENCY_OUTCOME_UNKNOWN = "idempotency_outcome_unknown"
+    IDEMPOTENCY_SAFE_RETRY = "idempotency_safe_retry"
 
 
 @dataclass(frozen=True, slots=True)
@@ -40,6 +51,9 @@ class TelemetryEvent:
     omitted_segment_count: int | None = None
     retry_attempt: int | None = None
     retry_delay_ms: int | None = None
+    queue_wait_ms: int | None = None
+    queue_depth: int | None = None
+    active_concurrency: int | None = None
     quota_dimension: str | None = None
     error_code: str | None = None
     budget_overrun: bool | None = None
@@ -65,6 +79,7 @@ class TelemetryEvent:
             "duration_ms", "estimated_input_tokens", "reserved_output_tokens",
             "provider_input_tokens", "provider_output_tokens", "context_segment_count",
             "context_source_count", "omitted_segment_count", "retry_attempt", "retry_delay_ms",
+            "queue_wait_ms", "queue_depth", "active_concurrency",
         ):
             value = getattr(self, name)
             if value is not None and (
