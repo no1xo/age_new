@@ -9,7 +9,7 @@ from uuid import uuid4
 from age_new.artifacts import ArtifactPurgeStorage, ArtifactRef
 
 from .artifact_retention import ArtifactRetentionEvaluator
-from .artifact_maintenance import ArtifactMaintenanceLock
+from .artifact_maintenance import ArtifactMaintenanceError, ArtifactMaintenanceLock
 
 
 class ArtifactPurgeError(RuntimeError):
@@ -75,6 +75,9 @@ class ArtifactPurgeWorker:
         ):
             raise ValueError("now must be a timezone-aware datetime")
         evaluation_time = evaluation_time.astimezone(timezone.utc)
+
+        if self.maintenance_lock.current_owner() is not None:
+            raise ArtifactMaintenanceError('artifact restore maintenance lock is held')
 
         newly_claimed = 0
         with self.database.transaction() as unit:
