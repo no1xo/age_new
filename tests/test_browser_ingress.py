@@ -2,6 +2,7 @@ import json
 import tempfile
 import threading
 import unittest
+import urllib.error
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
@@ -437,6 +438,61 @@ class BrowserObservationIngressTests(unittest.TestCase):
         self.assertEqual(len(agents), 1)
         self.assertEqual(agents[0].agent.state, AgentState.SUSPENDED)
 
+
+
+    def test_http_stale_observation_and_stale_tab_close_have_distinct_error_codes(self):
+        observation = self.accept()
+        server = create_browser_ingress_server(
+            self.database,
+            extension_id="a" * 32,
+            pairing_token="pairing-token-" + "b" * 48,
+            workspace_id=WorkspaceId("workspace-test"),
+            port=0,
+        )
+        worker = threading.Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        try:
+            base_url = f"http://127.0.0.1:{server.server_address[1]}"
+            headers = {
+                "Content-Type": "application/json",
+                "Origin": "chrome-extension://" + "a" * 32,
+                "Authorization": "Bearer " + "pairing-token-" + "b" * 48,
+            }
+
+            stale_observation_request = urllib.request.Request(
+                base_url + "/v1/browser/observations",
+                data=json.dumps(self.payload).encode("utf-8"),
+                headers=headers,
+                method="POST",
+            )
+            with self.assertRaises(urllib.error.HTTPError) as observation_error:
+                urllib.request.urlopen(stale_observation_request, timeout=3)
+            self.assertEqual(observation_error.exception.code, 409)
+            self.assertEqual(
+                json.loads(observation_error.exception.read()),
+                {"error": "stale_observation"},
+            )
+
+            stale_close_request = urllib.request.Request(
+                base_url + "/v1/browser/tabs/closed",
+                data=json.dumps({
+                    "tab_id": str(observation.tab_id),
+                    "browser_session_id": "d" * 32,
+                }).encode("utf-8"),
+                headers=headers,
+                method="POST",
+            )
+            with self.assertRaises(urllib.error.HTTPError) as close_error:
+                urllib.request.urlopen(stale_close_request, timeout=3)
+            self.assertEqual(close_error.exception.code, 409)
+            self.assertEqual(
+                json.loads(close_error.exception.read()),
+                {"error": "stale_tab_close"},
+            )
+        finally:
+            server.shutdown()
+            server.server_close()
+            worker.join(timeout=3)
 
 
 if __name__ == "__main__":
