@@ -1,6 +1,6 @@
 # Artifact Store — Minimal Contract
 
-> **Status:** Contract specification only. No Artifact Store implementation, schema migration, storage adapter, or purge worker is included in this change.
+> **Status:** The immutable local-filesystem byte adapter is implemented in `age_new.artifacts`. The adapter requires an explicit absolute storage root and positive max-bytes limit. It does not authorize reads; the caller must first authorize the catalog owner/reference. The SQLite catalog/reference lifecycle, authorization integration, retention/purge worker, artifact-aware backup manifest, and restore integration remain unimplemented.
 >
 > **Authority:** This document refines the frozen requirements in [ARCHITECTURE.md](../ARCHITECTURE.md), especially the Persistence Layer, Event Store, Task Runtime, deletion, backup, and recovery contracts. It does not authorize new product scope.
 
