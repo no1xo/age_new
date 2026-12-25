@@ -1,13 +1,14 @@
 import tempfile
 import unittest
 from pathlib import Path
+from datetime import timedelta
 
 from age_new.agent_runtime import (
     AgentConfigurationConflict, AgentNotFound, AgentRuntime, AgentScopeConflict,
 )
 from age_new.domain import (
     AcceptanceCriterion, AgentId, AgentState, AgentTransitionCause, ConversationId, DomainEvent,
-    Task, TaskContract, TaskId, TabId, WorkspaceId,
+    Task, TaskContract, TaskId, TaskState, TabId, WorkspaceId,
 )
 from age_new.persistence import SQLiteDatabase
 
@@ -47,6 +48,22 @@ class AgentRuntimeTests(unittest.TestCase):
         )
         with self.database.transaction() as unit_of_work:
             unit_of_work.create_task(task, event)
+            current = task
+            for sequence, state in enumerate((
+                TaskState.PLANNED, TaskState.READY, TaskState.QUEUED, TaskState.ASSIGNED,
+            ), start=2):
+                current = current.transition(
+                    state, at=current.updated_at + timedelta(seconds=1),
+                )
+                unit_of_work.update_task(
+                    current,
+                    DomainEvent.now(
+                        event_type="task.state_changed", sequence=sequence,
+                        payload={"state": current.state.value},
+                        task_id=task_id, workspace_id=self.workspace_id,
+                    ),
+                    expected_version=sequence - 1,
+                )
         return task_id
 
     def test_primary_agent_is_created_on_conversation_and_reused_idempotently(self):
@@ -95,6 +112,28 @@ class AgentRuntimeTests(unittest.TestCase):
         task_id = self.create_assigned_task(agent.agent.contract.agent_id)
         active = self.runtime.activate_for_task(agent.agent.contract.agent_id, task_id)
         self.assertEqual(active.agent.state, AgentState.ACTIVE)
+        with self.database.transaction() as unit_of_work:
+            task = unit_of_work.get_task(task_id).task
+            running = task.transition(TaskState.RUNNING)
+            unit_of_work.update_task(
+                running,
+                DomainEvent.now(
+                    event_type="task.state_changed", sequence=6,
+                    payload={"state": running.state.value},
+                    task_id=task_id, workspace_id=self.workspace_id,
+                ),
+                expected_version=5,
+            )
+            waiting = running.transition(TaskState.WAITING_USER)
+            unit_of_work.update_task(
+                waiting,
+                DomainEvent.now(
+                    event_type="task.state_changed", sequence=7,
+                    payload={"state": waiting.state.value},
+                    task_id=task_id, workspace_id=self.workspace_id,
+                ),
+                expected_version=6,
+            )
         dormant = self.runtime.return_to_dormant(
             agent.agent.contract.agent_id, task_id,
             cause=AgentTransitionCause.TASK_WAITING,
