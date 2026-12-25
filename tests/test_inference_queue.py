@@ -63,9 +63,9 @@ class InferenceQueueTests(unittest.TestCase):
         )
 
     def test_priority_classes_select_highest_first(self):
-        self.enqueue("low", priority=InferencePriority.LOW)
-        self.enqueue("normal", priority=InferencePriority.NORMAL)
-        self.enqueue("critical", priority=InferencePriority.CRITICAL)
+        self.enqueue("low", scope="task-low", priority=InferencePriority.LOW)
+        self.enqueue("normal", scope="task-normal", priority=InferencePriority.NORMAL)
+        self.enqueue("critical", scope="task-critical", priority=InferencePriority.CRITICAL)
         self.assertEqual(self.queue.claim_next().request.request_ref, "critical")
         self.assertEqual(self.queue.claim_next().request.request_ref, "normal")
         self.assertEqual(self.queue.claim_next().request.request_ref, "low")
