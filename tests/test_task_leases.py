@@ -380,5 +380,42 @@ class TaskLeaseManagerTests(unittest.TestCase):
             self.manager.validate(lease.lease_id, lease.fencing_token)
 
 
+    def test_expire_due_closes_only_expired_leases_and_emits_outbox_event(self):
+        lease = self.acquire(ttl_seconds=2).lease
+        self.clock.advance(3)
+        expired = self.manager.expire_due(
+            limit=1, outbox_destinations=("task-supervisor",),
+        )
+        self.assertEqual(len(expired), 1)
+        self.assertEqual(expired[0].lease.lease_id, lease.lease_id)
+        self.assertEqual(expired[0].lease.status, LeaseStatus.EXPIRED)
+        with self.database.transaction() as unit_of_work:
+            events = unit_of_work.events.list_for_task(
+                unit_of_work.connection, self.task_id,
+            )
+            outbox = unit_of_work.connection.execute(
+                "SELECT status FROM outbox WHERE event_id = ? AND destination = ?",
+                (str(events[-1].event_id), "task-supervisor"),
+            ).fetchone()
+        self.assertEqual(events[-1].event_type, "task.lease_expired")
+        self.assertEqual(outbox["status"], "pending")
+        with self.assertRaises(StaleTaskLease):
+            self.manager.validate(lease.lease_id, lease.fencing_token)
+        self.assertEqual(self.manager.expire_due(), ())
+
+    def test_expire_due_does_not_expire_unexpired_lease(self):
+        lease = self.acquire(ttl_seconds=30).lease
+        self.assertEqual(self.manager.expire_due(), ())
+        self.assertEqual(
+            self.manager.validate(lease.lease_id, lease.fencing_token).lease.status,
+            LeaseStatus.ACTIVE,
+        )
+
+    def test_expire_due_batch_limit_is_bounded(self):
+        for invalid in (0, -1, 1001, True, 1.5):
+            with self.subTest(limit=invalid):
+                with self.assertRaises(ValueError):
+                    self.manager.expire_due(limit=invalid)
+
 if __name__ == "__main__":
     unittest.main()
