@@ -1,0 +1,154 @@
+import tempfile
+import unittest
+from datetime import datetime, timezone
+from pathlib import Path
+
+from age_new.domain import (
+    AcceptanceCriterion, DomainEvent, Task, TaskContract, TaskId,
+    TaskState, WorkflowId, WorkspaceId,
+)
+from age_new.persistence import SQLiteDatabase, SupervisorAction
+from age_new.task_supervisor import TaskSupervisor
+
+
+class TaskSupervisorTests(unittest.TestCase):
+    def setUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.database = SQLiteDatabase(Path(self.temp_dir.name) / "supervisor.sqlite3")
+        self.database.initialize()
+        self.workspace_id = WorkspaceId("workspace-1")
+        self.workflow_id = WorkflowId("workflow-1")
+        self.now = datetime.now(timezone.utc)
+        self.supervisor = TaskSupervisor(
+            self.database, clock=lambda: self.now,
+        )
+
+    def tearDown(self):
+        self.temp_dir.cleanup()
+
+    def make_task(self, task_id, *, dependencies=()):
+        return Task(
+            TaskContract(
+                task_id=TaskId(task_id),
+                workspace_id=self.workspace_id,
+                goal=f"Task {task_id}",
+                scope="Supervisor tests",
+                acceptance_criteria=(
+                    AcceptanceCriterion("required", "Task completes", ("test",)),
+                ),
+            ),
+            workflow_id=self.workflow_id,
+            dependencies=tuple(TaskId(item) for item in dependencies),
+        )
+
+    def create_task(self, task):
+        event = DomainEvent.now(
+            event_type="task.created", sequence=1,
+            payload={"state": task.state.value},
+            task_id=task.contract.task_id,
+            workspace_id=self.workspace_id,
+        )
+        with self.database.transaction() as unit_of_work:
+            unit_of_work.create_task(task, event)
+        return event
+
+    def transition(self, task_id, state):
+        with self.database.transaction() as unit_of_work:
+            current = unit_of_work.get_task(task_id)
+            updated = current.task.transition(state)
+            event = DomainEvent.now(
+                event_type="task.state_changed",
+                sequence=unit_of_work.next_task_event_sequence(task_id),
+                payload={"state": updated.state.value},
+                task_id=task_id,
+                workspace_id=self.workspace_id,
+            )
+            unit_of_work.update_task(
+                updated, event, expected_version=current.version,
+            )
+            return event
+
+    def advance_to_ready(self, task):
+        self.create_task(task)
+        self.transition(task.contract.task_id, TaskState.PLANNED)
+        return self.transition(task.contract.task_id, TaskState.READY)
+
+    def test_ready_event_produces_deterministic_admission_decision(self):
+        task = self.make_task("ready")
+        event = self.advance_to_ready(task)
+        result = self.supervisor.handle_event(event.event_id)
+        self.assertFalse(result.duplicate)
+        self.assertEqual(result.decision.action, SupervisorAction.READY_FOR_ADMISSION)
+        self.assertEqual(result.decision.task_state, TaskState.READY)
+        self.assertEqual(result.decision.observed_task_version, 3)
+        self.assertEqual(result.decision.ready_task_ids, (task.contract.task_id,))
+
+    def test_duplicate_event_returns_persisted_decision_without_second_processing(self):
+        task = self.make_task("duplicate")
+        event = self.advance_to_ready(task)
+        first = self.supervisor.handle_event(event.event_id)
+        second = self.supervisor.handle_event(event.event_id)
+        self.assertFalse(first.duplicate)
+        self.assertTrue(second.duplicate)
+        self.assertEqual(second.decision, first.decision)
+        with self.database.transaction() as unit_of_work:
+            count = unit_of_work.connection.execute(
+                "SELECT COUNT(*) AS count FROM supervisor_inbox WHERE event_id = ?",
+                (str(event.event_id),),
+            ).fetchone()["count"]
+        self.assertEqual(count, 1)
+
+    def test_old_event_reconciles_against_latest_durable_task_state(self):
+        task = self.make_task("stale-event")
+        ready_event = self.advance_to_ready(task)
+        self.transition(task.contract.task_id, TaskState.QUEUED)
+        self.transition(task.contract.task_id, TaskState.ASSIGNED)
+        running_event = self.transition(task.contract.task_id, TaskState.RUNNING)
+        result = self.supervisor.handle_event(ready_event.event_id)
+        self.assertEqual(result.decision.event_sequence, ready_event.sequence)
+        self.assertEqual(result.decision.task_state, TaskState.RUNNING)
+        self.assertEqual(result.decision.observed_task_version, 6)
+        self.assertEqual(result.decision.action, SupervisorAction.RECOVERY_CANDIDATE)
+        self.assertNotEqual(result.decision.event_id, running_event.event_id)
+
+    def test_ready_child_waits_until_dependency_succeeds(self):
+        parent = self.make_task("parent")
+        child = self.make_task("child", dependencies=("parent",))
+        self.create_task(parent)
+        child_event = self.create_task(child)
+        self.transition(child.contract.task_id, TaskState.PLANNED)
+        ready_event = self.transition(child.contract.task_id, TaskState.READY)
+        result = self.supervisor.handle_event(ready_event.event_id)
+        self.assertEqual(result.decision.action, SupervisorAction.WAITING_DEPENDENCIES)
+        self.assertEqual(result.decision.ready_task_ids, ())
+
+    def test_terminal_task_is_never_reopened_by_supervisor(self):
+        task = self.make_task("cancelled")
+        self.create_task(task)
+        event = self.transition(task.contract.task_id, TaskState.CANCELLED)
+        result = self.supervisor.handle_event(event.event_id)
+        self.assertEqual(result.decision.action, SupervisorAction.TERMINAL)
+        self.assertEqual(result.decision.task_state, TaskState.CANCELLED)
+
+    def test_agent_events_are_not_accepted_as_task_supervisor_input(self):
+        task = self.make_task("unsupported")
+        self.create_task(task)
+        event = DomainEvent.now(
+            event_type="agent.state_changed", sequence=2,
+            payload={"state": "active"},
+            task_id=task.contract.task_id,
+            workspace_id=self.workspace_id,
+        )
+        with self.database.transaction() as unit_of_work:
+            unit_of_work.append_event(event)
+        with self.assertRaisesRegex(ValueError, "task-scoped task"):
+            self.supervisor.handle_event(event.event_id)
+
+    def test_missing_event_is_rejected(self):
+        from age_new.domain import EventId
+        with self.assertRaisesRegex(KeyError, "does not exist"):
+            self.supervisor.handle_event(EventId("missing-event"))
+
+
+if __name__ == "__main__":
+    unittest.main()
