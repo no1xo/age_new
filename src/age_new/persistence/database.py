@@ -191,6 +191,11 @@ class SQLiteUnitOfWork:
     def get_resource_lease(self, lease_id):
         return self._resource_leases.get(self.connection, lease_id)
 
+    def resource_kind_for(self, workspace_id, resource_id):
+        return self._resource_leases.resource_kind_for(
+            self.connection, workspace_id, resource_id,
+        )
+
     def active_resource_leases(self, workspace_id, resource_id):
         return self._resource_leases.active_for_resource(
             self.connection, workspace_id, resource_id,
