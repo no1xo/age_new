@@ -85,6 +85,7 @@ __all__ = [
     "ArtifactRetentionError",
     "ArtifactRetentionEvaluator",
     "ArtifactMaintenanceDatabase",
+    "ArtifactMaintenanceDatabase",
     "ArtifactMaintenanceError",
     "ArtifactMaintenanceLock",
     "ArtifactPurgeError",
