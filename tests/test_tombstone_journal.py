@@ -252,6 +252,7 @@ class TombstoneJournalTests(unittest.TestCase):
         restore_sqlite_backup_with_tombstone_replay(
             backup, restored_path, tombstone_journal=journal,
             artifact_backup=artifact_backup, artifact_target=artifact_target,
+            maintenance_database=source_database,
         )
         with artifact_target.open_verified(artifact_ref) as stream:
             self.assertEqual(stream.read(), artifact_bytes)
