@@ -54,7 +54,7 @@ class ContextRetrievalEngine:
                 valid_until=edge.valid_until,
             )
             evidence[reference.evidence_id] = reference
-        return tuple(evidence[key] for key in sorted(evidence))
+        return tuple(evidence[key] for key in sorted(evidence, key=lambda item: item.value))
 
     @staticmethod
     def _snapshot_version(connection: sqlite3.Connection) -> str:
