@@ -10,7 +10,7 @@ from age_new.domain import (
 )
 from age_new.domain.events import DomainEvent
 from age_new.domain.graph import ScopeRef, ScopeType
-from age_new.persistence import SQLiteDatabase, replay_tombstone_journal
+from age_new.persistence import (\n    SQLiteDatabase, create_sqlite_backup, replay_tombstone_journal,\n    restore_sqlite_backup_with_tombstone_replay,\n)
 from age_new.persistence.tombstone_journal import (
     TombstoneJournal, TombstoneJournalError,
 )
@@ -145,6 +145,47 @@ class TombstoneJournalTests(unittest.TestCase):
                 ).status,
                 MemoryStatus.TOMBSTONED,
             )
+
+    def test_restore_publishes_only_after_deletion_replay(self):
+        database_dir = Path(self.temp_dir.name) / "live-db"
+        journal_dir = Path(self.temp_dir.name) / "durable-journal"
+        backup_dir = Path(self.temp_dir.name) / "backups"
+        restore_dir = Path(self.temp_dir.name) / "restored"
+        for directory in (database_dir, journal_dir, backup_dir, restore_dir):
+            directory.mkdir()
+        journal = TombstoneJournal(journal_dir / "tombstones.jsonl")
+        journal.initialize()
+        database = SQLiteDatabase(
+            database_dir / "live.sqlite3", tombstone_journal=journal,
+        )
+        database.initialize()
+        live_record = replace(
+            self.record, record_version=1, status=MemoryStatus.ACTIVE,
+            claim="live", idempotency_key="pre-backup-memory",
+        )
+        with database.transaction() as uow:
+            uow.memories.append(uow.connection, live_record)
+        backup = backup_dir / "before-delete.sqlite3"
+        create_sqlite_backup(database, backup, retention_class="test")
+        with database.transaction() as uow:
+            uow.delete_memory(
+                live_record.memory_id, at=self.now, reason="user request",
+                outbox_destinations=("graph-projection",),
+            )
+
+        restored_path = restore_dir / "recovered.sqlite3"
+        restore_sqlite_backup_with_tombstone_replay(
+            backup, restored_path, tombstone_journal=journal,
+        )
+        restored = SQLiteDatabase(restored_path)
+        restored.initialize()
+        with restored.transaction() as uow:
+            self.assertIsNone(uow.memories.get_latest(uow.connection, live_record.memory_id))
+            tombstone = uow.memories.get_latest(
+                uow.connection, live_record.memory_id, include_tombstoned=True,
+            )
+            self.assertEqual(tombstone.status, MemoryStatus.TOMBSTONED)
+            self.assertEqual(len(uow.outbox.list_pending(uow.connection)), 1)
 
     def test_journal_requires_absolute_path_and_matching_event(self):
         with self.assertRaises(ValueError):
