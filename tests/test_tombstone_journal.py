@@ -253,6 +253,8 @@ class TombstoneJournalTests(unittest.TestCase):
             backup, restored_path, tombstone_journal=journal,
             artifact_backup=artifact_backup, artifact_target=artifact_target,
         )
+        with artifact_target.open_verified(artifact_ref) as stream:
+            self.assertEqual(stream.read(), artifact_bytes)
         restored = SQLiteDatabase(restored_path)
         restored.initialize()
         with restored.transaction() as uow:
