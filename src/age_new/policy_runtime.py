@@ -9,7 +9,9 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
+import hmac
 import json
+import secrets
 from typing import Callable
 from urllib.parse import urlsplit
 
@@ -115,6 +117,9 @@ class PolicyRuntime:
             raise ValueError("policy freshness limits must be positive")
         self.rules = rules
         self.approval_verifier = approval_verifier
+        # Decisions are short-lived and process-local; callers cannot mint one by
+        # constructing a PolicyDecision with a chosen expiry or digest.
+        self._decision_key = secrets.token_bytes(32)
 
     def authorize(
         self,
@@ -135,9 +140,7 @@ class PolicyRuntime:
             )
         if expires_at <= now:
             raise PolicyDenied("policy decision would already be stale")
-        decision_id = sha256(
-            f"{self.rules.policy_version}:{digest}:{now.isoformat()}".encode("utf-8")
-        ).hexdigest()
+        decision_id = self._sign_decision(digest, now, expires_at)
         return PolicyDecision(
             decision_id=decision_id,
             request_digest=digest,
@@ -162,7 +165,25 @@ class PolicyRuntime:
         now = self._utc(now)
         if decision.policy_version != self.rules.policy_version:
             raise PolicyDenied("policy version changed after authorization")
-        if now >= decision.expires_at:
+        issued_at = self._utc(decision.issued_at)
+        expires_at = self._utc(decision.expires_at)
+        if issued_at > now:
+            raise PolicyDenied("policy decision was issued in the future")
+        expected_expiry = issued_at + timedelta(
+            seconds=self.rules.max_decision_age_seconds,
+        )
+        if request.observed_at is not None:
+            expected_expiry = min(
+                expected_expiry,
+                self._utc(request.observed_at)
+                + timedelta(seconds=self.rules.max_observation_age_seconds),
+            )
+        if expires_at != expected_expiry or not hmac.compare_digest(
+            decision.decision_id,
+            self._sign_decision(decision.request_digest, issued_at, expires_at),
+        ):
+            raise PolicyDenied("policy decision authenticity or expiry is invalid")
+        if now >= expires_at:
             raise PolicyDenied("policy decision expired")
         if _request_digest(request) != decision.request_digest:
             raise PolicyDenied("action arguments or execution scope changed after authorization")
@@ -237,6 +258,20 @@ class PolicyRuntime:
                 raise PolicyDenied("required user approval cannot be verified")
             if not self.approval_verifier(request.approval_reference, request):
                 raise PolicyDenied("user approval is invalid, expired or bound to another action")
+
+    def _sign_decision(
+        self,
+        request_digest: str,
+        issued_at: datetime,
+        expires_at: datetime,
+    ) -> str:
+        message = "|".join((
+            self.rules.policy_version,
+            request_digest,
+            self._utc(issued_at).isoformat(),
+            self._utc(expires_at).isoformat(),
+        )).encode("utf-8")
+        return hmac.new(self._decision_key, message, sha256).hexdigest()
 
     @staticmethod
     def _utc(value: datetime) -> datetime:
