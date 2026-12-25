@@ -10,7 +10,7 @@ from age_new.domain import (
     WorkflowId, WorkspaceId,
 )
 from age_new.persistence import OutboxDispatcher, SQLiteDatabase, SupervisorAction
-from age_new.task_assignment import TaskAssignmentService
+from age_new.task_assignment import AgentUnavailable, TaskAssignmentService
 from age_new.task_cancellation import TaskCancellationRegistry
 from age_new.task_leases import TaskLeaseManager
 from age_new.task_supervisor import TaskSupervisor, TaskSupervisorTransport
@@ -207,6 +207,50 @@ class SupervisorAgentLifecycleTests(unittest.TestCase):
             stored.task.assigned_agent_id,
             assignment.agent.agent.contract.agent_id,
         )
+
+    def test_out_of_order_blocked_event_reconciles_requeued_task_before_reassignment(self):
+        assignment = self.create_assigned_task("requeue-order")
+        old_agent_id = assignment.agent.agent.contract.agent_id
+        self.transition(assignment, TaskState.RUNNING, sequence_offset=1)
+        blocked_event = self.transition(
+            assignment, TaskState.BLOCKED, sequence_offset=2,
+        )
+        ready_event = self.transition(
+            assignment, TaskState.READY, sequence_offset=3,
+        )
+        new_agent = self.agent_runtime.ensure_primary_agent(
+            self.workspace_id, TabId("tab-replacement"),
+            ConversationId("conversation-replacement"),
+        )
+        new_agent_id = new_agent.agent.contract.agent_id
+        task_id = assignment.task.task.contract.task_id
+
+        with self.assertRaises(AgentUnavailable):
+            self.assignment.assign(
+                task_id, new_agent_id,
+                AttemptId("replacement-attempt"),
+                ExecutionSessionId("replacement-session"),
+            )
+
+        result = self.supervisor.handle_event(blocked_event.event_id)
+        self.assertEqual(result.decision.task_state, TaskState.READY)
+        self.assertEqual(result.decision.action, SupervisorAction.READY_FOR_ADMISSION)
+        self.assertEqual(
+            self.agent_runtime.get_agent(old_agent_id).agent.state,
+            AgentState.DORMANT,
+        )
+        self.now += timedelta(seconds=4)
+        replacement = self.assignment.assign(
+            task_id, new_agent_id,
+            AttemptId("replacement-attempt"),
+            ExecutionSessionId("replacement-session"),
+        )
+        self.assertEqual(replacement.task.task.assigned_agent_id, new_agent_id)
+        self.assertEqual(
+            self.agent_runtime.get_agent(old_agent_id).agent.state,
+            AgentState.DORMANT,
+        )
+        self.assertNotEqual(ready_event.event_id, blocked_event.event_id)
 
     def test_duplicate_task_event_does_not_repeat_agent_lifecycle_transition(self):
         assignment = self.create_assigned_task("duplicate")
