@@ -334,7 +334,7 @@ def main() -> None:
             "AGE_NEW_BROWSER_BRIDGE_TOKEN must be configured"
         )
     try:
-        port = int(os.environ.get("AGE_NEW_BROWSER_BRIDGE_PORT", "8765"))
+        port = int(os.environ.get("AGE_NEW_BROWSER_BRIDGE_PORT", "8766"))
     except ValueError as error:
         raise SystemExit("AGE_NEW_BROWSER_BRIDGE_PORT must be an integer") from error
     database = SQLiteDatabase(Path(database_path))
