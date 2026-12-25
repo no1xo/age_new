@@ -516,6 +516,15 @@ class SQLiteUnitOfWork:
             self.connection, workspace_id, tab_id, conversation_id,
         )
 
+    def list_agents_for_tab(
+        self,
+        workspace_id: WorkspaceId,
+        tab_id: TabId,
+    ) -> tuple[AgentRecord, ...]:
+        return self._agents.list_for_tab(
+            self.connection, workspace_id, tab_id,
+        )
+
     def append_event(
         self,
         event: DomainEvent,
