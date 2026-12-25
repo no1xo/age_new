@@ -460,4 +460,76 @@ MIGRATIONS = (
             "CREATE INDEX supervisor_inbox_task_idx ON supervisor_inbox(task_id, event_sequence)",
         ),
     ),
+
+    Migration(
+        version=12,
+        migration_id="012_shared_exclusive_resource_leases",
+        statements=(
+            """
+            CREATE TABLE resource_leases (
+                lease_id TEXT PRIMARY KEY,
+                resource_id TEXT NOT NULL,
+                resource_kind TEXT NOT NULL CHECK (
+                    resource_kind IN (
+                        'file', 'worktree', 'terminal', 'browser_tab',
+                        'notebook_kernel', 'execution_session', 'other'
+                    )
+                ),
+                workspace_id TEXT NOT NULL,
+                task_id TEXT NOT NULL,
+                agent_id TEXT NOT NULL,
+                attempt_id TEXT NOT NULL,
+                execution_session_id TEXT NOT NULL,
+                access_mode TEXT NOT NULL CHECK (access_mode IN ('shared_read', 'exclusive')),
+                fencing_token INTEGER NOT NULL CHECK (fencing_token >= 1),
+                status TEXT NOT NULL CHECK (status IN ('active', 'released', 'expired', 'revoked')),
+                issued_at TEXT NOT NULL,
+                heartbeat_at TEXT NOT NULL,
+                expires_at TEXT NOT NULL,
+                closed_at TEXT,
+                version INTEGER NOT NULL CHECK (version >= 1),
+                CHECK (heartbeat_at >= issued_at),
+                CHECK (expires_at > heartbeat_at),
+                CHECK (
+                    (status = 'active' AND closed_at IS NULL)
+                    OR (status <> 'active' AND closed_at IS NOT NULL)
+                ),
+                UNIQUE (workspace_id, resource_id, fencing_token),
+                FOREIGN KEY (task_id) REFERENCES tasks(task_id) ON DELETE RESTRICT,
+                FOREIGN KEY (agent_id) REFERENCES agents(agent_id) ON DELETE RESTRICT
+            )
+            """,
+            "CREATE INDEX resource_leases_active_lookup_idx ON resource_leases(workspace_id, resource_id, status, access_mode)",
+            "CREATE INDEX resource_leases_owner_idx ON resource_leases(task_id, attempt_id, execution_session_id)",
+            """
+            CREATE TRIGGER resource_lease_conflict_insert
+            BEFORE INSERT ON resource_leases
+            WHEN NEW.status = 'active' AND EXISTS (
+                SELECT 1 FROM resource_leases existing
+                WHERE existing.workspace_id = NEW.workspace_id
+                  AND existing.resource_id = NEW.resource_id
+                  AND existing.status = 'active'
+                  AND (NEW.access_mode = 'exclusive' OR existing.access_mode = 'exclusive')
+            )
+            BEGIN
+                SELECT RAISE(ABORT, 'resource lease conflict');
+            END
+            """,
+            """
+            CREATE TRIGGER resource_lease_conflict_update
+            BEFORE UPDATE OF workspace_id, resource_id, access_mode, status ON resource_leases
+            WHEN NEW.status = 'active' AND EXISTS (
+                SELECT 1 FROM resource_leases existing
+                WHERE existing.workspace_id = NEW.workspace_id
+                  AND existing.resource_id = NEW.resource_id
+                  AND existing.status = 'active'
+                  AND existing.lease_id <> NEW.lease_id
+                  AND (NEW.access_mode = 'exclusive' OR existing.access_mode = 'exclusive')
+            )
+            BEGIN
+                SELECT RAISE(ABORT, 'resource lease conflict');
+            END
+            """,
+        ),
+    ),
 )
