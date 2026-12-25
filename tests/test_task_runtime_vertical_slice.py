@@ -14,7 +14,7 @@ from pathlib import Path
 from age_new.agent_runtime import AgentRuntime
 from age_new.artifacts import LocalFilesystemArtifactStorage
 from age_new.domain import (
-    AcceptanceCriterion, AgentState, AttemptId, CriterionVerification,
+    AcceptanceCriterion, AgentState, AttemptId, ConversationId, CriterionVerification,
     ExecutionSessionId, OperationId, Task, TaskContract, TaskId, TaskState,
     TabId, VerificationStatus, WorkflowId, WorkspaceId,
 )
@@ -83,7 +83,7 @@ class TaskRuntimeVerticalSliceTests(unittest.TestCase):
             agent = agent_runtime.ensure_primary_agent(
                 workspace_id,
                 TabId("tab-task-slice"),
-                __import__("age_new.domain", fromlist=["ConversationId"]).ConversationId("conversation-task-slice"),
+                ConversationId("conversation-task-slice"),
             )
             task = Task(
                 TaskContract(
