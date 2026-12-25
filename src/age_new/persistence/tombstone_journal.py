@@ -440,35 +440,45 @@ class TombstoneJournal:
 
 
 
+def _apply_tombstone_entry(unit_of_work, entry: TombstoneJournalEntry) -> None:
+    unit_of_work.memories.append(
+        unit_of_work.connection, entry.tombstone,
+    )
+    existing_event = unit_of_work.events.get(
+        unit_of_work.connection, entry.event.event_id,
+    )
+    if existing_event is None:
+        unit_of_work.events.append(unit_of_work.connection, entry.event)
+    elif existing_event != entry.event:
+        raise TombstoneJournalError(
+            "event id in restored database conflicts with the journal"
+        )
+    for destination in entry.outbox_destinations:
+        unit_of_work.outbox.enqueue(
+            unit_of_work.connection, entry.event.event_id, destination,
+        )
+
+
 def _replay_tombstone_entries(database, entries: tuple[TombstoneJournalEntry, ...]) -> int:
-    applied = 0
-    for entry in entries:
-        with database.transaction() as unit_of_work:
-            unit_of_work.memories.append(unit_of_work.connection, entry.tombstone)
-            existing_event = unit_of_work.events.get(
-                unit_of_work.connection, entry.event.event_id,
-            )
-            if existing_event is None:
-                unit_of_work.events.append(unit_of_work.connection, entry.event)
-            elif existing_event != entry.event:
-                raise TombstoneJournalError(
-                    "event id in restored database conflicts with the journal"
-                )
-            for destination in entry.outbox_destinations:
-                unit_of_work.outbox.enqueue(
-                    unit_of_work.connection, entry.event.event_id, destination,
-                )
-        applied += 1
-    return applied
+    """Replay a fixed journal snapshot in one SQLite transaction."""
+    with database.transaction() as unit_of_work:
+        for entry in entries:
+            _apply_tombstone_entry(unit_of_work, entry)
+    return len(entries)
 
 
 def replay_tombstone_journal(database, journal: TombstoneJournal) -> int:
-    """Idempotently restore tombstones, canonical events, and recorded outbox targets."""
+    """Replay under the same DB-then-journal lock order used by deletion writes."""
     from age_new.persistence.database import SQLiteDatabase
 
     if not isinstance(database, SQLiteDatabase):
         raise TypeError("database must be SQLiteDatabase")
     if not isinstance(journal, TombstoneJournal):
         raise TypeError("journal must be TombstoneJournal")
-    with journal.locked_entries() as entries:
-        return _replay_tombstone_entries(database, entries)
+    # Deletion acquires SQLite's write transaction before flocking the journal.
+    # Preserve that order here to avoid a startup/delete lock inversion.
+    with database.transaction() as unit_of_work:
+        with journal.locked_entries() as entries:
+            for entry in entries:
+                _apply_tombstone_entry(unit_of_work, entry)
+    return len(entries)
