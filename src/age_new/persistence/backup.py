@@ -307,9 +307,16 @@ def restore_sqlite_backup_with_tombstone_replay(
 
     if not isinstance(tombstone_journal, TombstoneJournal):
         raise TypeError("tombstone_journal must be TombstoneJournal")
+    target = Path(destination)
+    backup = Path(backup_path)
+    if tombstone_journal.path.parent.resolve() in {
+        backup.parent.resolve(), target.parent.resolve(),
+    }:
+        raise ValueError("tombstone journal must be outside backup and restore directories")
+    if tombstone_journal.path.resolve() in {backup.resolve(), target.resolve()}:
+        raise ValueError("tombstone journal must not overlap a database file")
     # Verify the complete journal before creating or publishing a restored database.
     tombstone_journal.read_all()
-    target = Path(destination)
     if not target.parent.is_dir():
         raise BackupError("restore destination directory must already exist")
     if target.exists():
