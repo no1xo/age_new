@@ -519,6 +519,9 @@ def _restore_sqlite_backup_with_tombstone_entries(
     *,
     tombstone_entries,
     metadata_path: str | Path | None = None,
+    artifact_backup: ArtifactStorage | None = None,
+    artifact_target: ArtifactStorage | None = None,
+    artifact_pin_store: ArtifactBackupPinStore | None = None,
 ) -> SQLiteBackupMetadata:
     """Publish a restored database only after the external deletion journal replays.
 
@@ -541,6 +544,8 @@ def _restore_sqlite_backup_with_tombstone_entries(
     try:
         metadata = restore_sqlite_backup(
             backup_path, staging, metadata_path=metadata_path,
+            artifact_backup=artifact_backup, artifact_target=artifact_target,
+            artifact_pin_store=artifact_pin_store,
         )
         restored_database = SQLiteDatabase(staging)
         restored_database.initialize()
@@ -594,6 +599,9 @@ def restore_sqlite_backup_with_tombstone_replay(
     *,
     tombstone_journal,
     metadata_path: str | Path | None = None,
+    artifact_backup: ArtifactStorage | None = None,
+    artifact_target: ArtifactStorage | None = None,
+    artifact_pin_store: ArtifactBackupPinStore | None = None,
 ) -> SQLiteBackupMetadata:
     """Publish only after replay while holding the journal against concurrent deletion."""
     from .tombstone_journal import TombstoneJournal
@@ -618,4 +626,6 @@ def restore_sqlite_backup_with_tombstone_replay(
         return _restore_sqlite_backup_with_tombstone_entries(
             backup_path, destination, tombstone_entries=entries,
             metadata_path=metadata_path,
+            artifact_backup=artifact_backup, artifact_target=artifact_target,
+            artifact_pin_store=artifact_pin_store,
         )
