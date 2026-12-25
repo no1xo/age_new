@@ -164,6 +164,39 @@ class PolicyRuntimeTests(unittest.TestCase):
         with self.assertRaisesRegex(PolicyDenied, "invalid"):
             denied.authorize(self.principal, request, now=self.now)
 
+    def test_revalidate_rejects_approval_revoked_after_authorization(self):
+        approval_active = True
+        verifier_calls = []
+
+        def verify_approval(reference, action):
+            verifier_calls.append((reference, action.action))
+            return approval_active and reference == "approval-1"
+
+        request = replace(
+            self.request, requires_approval=True, approval_reference="approval-1",
+        )
+        runtime = PolicyRuntime(self.rules, approval_verifier=verify_approval)
+        decision = runtime.authorize(self.principal, request, now=self.now)
+        self.assertEqual(verifier_calls, [("approval-1", "click")])
+
+        # A previously valid approval can be revoked before the side effect.
+        approval_active = False
+        with self.assertRaisesRegex(PolicyDenied, "user approval is invalid"):
+            runtime.revalidate(
+                decision,
+                self.principal,
+                request,
+                now=self.now + timedelta(seconds=1),
+                active_task_lease_id="task-lease-1",
+                active_task_fencing_token=4,
+                active_resource_lease_id="tab-lease-1",
+                active_resource_fencing_token=9,
+            )
+        self.assertEqual(
+            verifier_calls,
+            [("approval-1", "click"), ("approval-1", "click")],
+        )
+
     def test_non_browser_action_does_not_require_observation_or_origin(self):
         request = replace(
             self.request,
