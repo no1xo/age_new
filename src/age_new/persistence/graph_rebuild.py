@@ -50,8 +50,8 @@ class GraphProjectionRebuilder:
     def _validate_contract(
         projection_name: str, projection_version: int, page_size: int,
     ) -> None:
-        if not isinstance(projection_name, str) or not projection_name.strip():
-            raise ValueError("projection_name must be non-empty")
+        if projection_name != "context-graph":
+            raise ValueError("only the Context Graph projection is rebuildable through this API")
         if (
             isinstance(projection_version, bool)
             or not isinstance(projection_version, int)
