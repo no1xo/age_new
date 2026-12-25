@@ -1,4 +1,5 @@
 """Public domain contracts for Age New."""
+from .agents import Agent, AgentContract, AgentState, AgentTransitionCause
 from .contexts import ContextAssembly, ContextFact, ContextIdentity, ContextRetrievalRequest, ContextRetrievalResult
 from .events import DomainEvent
 from .evidence import EvidenceGrade, EvidenceRef
@@ -38,6 +39,10 @@ from .tasks import (
 
 __all__ = [
     "AcceptanceCriterion",
+    "Agent",
+    "AgentContract",
+    "AgentState",
+    "AgentTransitionCause",
     "AgentId",
     "AttemptId",
     "CheckpointId",
