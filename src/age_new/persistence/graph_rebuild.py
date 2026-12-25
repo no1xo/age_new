@@ -57,6 +57,41 @@ class GraphProjectionRebuilder:
         if isinstance(page_size, bool) or not isinstance(page_size, int) or not 1 <= page_size <= 1_000:
             raise ValueError("page_size must be between 1 and 1000")
 
+    def is_current(self) -> bool:
+        """Return whether the active generation covers the complete Event Store watermark.
+
+        A missing digest or incomplete event-receipt set forces a rebuild, including
+        the first startup after the generation migration.
+        """
+        with self.database.transaction() as uow:
+            connection = uow.connection
+            generation = connection.execute(
+                """SELECT g.source_event_count, g.source_high_watermark, g.content_hash
+                   FROM graph_projection_active AS a
+                   JOIN graph_projection_generations AS g
+                     ON g.generation_id = a.generation_id
+                   WHERE a.singleton = 1 AND g.state = 'active'"""
+            ).fetchone()
+            if generation is None:
+                raise ProjectionGenerationError(
+                    "active projection generation is missing or invalid"
+                )
+            event_state = connection.execute(
+                "SELECT COUNT(*) AS count, COALESCE(MAX(rowid), 0) AS watermark FROM events"
+            ).fetchone()
+            receipt_state = connection.execute(
+                """SELECT COUNT(*) AS count FROM graph_generation_event_receipts
+                   WHERE generation_id = (
+                       SELECT generation_id FROM graph_projection_active WHERE singleton = 1
+                   )"""
+            ).fetchone()
+            return (
+                generation["content_hash"] is not None
+                and generation["source_event_count"] == event_state["count"]
+                and generation["source_high_watermark"] == event_state["watermark"]
+                and receipt_state["count"] == event_state["count"]
+            )
+
     def _prepare_generation(
         self, *, projection_name: str, builder_version: int,
         generation_id: str | None,
