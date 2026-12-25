@@ -553,9 +553,14 @@ class SQLiteUnitOfWork:
         )
 
     def revoke_task_lease(self, task_id: TaskId, *, at: datetime):
-        return self._task_leases.revoke_active_for_task(
+        record = self._task_leases.revoke_active_for_task(
             self.connection, task_id, at=at,
         )
+        if record is not None:
+            self.revoke_resource_leases_for_task(
+                task_id, at=at, reason="task_lease_revoked",
+            )
+        return record
 
     def validate_task_lease(
         self,
