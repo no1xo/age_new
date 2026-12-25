@@ -323,16 +323,37 @@ class SQLiteUnitOfWork:
     def record_supervisor_decision(self, decision):
         return self.supervisor_inbox.create(self.connection, decision)
 
+    def _register_artifact_reference_uri(
+        self,
+        uri: str,
+        *,
+        owner_type: str,
+        owner_id: str,
+        scope: ScopeRef,
+        created_at: datetime,
+    ):
+        """Catalog a canonical SHA-256 URI after its object has been published."""
+        if not uri.startswith("sha256:"):
+            return None
+        digest = uri.removeprefix("sha256:")
+        artifact = self.artifacts.get_object(self.connection, digest)
+        if artifact is None:
+            raise KeyError(f"{owner_type} artifact must be registered before owner commit")
+        return self.artifacts.create_reference(
+            self.connection,
+            artifact.reference,
+            owner_type=owner_type,
+            owner_id=owner_id,
+            scope=scope,
+            created_at=created_at,
+        )
+
     def _append_event_with_artifact_reference(self, event: DomainEvent) -> EventId:
         """Append an event and its canonical artifact reference atomically."""
         self.connection.execute("SAVEPOINT event_artifact_reference")
         try:
             event_id = self.events.append(self.connection, event)
-            if event.payload_ref is not None and event.payload_ref.startswith("sha256:"):
-                digest = event.payload_ref.removeprefix("sha256:")
-                artifact = self.artifacts.get_object(self.connection, digest)
-                if artifact is None:
-                    raise KeyError("event payload artifact must be registered before event append")
+            if event.payload_ref is not None:
                 if event.agent_id is not None:
                     scope = ScopeRef(ScopeType.AGENT_LOCAL, event.agent_id)
                 elif event.task_id is not None:
@@ -341,9 +362,8 @@ class SQLiteUnitOfWork:
                     scope = ScopeRef(ScopeType.WORKSPACE, event.workspace_id)
                 else:
                     scope = ScopeRef(ScopeType.GLOBAL)
-                self.artifacts.create_reference(
-                    self.connection,
-                    artifact.reference,
+                self._register_artifact_reference_uri(
+                    event.payload_ref,
                     owner_type="event",
                     owner_id=str(event.event_id),
                     scope=scope,
@@ -1001,12 +1021,27 @@ class SQLiteUnitOfWork:
         if checkpoint.event_sequence is None or checkpoint.event_sequence != event.sequence:
             raise ValueError("checkpoint event_sequence must match its committed checkpoint event")
 
-        self.checkpoints.save(self.connection, checkpoint)
-        record = self._tasks.update(
-            self.connection, task, expected_version=expected_version
-        )
-        self._append_event_with_artifact_reference(event)
-        self._enqueue_destinations(event.event_id, outbox_destinations)
+        self.connection.execute("SAVEPOINT checkpoint_artifact_references")
+        try:
+            for artifact_uri in checkpoint.artifact_refs:
+                self._register_artifact_reference_uri(
+                    artifact_uri,
+                    owner_type="checkpoint",
+                    owner_id=str(checkpoint.checkpoint_id),
+                    scope=ScopeRef(ScopeType.TASK, checkpoint.task_id),
+                    created_at=checkpoint.created_at,
+                )
+            self.checkpoints.save(self.connection, checkpoint)
+            record = self._tasks.update(
+                self.connection, task, expected_version=expected_version
+            )
+            self._append_event_with_artifact_reference(event)
+            self._enqueue_destinations(event.event_id, outbox_destinations)
+        except BaseException:
+            self.connection.execute("ROLLBACK TO SAVEPOINT checkpoint_artifact_references")
+            self.connection.execute("RELEASE SAVEPOINT checkpoint_artifact_references")
+            raise
+        self.connection.execute("RELEASE SAVEPOINT checkpoint_artifact_references")
         return record
 
     def get_checkpoint(self, checkpoint_id: CheckpointId) -> Checkpoint | None:
@@ -1074,17 +1109,32 @@ class SQLiteUnitOfWork:
                 task_record.task, lease_id, fencing_token, lease_now=lease_now,
             )
 
-        record, changed = self.operations.complete(
-            self.connection,
-            operation_id,
-            status,
-            result_ref=result_ref,
-            error_code=error_code,
-            event_sequence=event.sequence,
-        )
-        if changed:
-            self._append_event_with_artifact_reference(event)
-            self._enqueue_destinations(event.event_id, outbox_destinations)
+        self.connection.execute("SAVEPOINT operation_artifact_result")
+        try:
+            record, changed = self.operations.complete(
+                self.connection,
+                operation_id,
+                status,
+                result_ref=result_ref,
+                error_code=error_code,
+                event_sequence=event.sequence,
+            )
+            if changed and record.result_ref is not None:
+                self._register_artifact_reference_uri(
+                    record.result_ref,
+                    owner_type="operation",
+                    owner_id=str(operation_id),
+                    scope=ScopeRef(ScopeType.TASK, record.task_id),
+                    created_at=record.updated_at,
+                )
+            if changed:
+                self._append_event_with_artifact_reference(event)
+                self._enqueue_destinations(event.event_id, outbox_destinations)
+        except BaseException:
+            self.connection.execute("ROLLBACK TO SAVEPOINT operation_artifact_result")
+            self.connection.execute("RELEASE SAVEPOINT operation_artifact_result")
+            raise
+        self.connection.execute("RELEASE SAVEPOINT operation_artifact_result")
         return record, changed
 
     def get_operation(self, operation_id: OperationId) -> OperationRecord | None:
