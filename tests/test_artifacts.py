@@ -3,6 +3,7 @@ from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256
 from io import BytesIO
 from pathlib import Path
+import os
 import tempfile
 import unittest
 
@@ -137,6 +138,22 @@ class LocalFilesystemArtifactStorageTests(unittest.TestCase):
         with self.assertRaises(ArtifactIntegrityError):
             self.store.put(BytesIO(payload))
         self.assertEqual(tuple(outside.iterdir()), ())
+
+    def test_group_or_world_writable_storage_root_is_rejected(self):
+        unsafe_root = Path(self.temporary.name) / "unsafe"
+        unsafe_root.mkdir()
+        unsafe_root.chmod(0o777)
+
+        with self.assertRaises(ArtifactIntegrityError):
+            LocalFilesystemArtifactStorage(unsafe_root, max_bytes=10)
+
+    def test_group_or_world_writable_object_is_rejected_on_read(self):
+        reference = self.store.put(BytesIO(b"private object"))
+        self.object_path(reference).chmod(0o666)
+
+        with self.assertRaises(ArtifactIntegrityError):
+            with self.store.open_verified(reference):
+                self.fail("writable object must not be exposed")
 
 
 if __name__ == "__main__":
