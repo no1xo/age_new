@@ -2,7 +2,7 @@
 
 This module implements the byte-storage adapter only. SQLite catalog metadata,
 owner references, retention policy, backup manifests, and deletion workflows
-remain separate and are not implied by a successful object write.
+remain separate and are not implied by a successful object write. Physical deletion is exposed only by the explicit purge-capable adapter contract.
 """
 from __future__ import annotations
 
@@ -80,6 +80,14 @@ class ArtifactStorage(Protocol):
 
     def open_verified(self, reference: ArtifactRef) -> ContextManager[BinaryIO]:
         """Yield verified bytes; callers must authorize the reference first."""
+        ...
+
+
+class ArtifactPurgeStorage(ArtifactStorage, Protocol):
+    """Explicit opt-in contract for integrity-verified physical deletion."""
+
+    def delete_verified(self, reference: ArtifactRef) -> bool:
+        """Verify exact bytes, unlink idempotently, and fsync the object directory."""
         ...
 
 
