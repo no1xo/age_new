@@ -7,6 +7,8 @@ from pathlib import Path
 from age_new.domain import DomainEvent, TaskId, WorkspaceId
 from age_new.persistence.migrations import MIGRATIONS
 from age_new.persistence import (
+    BackupMetadataError,
+    SQLiteBackupMetadata,
     EventStore,
     MigrationIntegrityError,
     OutboxRepository,
@@ -381,6 +383,25 @@ class SQLitePersistenceTests(unittest.TestCase):
         with self.assertRaises(SchemaVersionError):
             SQLiteDatabase(self.database_path).initialize()
  
+    def test_backup_metadata_requires_canonical_uuid_and_utc_timestamp(self):
+        valid = {
+            "snapshot_id": "123e4567-e89b-12d3-a456-426614174000",
+            "schema_version": len(MIGRATIONS),
+            "created_at": "2026-12-25T10:00:00+00:00",
+            "integrity_sha256": "a" * 64,
+            "artifact_manifest": [],
+            "retention_class": "test",
+        }
+        self.assertEqual(SQLiteBackupMetadata.from_json(valid).snapshot_id, valid["snapshot_id"])
+
+        invalid_uuid = dict(valid, snapshot_id="snapshot-123")
+        with self.assertRaisesRegex(BackupMetadataError, "canonical UUID"):
+            SQLiteBackupMetadata.from_json(invalid_uuid)
+
+        non_utc_timestamp = dict(valid, created_at="2026-12-25T12:00:00+02:00")
+        with self.assertRaisesRegex(BackupMetadataError, "UTC"):
+            SQLiteBackupMetadata.from_json(non_utc_timestamp)
+
     def test_online_backup_and_isolated_restore_preserve_committed_state(self):
         from age_new.persistence import create_sqlite_backup, restore_sqlite_backup
 

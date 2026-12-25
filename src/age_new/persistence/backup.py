@@ -10,7 +10,7 @@ from pathlib import Path
 import sqlite3
 import tempfile
 from typing import Any
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from .migrations import MIGRATIONS
 
@@ -75,11 +75,19 @@ class SQLiteBackupMetadata:
         ):
             raise BackupMetadataError("backup metadata contains invalid values")
         try:
+            parsed_snapshot_id = UUID(metadata.snapshot_id)
+        except (ValueError, AttributeError) as exc:
+            raise BackupMetadataError("backup snapshot_id must be a canonical UUID") from exc
+        if str(parsed_snapshot_id) != metadata.snapshot_id:
+            raise BackupMetadataError("backup snapshot_id must be a canonical UUID")
+        try:
             timestamp = datetime.fromisoformat(metadata.created_at)
         except ValueError as exc:
             raise BackupMetadataError("backup created_at must be an ISO-8601 timestamp") from exc
         if timestamp.tzinfo is None or timestamp.utcoffset() is None:
             raise BackupMetadataError("backup created_at must include a timezone")
+        if timestamp.utcoffset() != timezone.utc.utcoffset(timestamp):
+            raise BackupMetadataError("backup created_at must be expressed in UTC")
         return metadata
 
 
