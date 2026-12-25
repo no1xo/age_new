@@ -32,7 +32,10 @@ path.parent.mkdir(parents=True, exist_ok=True)
 TombstoneJournal(path).initialize()
 '
 
-compose up -d --wait --wait-timeout 90
+if ! compose up -d --wait --wait-timeout 90; then
+  compose logs age-new
+  exit 1
+fi
 
 container_id="$(compose ps -q age-new)"
 test -n "$container_id"
