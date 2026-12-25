@@ -1,6 +1,6 @@
 # Artifact Store — Minimal Contract
 
-> **Status:** The immutable local-filesystem byte adapter is implemented in `age_new.artifacts`. The adapter requires an explicit absolute storage root and positive max-bytes limit. It does not authorize reads; the caller must first authorize the catalog owner/reference. The SQLite catalog/reference lifecycle, authorization integration, retention/purge worker, artifact-aware backup manifest, and restore integration remain unimplemented.
+> **Status:** The immutable local-filesystem byte adapter and transactional SQLite object/reference catalog are implemented. The adapter requires an explicit absolute storage root and positive max-bytes limit. Catalog writes are exposed through `SQLiteUnitOfWork.artifacts` and must be paired manually with the owning domain write in the same unit of work. Callers must authorize an owner reference before reading bytes. Automatic owner-write wiring, memory-tombstone reference revocation, retention/backup-pin evaluation, purge worker, artifact-aware backup manifest, and restore integration remain unimplemented.
 >
 > **Authority:** This document refines the frozen requirements in [ARCHITECTURE.md](../ARCHITECTURE.md), especially the Persistence Layer, Event Store, Task Runtime, deletion, backup, and recovery contracts. It does not authorize new product scope.
 
