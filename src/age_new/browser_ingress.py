@@ -30,7 +30,7 @@ from age_new.domain.events import DomainEvent
 from age_new.domain.evidence import EvidenceGrade
 from age_new.domain.graph import GraphEdge, GraphEdgeType, GraphNode, GraphNodeType, ScopeRef, ScopeType
 from age_new.domain.ids import ConversationId, GraphEdgeId, GraphNodeId, PageId, TabId, WorkspaceId
-from age_new.persistence import GraphProjectionBatch
+from age_new.persistence import GraphProjectionBatch, GraphProjectionRebuilder
 from age_new.agent_runtime import AgentRuntime, AgentScopeConflict
 from age_new.persistence import SQLiteDatabase, TombstoneJournal
 
@@ -618,6 +618,16 @@ def create_browser_ingress_server(
     return server
 
 
+def _recover_context_graph_before_serving(database):
+    """Rebuild the Event Store-derived Context Graph before exposing ingress."""
+    rebuilder = GraphProjectionRebuilder(database)
+    if rebuilder.is_current():
+        return None
+    return rebuilder.rebuild(
+        BrowserObservationProjectionBuilder(), builder_version=1,
+    )
+
+
 def main() -> None:
     """Run the standalone loopback ingress using explicit environment configuration."""
     database_path = os.environ.get("AGE_NEW_DB_PATH")
@@ -643,6 +653,9 @@ def main() -> None:
     )
     # Do not auto-create a missing journal here: a lost journal must fail closed.
     database.initialize()
+    # Journal replay completes inside initialize(); graph recovery must follow it.
+    # A failed/incomplete rebuild prevents the service from accepting observations.
+    _recover_context_graph_before_serving(database)
     server = create_browser_ingress_server(
         database,
         extension_id=extension_id,
