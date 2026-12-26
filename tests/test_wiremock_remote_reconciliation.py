@@ -90,6 +90,24 @@ def _install_mappings() -> None:
                 },
             },
         })
+    for operation, response in (
+        ("missing-receipt", {
+            "status": 200,
+            "jsonBody": {"state": "APPLIED", "request_hash": REQUEST_HASH},
+        }),
+        ("empty-receipt", {
+            "status": 200,
+            "jsonBody": {"state": "APPLIED", "request_hash": REQUEST_HASH, "receipt": "  "},
+        }),
+        ("unavailable", {
+            "status": 503,
+            "jsonBody": {"state": "APPLIED", "request_hash": REQUEST_HASH, "receipt": "untrusted"},
+        }),
+    ):
+        _mapping({
+            "request": {"method": "GET", "url": f"/synthetic/operations/{operation}"},
+            "response": response,
+        })
     _mapping({
         "request": {"method": "GET", "url": "/synthetic/operations/conflict"},
         "response": {
@@ -268,6 +286,16 @@ class WireMockRemoteReconciliationContractTests(unittest.TestCase):
             self.database, self.operation_id, status, remote,
         ))
         self.assert_still_unresolved()
+
+    def test_applied_response_requires_success_status_and_nonblank_receipt(self):
+        for operation in ("missing-receipt", "empty-receipt", "unavailable"):
+            with self.subTest(operation=operation):
+                status, remote = self.remote_status(operation)
+                self.assertFalse(_TestOnlyReconciliationHarness.reconcile(
+                    self.database, self.operation_id, status, remote,
+                ))
+                self.assert_still_unresolved()
+
 
     def test_applied_response_with_different_request_hash_is_rejected(self):
         status, remote = self.remote_status("mismatched")
