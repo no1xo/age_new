@@ -119,10 +119,12 @@ class OpenAISDKProviderTests(unittest.TestCase):
         self.assertIsNone(self.chat.kwargs)
 
     def test_sdk_status_error_is_normalized_without_leaking_body(self):
-        class APIStatusError(Exception):
+        # Real SDK uses concrete APIStatusError subclasses such as
+        # AuthenticationError rather than raising APIStatusError directly.
+        class AuthenticationError(Exception):
             status_code = 401
 
-        self.chat.error = APIStatusError("secret-bearing provider response")
+        self.chat.error = AuthenticationError("secret-bearing provider response")
         provider = OpenAISDKProvider("sdk-provider", self.profile(), client=self.client)
         with self.assertRaises(ProviderHTTPError) as raised:
             provider.generate(self.model, self.request)
