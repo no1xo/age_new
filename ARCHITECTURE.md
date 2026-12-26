@@ -133,13 +133,13 @@ Event envelope en azından şu alanları desteklemelidir:
 - event_id
 - event_type, schema_version
 - timestamp (UTC)
-- sequence (tanımlanmış ordering scope içinde monotonic)
+- sequence (Task varsa Task-local logical timeline sırası; pozitif ve Task içinde benzersiz)
 - workspace_id, task_id, agent_id
 - tab_id, page_id, conversation_id, context_id
 - parent_event_id, causation_id
 - payload veya payload_ref
 
-Ordering yalnızca wall-clock timestamp'e dayanamaz. Event sırasını yorumlamak için sequence/causal metadata gerekir. Büyük DOM snapshot, media ve binary payload'lar event içine tekrar tekrar gömülmek yerine artifact olarak saklanmalı ve payload_ref ile referanslanmalıdır.
+Ordering yalnızca wall-clock timestamp'e dayanamaz. Task'a bağlı event'lerde `sequence`, o Task'ın mantıksal timeline sırasını tanımlar; aynı Task içinde pozitif ve benzersizdir. Event Store'a fiziksel append sırası ile Task timeline sırası aynı olmak zorunda değildir; gecikmiş/backfill event'ler append sırasından farklı sequence ile kaydedilebilir. `parent_event_id` veya `causation_id` aynı Task içindeki bir event'e bağlanıyorsa referans verilen event'in sequence değeri child event'inkinden küçük olmalıdır. Farklı Task'lara ait sequence değerleri birbirleriyle karşılaştırılmaz; cross-Task causal ilişki yalnızca açık causal referansla ve ortak graph scope koşuluyla kurulur. Graph rebuild kanonik Event Store append sırasını izler; Task timeline sorguları sequence sırasını kullanır. Büyük DOM snapshot, media ve binary payload'lar event içine tekrar tekrar gömülmek yerine artifact olarak saklanmalı ve payload_ref ile referanslanmalıdır.
 
 Event Store genel event/history altyapısıdır. Security audit log'larından ayrıdır; mevcut audit kontrolleri zayıflatılamaz veya sessizce başka amaçla kullanılamaz.
 
