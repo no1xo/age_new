@@ -876,8 +876,11 @@ def create_browser_ingress_server(
                     authorization=self.headers.get("Authorization"),
                 )
             except BrowserIngressError as error:
-                self._json(400 if str(error).startswith("invalid_") else 403,
-                           {"error": str(error)}, cors=True)
+                code = str(error)
+                status = 400 if code.startswith("invalid_") else (
+                    409 if code.startswith("context_") else 403
+                )
+                self._json(status, {"error": code}, cors=True)
                 return
             except AgentScopeConflict:
                 self._json(409, {"error": "conversation_agent_scope_conflict"}, cors=True)
