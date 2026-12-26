@@ -66,10 +66,35 @@ class OutboxRecord:
 class EventStore:
     """Persists immutable event envelopes; updates/deletes are blocked by schema triggers."""
 
+    @staticmethod
+    def _validate_task_causality_sequence(
+        connection: sqlite3.Connection, event: DomainEvent,
+    ) -> None:
+        """Task-local sequence orders causal events; sequences across Tasks are incomparable."""
+        if event.task_id is None:
+            return
+        for attribute in ("parent_event_id", "causation_id"):
+            referenced_event_id = getattr(event, attribute)
+            if referenced_event_id is None:
+                continue
+            referenced = connection.execute(
+                "SELECT task_id, sequence FROM events WHERE event_id = ?",
+                (str(referenced_event_id),),
+            ).fetchone()
+            if (
+                referenced is not None
+                and referenced["task_id"] == str(event.task_id)
+                and referenced["sequence"] >= event.sequence
+            ):
+                raise ValueError(
+                    f"{attribute} must reference an earlier sequence in the same Task"
+                )
+
     def append(self, connection: sqlite3.Connection, event: DomainEvent) -> EventId:
         if not isinstance(event, DomainEvent):
             raise TypeError("event must be DomainEvent")
         _require_transaction(connection)
+        self._validate_task_causality_sequence(connection, event)
         payload_json = None
         if event.payload is not None:
             payload_json = json.dumps(
