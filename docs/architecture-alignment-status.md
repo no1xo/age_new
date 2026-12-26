@@ -1,8 +1,8 @@
 # Architecture diagram alignment and implementation status
 
-**Review baseline:** documentation update branch based on main at f7ea580c15bd72aac27274008c27bc4c605d50cb  
+**Review baseline:** documentation update branch based on main at b49c4d7e8a66b566095fafd6fcba3998e11c8deb  
 **Review date:** 2026-12-26  
-**Scope:** Documentation-only clarification of context/model identity observation and the Event Store–Context Graph transactional/rebuild boundary, aligned with the frozen architecture charter and capabilities verified through the baseline above, including PRs #123–#144.  
+**Scope:** Documentation-only clarification of context/model identity observation and the Event Store–Context Graph transactional/rebuild boundary, aligned with the frozen architecture charter and capabilities verified through the baseline above, including PRs #123–#147.  
 **Change boundary:** This review does not authorize a new subsystem, product-scope expansion, runtime implementation, or change to frozen architecture contracts.
 
 ## 1. Decision
@@ -20,6 +20,7 @@ The architecture remains frozen. These documentation changes clarify the approve
 | Policy | Authorization could be confused with routing/admission | Policy Runtime is a separate deterministic execution boundary with freshness, scope and fencing rechecks |
 | Context Graph | Bidirectional links could imply canonical write ownership | Event Store remains canonical; typed Event/causality metadata is dual-written transactionally, while remaining graph/retrieval projections are rebuilt through versioned candidate generations and receipts |
 | Context/model identity | Conversation, selected model and observed context lineage could be conflated | Independent tab/page/conversation/context/model IDs; Model Context Tracker records only observable signals and preserves application-provided internal IDs separately |
+| Task event ordering and causality | Task timeline sequence could be confused with physical Event Store append order; same-Task causal references had no sequence-order enforcement | Task-local sequence defines logical timeline order independently of append order; EventStore.append rejects same-Task parent/causation references whose sequence is not lower; cross-Task sequence values are incomparable |
 | Lifecycle | Tab, Agent and Task were drawn as one lifecycle | Separate Tab/Page/Conversation, Agent and Task lifecycle views |
 | Task states | Several normative states and transitions were omitted | Task graph now represents the complete §7.1.1 transition table |
 | Verification | Verification could be mistaken for Task state | Criterion-level verification outcomes are shown independently |
@@ -37,6 +38,7 @@ The table distinguishes implemented/CI-verified slices from the frozen target ar
 
 - **Browser observation ingress:** authenticated, loopback-bound ingress with startup recovery before listener bind.
 - **Event persistence and Context Graph:** browser observation is persisted as an Event Store event and projected; restart recovery verifies/rebuilds the projection and event receipts.
+- **Task-local event causality:** PR #147 defines Task-scoped `sequence` as logical timeline order, distinct from physical append order. The Event Store append boundary rejects `parent_event_id`/`causation_id` references to same-Task events with equal or greater sequence; sequence values across Tasks are not compared. Focused same-Task rejection and cross-Task acceptance regressions passed in PR CI and post-merge main CI.
 - **Projection integrity:** candidate generation, replay/live-write coverage, receipt validation and atomic activation protections are implemented and regression-tested.
 - **Artifact persistence:** immutable content-addressed filesystem adapter, SQLite catalog/reference lifecycle, scoped verified reads, tombstone-driven reference revocation, backup manifest/pins and artifact-aware restore APIs.
 - **Physical purge safety:** explicit bounded on-demand purge worker, durable deletion intent and retry semantics, stable maintenance-control database and restore/purge serialization.
