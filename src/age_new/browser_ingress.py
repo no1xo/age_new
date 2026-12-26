@@ -231,6 +231,93 @@ class BrowserObservationIngress:
         return observation
 
 
+    def control_context(
+        self,
+        payload: object,
+        *,
+        origin: str | None,
+        authorization: str | None,
+    ) -> ContextId:
+        """Persist an explicit user-controlled Context lifecycle transition."""
+        if not isinstance(origin, str) or origin != self._origin:
+            raise BrowserIngressError("untrusted_extension_origin")
+        expected = "Bearer " + self._token.decode("utf-8")
+        if not isinstance(authorization, str) or not hmac.compare_digest(
+            authorization, expected
+        ):
+            raise BrowserIngressError("invalid_pairing_credential")
+        if not isinstance(payload, dict) or set(payload) != {
+            "context_source_id", "signal", "operation_id",
+        }:
+            raise BrowserIngressError("invalid_context_lifecycle_schema")
+        source_id = self._observation_source_id(payload.get("context_source_id"))
+        signal = payload.get("signal")
+        operation_id = payload.get("operation_id")
+        if signal not in {"started", "reset", "terminated"}:
+            raise BrowserIngressError("invalid_context_lifecycle_signal")
+        if not isinstance(operation_id, str) or not _SESSION_ID.fullmatch(operation_id):
+            raise BrowserIngressError("invalid_context_lifecycle_operation_id")
+
+        with self._database.transaction() as unit:
+            duplicate = unit.connection.execute(
+                """
+                SELECT event_type, context_id, payload_json FROM events
+                WHERE workspace_id = ?
+                  AND json_extract(payload_json, '$.operation_id') = ?
+                LIMIT 1
+                """,
+                (str(self._workspace_id), operation_id),
+            ).fetchone()
+            if duplicate is not None:
+                duplicate_payload = json.loads(duplicate["payload_json"])
+                if (
+                    duplicate["event_type"] != f"context.{signal}"
+                    or duplicate_payload.get("observation_source_id") != source_id
+                ):
+                    raise BrowserIngressError("context_lifecycle_operation_conflict")
+                if not duplicate["context_id"]:
+                    raise BrowserIngressError("stored_context_lifecycle_identity_missing")
+                return ContextId(duplicate["context_id"])
+
+            previous = unit.connection.execute(
+                """
+                SELECT event_type, context_id FROM events
+                WHERE workspace_id = ?
+                  AND event_type IN ('context.started', 'context.reset', 'context.terminated')
+                  AND json_extract(payload_json, '$.observation_source_id') = ?
+                ORDER BY rowid DESC LIMIT 1
+                """,
+                (str(self._workspace_id), source_id),
+            ).fetchone()
+            active = previous is not None and previous["event_type"] != "context.terminated"
+            if signal == "started":
+                if active:
+                    raise BrowserIngressError("context_start_requires_new_or_terminated_lineage")
+                context_id = ContextId.new()
+            elif signal == "reset":
+                if not active:
+                    raise BrowserIngressError("context_reset_requires_active_lineage")
+                context_id = ContextId.new()
+            else:
+                if not active:
+                    raise BrowserIngressError("context_termination_requires_active_lineage")
+                context_id = ContextId(previous["context_id"])
+
+            event = DomainEvent.now(
+                event_type=f"context.{signal}",
+                sequence=1,
+                workspace_id=self._workspace_id,
+                context_id=context_id,
+                payload={
+                    "observation_source_id": source_id,
+                    "provenance": "user_controlled_extension_signal",
+                    "trigger": "explicit_user_action",
+                    "operation_id": operation_id,
+                },
+            )
+            unit.append_event(event)
+            return context_id
+
     def close_tab(
         self,
         payload: object,
@@ -736,6 +823,7 @@ def create_browser_ingress_server(
                 return
             if self.path not in {
                 "/v1/browser/observations", "/v1/browser/tabs/closed",
+                "/v1/browser/contexts/lifecycle",
             }:
                 self._json(404, {"error": "not_found"})
                 return
@@ -768,6 +856,18 @@ def create_browser_ingress_server(
                     self._json(202, {
                         "accepted": True,
                         "suspended_agents": str(suspended_count),
+                    }, cors=True)
+                    return
+                if self.path == "/v1/browser/contexts/lifecycle":
+                    context_id = ingress.control_context(
+                        payload,
+                        origin=origin,
+                        authorization=self.headers.get("Authorization"),
+                    )
+                    self._json(202, {
+                        "accepted": True,
+                        "context_id": str(context_id),
+                        "signal": payload["signal"],
                     }, cors=True)
                     return
                 observation = ingress.accept(
