@@ -214,7 +214,7 @@ class OpenAICompatibleProviderTests(unittest.TestCase):
             "choices": [{"message": {
                 "role": "assistant", "content": None,
                 "tool_calls": [{"id": "call_weather_1", "type": "function", "function": {
-                    "name": "get_weather", "arguments": "{\\"city\\":\\"Paris\\"}",
+                    "name": "get_weather", "arguments": "{\"city\":\"Paris\"}",
                 }}],
             }, "finish_reason": "tool_calls"}],
             "usage": {"prompt_tokens": 12, "completion_tokens": 4},
@@ -267,7 +267,7 @@ class OpenAICompatibleProviderTests(unittest.TestCase):
             "id": "resp-tool-1", "status": "completed",
             "output": [{
                 "type": "function_call", "call_id": "call_resp_1",
-                "name": "lookup", "arguments": "{\\"item\\":\\"book\\"}",
+                "name": "lookup", "arguments": "{\"item\":\"book\"}",
             }],
             "usage": {"input_tokens": 10, "output_tokens": 3},
         }).encode()
