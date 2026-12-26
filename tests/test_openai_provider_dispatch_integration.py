@@ -64,7 +64,7 @@ class OpenAIProviderDispatchIntegrationTests(unittest.TestCase):
             included_source_refs=(),
             omitted_source_refs=(),
             input_tokens=12,
-            available_input_tokens=4000,
+            available_input_tokens=3952,
             reserved_output_tokens=128,
             safety_margin_tokens=16,
             tokenizer_id="fixture-tokenizer",
