@@ -2,6 +2,7 @@
 
 No external endpoint, API key, or paid service is used.
 """
+import importlib.util
 import json
 import threading
 import unittest
@@ -95,6 +96,10 @@ class _FixtureHandler(BaseHTTPRequestHandler):
         pass
 
 
+@unittest.skipUnless(
+    importlib.util.find_spec("openai"),
+    "optional openai extra is not installed",
+)
 class OpenAISDKHTTPIntegrationTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
