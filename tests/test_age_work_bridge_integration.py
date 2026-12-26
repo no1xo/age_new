@@ -107,12 +107,19 @@ const observation = await bridge.sendAgeNewObservation(
   page, sender, settings, extensionFetch,
 );
 if (observation?.accepted !== true) throw new Error("real_ingress_observation_not_accepted");
+let staleRejected = false;
+try {
+  await bridge.sendAgeNewObservation(page, sender, settings, extensionFetch);
+} catch (error) {
+  staleRejected = error?.message === "age_new_ingress_http_409";
+}
+if (!staleRejected) throw new Error("stale_observation_was_not_rejected");
 const closed = await bridge.sendAgeNewTabClosed(
   7, page.session_id, settings, extensionFetch,
 );
 if (closed?.accepted !== true || closed.suspended_agents !== "1")
   throw new Error("real_ingress_tab_close_not_acknowledged");
-process.stdout.write(JSON.stringify({ observation, closed }));
+process.stdout.write(JSON.stringify({ observation, staleRejected, closed }));
 """
                 node_environment = environment.copy()
                 node_environment["AGE_WORK_BRIDGE_MODULE"] = str(
@@ -133,6 +140,7 @@ process.stdout.write(JSON.stringify({ observation, closed }));
                 )
                 bridge_result = json.loads(completed.stdout)
                 self.assertIs(bridge_result["observation"]["accepted"], True)
+                self.assertIs(bridge_result["staleRejected"], True)
                 self.assertEqual(bridge_result["closed"]["suspended_agents"], "1")
             finally:
                 server.terminate()
