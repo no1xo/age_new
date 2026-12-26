@@ -16,14 +16,11 @@ import sys
 import tempfile
 import time
 import unittest
-import urllib.error
-import urllib.request
 
 from age_new.agent_runtime import AgentRuntime
 from age_new.domain.agents import AgentState
 from age_new.domain.ids import ConversationId, TabId, WorkspaceId
 from age_new.domain.graph import ScopeRef, ScopeType
-from age_new.browser_ingress import BrowserObservationIngress
 from age_new.persistence import SQLiteDatabase, TombstoneJournal
 
 
@@ -124,10 +121,15 @@ process.stdout.write(JSON.stringify({ observation, closed }));
                 completed = subprocess.run(
                     ["node", "--input-type=module", "-e", node_script],
                     env=node_environment,
-                    check=True,
+                    check=False,
                     capture_output=True,
                     text=True,
                     timeout=20,
+                )
+                self.assertEqual(
+                    completed.returncode, 0,
+                    "Age Work bridge failed against real ingress: "
+                    + (completed.stderr or completed.stdout)[-6000:],
                 )
                 bridge_result = json.loads(completed.stdout)
                 self.assertIs(bridge_result["observation"]["accepted"], True)
