@@ -147,3 +147,25 @@ Large-scale stress, endurance and production capacity measurements remain final 
 - Replaced the missing extension-signal blocker with the approved user-controlled Context lifecycle path, including authenticated lifecycle events, idempotent retries, explicit per-tab attachment and a real cross-repository regression.
 
 No new subsystem, provider, DOM engine or architecture contract is introduced. The bounded lifecycle endpoint and Side Panel controls implement the user-approved lifecycle path within existing components.
+
+
+## 9. Approved provider and execution vision — 2026-12-26
+
+The user approved a bounded target-architecture update. This changes the normative target scope; it does **not** claim implementation or authorize a code integration in this documentation change.
+
+**Mandatory target capabilities now include:**
+- OpenAI SDK-compatible local and remote ModelProvider adapters, with per-endpoint capability profiles rather than assumed blanket compatibility.
+- Model-native tool calling and MCP tool invocation through one Tool Registry / Tool Executor / Policy Runtime boundary.
+- A Playwright Browser Adapter.
+- A CUA-Driver desktop/computer-use Adapter.
+- Preservation of the existing Age Work Chrome extension/daemon path and its user-controlled Context lifecycle.
+
+**Architecture decisions and safety boundaries:**
+- Native tool-call identity, name, arguments, result, errors and artifact/provenance references remain intact; MCP server/tool identity and schema provenance are also retained.
+- Model-native tool calling and MCP are separate protocol ingress paths, not separate authorization systems. Both pass the same schema validation, exact-action policy check, execution-boundary revalidation, operation journal and reconciliation rules.
+- Playwright, CUA-Driver and Age Work are complementary execution adapters. They must not concurrently control the same browser/desktop resource; a single active controller lease and fencing token govern ownership and handoff.
+- Age Work's existing advice-bound authorization is not a substitute for an Age New Task-bound Policy Runtime decision.
+- Web Search, RAG and additional retrieval/media providers remain optional extension points unless separately approved.
+- This update does not add a second Supervisor, Task Runtime, Policy Runtime, event store, or execution orchestration plane.
+
+**Implementation status remains unchanged:** no claim is made that OpenAI-compatible providers, MCP execution, a production Playwright adapter, or a CUA-Driver adapter are wired into Age New Task Runtime. The existing Age Work bridge remains implemented for its documented observation and user-controlled Context lifecycle path; its task-bound native provider handoff remains an acceptance gate. The next implementation planning step must split these integrations into bounded phases with explicit capability, policy, session ownership, recovery and CI acceptance criteria.
