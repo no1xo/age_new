@@ -35,11 +35,19 @@ Core; belirli bir LLM sağlayıcısına, inference server'a, browser implementas
 9. Local ve cloud modelleri donanım, gizlilik, kalite, gecikme ve maliyet koşullarına göre yönlendirme.
 10. Çalışan mevcut davranışı bozmadan aşamalı evrim.
 
-### İlk temel sürümün kapsamı dışında
+### Zorunlu hedef yetenekler ve aşamalı teslim
 
-Mimari; ileride MCP, Web Search, RAG, model-native tool calling ve multimodal yeteneklerin entegrasyonuna izin vermelidir. Bu, hepsinin ilk geliştirme aşamasında uygulanacağı anlamına gelmez.
+Aşağıdaki yetenekler Age New'in onaylanmış hedef mimarisinin zorunlu parçalarıdır; yalnızca gelecekte eklenebilecek opsiyonel extension point değildir:
 
-Açık kullanıcı onayı olmadan ürün hedefi veya kapsam genişletilmemelidir.
+1. OpenAI SDK uyumlu yerel ve uzak model endpoint'leri ile gerektiğinde native provider adapter'ları.
+2. Model-native tool/function calling ve MCP üzerinden keşfedilen araçların ortak, kontrollü Tool Execution yolundan kullanılması.
+3. Playwright tabanlı browser automation adapter'ı.
+4. CUA-Driver tabanlı desktop/computer-use adapter'ı.
+5. Mevcut Age Work Chrome extension/daemon entegrasyonunun korunması ve Age New Task/Policy sözleşmesine güvenli biçimde bağlanması.
+
+Bu karar, tüm entegrasyonların aynı sürümde veya tek seferde uygulanmasını gerektirmez. Teslimat sırası ve her entegrasyonun kabul kriterleri faz planında belirlenir. Hedef capability'lerin zorunlu olması, bugün implement edilmiş oldukları anlamına gelmez. Web Search, RAG ve diğer retrieval/media entegrasyonları ayrı onaylanmadıkça opsiyonel extension point olarak kalır.
+
+Açık kullanıcı onayı olmadan bu onaylı hedeflerin dışına yeni ürün hedefi veya subsystem eklenmemelidir.
 
 ## 2. Mimari ilkeler
 
@@ -158,19 +166,19 @@ Hedef adapter interface'leri:
 
 Registry; capability identity, version, schema, availability, permission, resource requirement ve provider binding bilgisini tutar.
 
-İleride desteklenecek extension'lar:
+Zorunlu hedef entegrasyonlar:
 
-- Model-native tool calling
-- Web Search
-- MCP server ve tool'ları
-- RAG ve retrieval backend'leri
-- Multimodal model/media processing
-- Local ve hosted model provider'ları
-- Ek browser automation backend'leri
+- Model-native tool/function calling.
+- MCP client ve MCP server/tool entegrasyonu.
+- OpenAI SDK uyumlu local/remote ModelProvider adapter'ları (ayrıntı §3.13).
+- Playwright BrowserProvider ve CUA-Driver desktop/computer-use adapter'ları (ayrıntı §3.12).
+- Age Work mevcut Chrome extension/daemon yolu.
 
-Bunlar extension point'tir; ilk aşamada hepsinin uygulanması zorunlu değildir.
+Web Search, RAG/retrieval backend'leri ve ek multimodal/media provider'ları ayrı capability extension point'leridir; bu karar onları zorunlu ilk teslimat kapsamına almaz.
 
-**Tool-call ayrımı zorunludur:** Model çıktısındaki tool-call isteği güvenilmeyen bir öneridir. Kayıtlı schema'ya göre parse ve validate edilmeli, policy/authorization kontrolünden geçmeli ve ancak bundan sonra Tool Executor'a verilmelidir. Model doğrudan arbitrary tool çalıştıramaz veya policy'yi atlayamaz.
+**Ortak Tool Execution sözleşmesi:** Model-native tool call ve MCP tool invocation farklı protokol girişleridir; ikisi de aynı Tool Registry/Executor ve Policy Runtime sınırına bağlanır. Model çıktısındaki tool-call isteği güvenilmeyen bir öneridir. Tool adı ve sürümü, schema, normalize edilmiş argümanlar, principal, task/agent scope ve kaynak kimliği doğrulanır; policy kararı execution boundary'de yeniden doğrulanır. Yalnızca bundan sonra adapter çalıştırılır. Native tool-call ID/name/arguments ile sonuç, hata ve artifact referansları kaybolmadan korunur; MCP server kimliği, tool schema/version ve transport provenance de aynı şekilde kaydedilir. Model veya MCP server doğrudan policy'yi atlayamaz.
+
+MCP transport bağlantısı tek başına yetki değildir. Server/tool allowlist, authentication, secret isolation, argument schema validation, timeout/cancellation, resource limits ve sonuç boyutu sınırları ToolProvider/Policy sözleşmesinin parçasıdır. Uzak MCP server'lardan gelen açıklama ve sonuçlar güvenilmeyen veri kabul edilir; talimat olarak yürütülmez.
 
 ### 3.7 Policy Runtime
 
@@ -270,7 +278,9 @@ Task Runtime, görevi belirli bir browser tab'ına veya UI oturumuna kilitlemede
 
 Hedef adapter aileleri:
 
-- **Browser/Application Adapter:** Web uygulaması arayüzü, DOM, erişilebilirlik ağacı, navigation ve kontrollü UI action'ları.
+- **Playwright Browser Adapter (zorunlu):** Age New tarafından yönetilen browser context/session'larında browser automation; navigation, DOM/accessibility observation, locator tabanlı etkileşim, download/upload ve browser lifecycle. Playwright'in gerçek desteklediği capability'ler registry'de bildirilir.
+- **CUA-Driver Adapter (zorunlu):** Desktop/computer-use kontrolü; ekran gözlemi ve pointer/keyboard gibi OS/UI etkileşimleri. Browser DOM semantiği varmış gibi davranmaz; Playwright'in yerine geçmez.
+- **Age Work Chrome Adapter (mevcut entegrasyon, korunacak):** Kullanıcının mevcut Chrome oturumu, extension ve daemon üzerinden gözlem/etkileşim. Bu yol Playwright veya CUA ile aynı provider değildir; mevcut kullanıcı kontrollü Context lifecycle ve tab attachment davranışı korunur.
 - **Remote Development Adapter:** GitHub Codespaces ve benzeri uzak workspace'ler; dosya, terminal, build, test ve session lifecycle.
 - **Notebook/Compute Adapter:** Google Colab ve benzeri notebook/kernel/compute ortamları; notebook state, cell execution, runtime disconnect ve artifact yönetimi.
 - **Local Runtime Adapter:** Kullanıcı onayı ve açık izin kapsamıyla yerel filesystem/process/model kaynakları.
@@ -283,9 +293,17 @@ VS Code Web/GitHub.dev gibi yalnızca editör deneyimi sunan ortamlar ile Codesp
 
 Execution session, browser tab, task ve Agent'tan ayrı kimliğe sahip olmalıdır. Tab yalnızca görev başlatma/izleme noktasıysa tab kapansa da remote task devam edebilir. Harici runtime'ın yaşam döngüsü ve maliyeti Resource Governor/Policy Runtime tarafından izlenir.
 
+**Browser ve desktop controller arbitration:** Playwright, CUA-Driver ve Age Work aynı browser/desktop oturumunu eşzamanlı kontrol edemez. Her gerçek execution resource için Task/Resource lease ve fencing token ile tek aktif controller sahipliği sağlanır. Bir controller'dan diğerine geçiş, önceki controller'ın güvenli biçimde bırakılması ve yeni session/observation state'inin doğrulanmasıyla yapılır. Playwright'in yönettiği izole browser context ile Age Work'un kullanıcının mevcut Chrome oturumu farklı kaynaklardır; birinin varlığı diğerine erişim yetkisi vermez. CUA-Driver ekran/OS kapsamı nedeniyle daha geniş etki alanına sahiptir ve Policy Runtime tarafından ayrı capability/risk scope olarak değerlendirilir.
+
+Age Work daemon'ının mevcut advice-bound action authorization'ı, Age New Task Runtime tarafından başlatılan bir eylem için Age New Policy Runtime kararının yerine geçmez. Age Work'un DOM execution yeteneği korunur; Age New'e bağlanırken native tool/provider çağrıları sentetik DOM işlemlerine indirgenmez.
+
 ### 3.13 Hybrid Intelligence Runtime
 
 Local PC ve remote/cloud inference tek bir model bağımsız contract üzerinden sunulur. Agent'lar doğrudan belirli bir model server'ına veya SDK'ya bağlanmaz; **Model Registry, Inference Router ve ModelProvider adapter'ları** üzerinden çağrı yapar.
+
+**OpenAI SDK uyumlu provider'lar zorunlu entegrasyon sınıfıdır.** Yerel ve uzak endpoint'ler, OpenAI Python SDK'sının desteklediği uyumlu API yüzeyleri üzerinden adapter olarak bağlanabilmelidir. OpenAI SDK uyumluluğu tek başına tüm endpoint'lerin aynı özellikleri sunduğu anlamına gelmez: Chat Completions, Responses API, streaming, structured output, vision ve tool calling desteği provider/model capability profile'ında ayrı ayrı keşfedilir ve doğrulanır. Router yalnızca istenen operation için gerekli capability'leri sağlayan provider/model kombinasyonunu seçer; desteklenmeyen özellikler sessizce taklit edilmez.
+
+Provider adapter; request/response normalization yaparken native tool-call kimliklerini, tool adlarını, argümanları, finish/error durumlarını, usage/token metadata'sını ve varsa artifact/provenance referanslarını kaybetmez. Retry ve fallback yalnızca idempotent veya sonucu reconcile edilmiş isteklerde uygulanır. Model/provider seçimi ve capability profili, model confidence veya provider beyanı üzerinden Policy Runtime yetkisi oluşturmaz.
 
 Desteklenmesi hedeflenen model/işlem sınıfları:
 
@@ -912,7 +930,11 @@ Bu dosyalar arasında kural kopyalanmamalıdır. Ortak disiplin değişiklikleri
 | Context & Token Economy birinci sınıf subsystem | Onaylandı |
 | Hierarchical memory ve request başına context compilation | Onaylandı |
 | Token-aware scheduling, rate-limit control, güvenli retry | Onaylandı |
-| MCP, Web Search, RAG, multimodal entegrasyonlar | Gelecek extension point; ilk kapsam değil |
+| OpenAI SDK uyumlu local/remote ModelProvider adapter'ları | Onaylandı (zorunlu hedef capability; provider/model capability profili ayrı doğrulanır) |
+| Model-native tool calling ve MCP tool entegrasyonu; ortak Tool Executor + Policy Runtime sınırı | Onaylandı (zorunlu hedef capability) |
+| Playwright Browser Adapter ve CUA-Driver desktop adapter | Onaylandı (zorunlu hedef capability; ayrı execution adapter'ları) |
+| Mevcut Age Work Chrome extension/daemon entegrasyonunun korunması | Onaylandı (mevcut yol; Age New Task/Policy handoff ayrıca doğrulanır) |
+| Web Search, RAG ve ek retrieval/media entegrasyonları | Opsiyonel extension point; ayrıca kapsamlandırılır |
 | On-demand Tab Agent lifecycle: sohbet başlatılınca mantıksal Agent, görev gelene kadar dormant | Onaylandı |
 | Agent, Task, Tab ve Execution Session lifecycle'larının ayrılması | Onaylandı |
 | Durable Task Runtime: uzun süreli task, checkpoint, recovery ve tab'dan bağımsız devam | Onaylandı |
