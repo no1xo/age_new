@@ -1,8 +1,8 @@
 """Official OpenAI Python SDK adapter for OpenAI-compatible endpoints.
 
-This adapter is optional and deliberately supports bounded, non-streaming text
-generation only. Tool calls, structured output, vision and streaming remain
-separate capabilities and are rejected unless implemented explicitly.
+This optional adapter supports bounded, non-streaming text generation and inert
+native tool-call proposals. It never executes tools; structured output, vision
+and streaming remain unsupported.
 """
 from __future__ import annotations
 
