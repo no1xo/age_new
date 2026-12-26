@@ -103,23 +103,59 @@ const extensionFetch = (url, options) => fetch(url, {
   ...options,
   headers: { ...options.headers, Origin: extensionOrigin },
 });
-const observation = await bridge.sendAgeNewObservation(
-  page, sender, settings, extensionFetch,
+const sourceId = "d".repeat(32);
+const started = await bridge.sendAgeNewContextLifecycle(
+  "started", sourceId, "e".repeat(32), settings, extensionFetch,
 );
-if (observation?.accepted !== true) throw new Error("real_ingress_observation_not_accepted");
+if (started?.accepted !== true || !started.context_id)
+  throw new Error("real_ingress_context_start_not_acknowledged");
+const firstObservation = await bridge.sendAgeNewObservation(
+  page, sender, settings, extensionFetch, 2500, sourceId,
+);
+if (firstObservation?.accepted !== true) throw new Error("real_ingress_observation_not_accepted");
 let staleRejected = false;
 try {
-  await bridge.sendAgeNewObservation(page, sender, settings, extensionFetch);
+  await bridge.sendAgeNewObservation(page, sender, settings, extensionFetch, 2500, sourceId);
 } catch (error) {
   staleRejected = error?.message === "age_new_ingress_http_409";
 }
 if (!staleRejected) throw new Error("stale_observation_was_not_rejected");
+
+const reset = await bridge.sendAgeNewContextLifecycle(
+  "reset", sourceId, "f".repeat(32), settings, extensionFetch,
+);
+if (reset?.accepted !== true || !reset.context_id || reset.context_id === started.context_id)
+  throw new Error("real_ingress_context_reset_not_acknowledged");
+page.sequence = 2;
+page.revision = 2;
+const secondObservation = await bridge.sendAgeNewObservation(
+  page, sender, settings, extensionFetch, 2500, sourceId,
+);
+if (secondObservation?.accepted !== true)
+  throw new Error("real_ingress_observation_after_reset_not_accepted");
+
+const terminated = await bridge.sendAgeNewContextLifecycle(
+  "terminated", sourceId, "a".repeat(32), settings, extensionFetch,
+);
+if (terminated?.accepted !== true || terminated.context_id !== reset.context_id)
+  throw new Error("real_ingress_context_termination_not_acknowledged");
+page.sequence = 3;
+page.revision = 3;
+const afterTermination = await bridge.sendAgeNewObservation(
+  page, sender, settings, extensionFetch, 2500, sourceId,
+);
+if (afterTermination?.accepted !== true)
+  throw new Error("real_ingress_observation_after_termination_not_accepted");
+
 const closed = await bridge.sendAgeNewTabClosed(
   7, page.session_id, settings, extensionFetch,
 );
 if (closed?.accepted !== true || closed.suspended_agents !== "1")
   throw new Error("real_ingress_tab_close_not_acknowledged");
-process.stdout.write(JSON.stringify({ observation, staleRejected, closed }));
+process.stdout.write(JSON.stringify({
+  started, firstObservation, staleRejected, reset, secondObservation,
+  terminated, afterTermination, closed,
+}));
 """
                 node_environment = environment.copy()
                 node_environment["AGE_WORK_BRIDGE_MODULE"] = str(
@@ -139,8 +175,13 @@ process.stdout.write(JSON.stringify({ observation, staleRejected, closed }));
                     + (completed.stderr or completed.stdout)[-6000:],
                 )
                 bridge_result = json.loads(completed.stdout)
-                self.assertIs(bridge_result["observation"]["accepted"], True)
+                self.assertIs(bridge_result["started"]["accepted"], True)
+                self.assertIs(bridge_result["firstObservation"]["accepted"], True)
                 self.assertIs(bridge_result["staleRejected"], True)
+                self.assertIs(bridge_result["reset"]["accepted"], True)
+                self.assertIs(bridge_result["secondObservation"]["accepted"], True)
+                self.assertIs(bridge_result["terminated"]["accepted"], True)
+                self.assertIs(bridge_result["afterTermination"]["accepted"], True)
                 self.assertEqual(bridge_result["closed"]["suspended_agents"], "1")
             finally:
                 server.terminate()
@@ -163,7 +204,7 @@ process.stdout.write(JSON.stringify({ observation, staleRejected, closed }));
             tab_id = TabId("chrome-tab-7")
             with database.transaction() as unit:
                 events = unit.connection.execute(
-                    "SELECT event_type, payload_json, conversation_id "
+                    "SELECT event_type, payload_json, conversation_id, context_id "
                     "FROM events WHERE workspace_id = ? ORDER BY rowid",
                     (WORKSPACE_ID,),
                 ).fetchall()
@@ -172,16 +213,48 @@ process.stdout.write(JSON.stringify({ observation, staleRejected, closed }));
                     row for row in events
                     if row["event_type"] == "browser.observation_received"
                 ]
-                self.assertEqual(len(observation_rows), 1)
+                lifecycle_rows = [
+                    row for row in events
+                    if row["event_type"] in {
+                        "context.started", "context.reset", "context.terminated",
+                    }
+                ]
+                self.assertEqual(len(observation_rows), 3)
+                self.assertEqual(
+                    [row["event_type"] for row in lifecycle_rows],
+                    ["context.started", "context.reset", "context.terminated"],
+                )
+                self.assertEqual(
+                    [row["context_id"] for row in lifecycle_rows],
+                    [
+                        bridge_result["started"]["context_id"],
+                        bridge_result["reset"]["context_id"],
+                        bridge_result["reset"]["context_id"],
+                    ],
+                )
+                self.assertEqual(
+                    [row["context_id"] for row in observation_rows],
+                    [
+                        bridge_result["started"]["context_id"],
+                        bridge_result["reset"]["context_id"],
+                        None,
+                    ],
+                )
                 self.assertIn("browser.tab_closed", event_types)
                 self.assertFalse(any(
                     "browser.action" in event_type for event_type in event_types
                 ), "an observation must never be represented as an executed browser action")
-                serialized = observation_rows[0]["payload_json"]
+                serialized = json.dumps([row["payload_json"] for row in events])
                 self.assertNotIn("private_query", serialized)
                 self.assertNotIn("private-fragment", serialized)
                 self.assertNotIn("thread-123", serialized)
+                self.assertNotIn("d" * 32, serialized)
                 self.assertIn("[REDACTED]", serialized)
+                for row in lifecycle_rows:
+                    payload = json.loads(row["payload_json"])
+                    self.assertEqual(payload["provenance"], "user_controlled_extension_signal")
+                    self.assertEqual(payload["trigger"], "explicit_user_action")
+                    self.assertEqual(len(payload["observation_source_id"]), 64)
                 conversation_id = ConversationId(
                     observation_rows[0]["conversation_id"]
                 )
