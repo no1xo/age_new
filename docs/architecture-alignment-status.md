@@ -18,7 +18,7 @@ The architecture remains frozen. These changes align implementation status with 
 - Only an explicit, validated context start/reset signal rotates the observed lineage. A newly supplied application context identifier is recorded as application-sourced lineage evidence.
 - Model/provider, Page/document, Conversation, Tab, and Browser-session changes alone do not start, reset, or terminate Context.
 - No termination is inferred from absence of a signal. Without explicit termination evidence, lifecycle state remains `unknown`.
-- Start/reset/termination observations are represented as typed events with source/provenance. The trigger schema and runtime lifecycle resolver are not yet implemented; this contract does not claim otherwise.
+- Start/reset/termination observations are represented as typed events with source/provenance. The authenticated ingress schema and backend lifecycle resolver for explicit `started`, `reset` and `terminated` signals are implemented and covered by PR #154 regressions. The full Model Context Tracker remains a target responsibility, and the current Age Work extension does not yet emit a validated `context_source_id` or lifecycle signals. The ingress therefore leaves context identity unknown until an explicit start signal arrives; this is narrower than the frozen target contract, which establishes an observed lineage on first observation. Do not infer a lifecycle trigger to close this gap.
 
 ## 3. Corrections made
 
@@ -114,3 +114,35 @@ Large-scale stress, endurance and production capacity measurements remain final 
 - [Initial Policy Runtime contract](./policy-runtime-contract.md) — deterministic authorization and revalidation boundary plus explicit integration limits.
 - [Local Workspace File Adapter](./local-workspace-file-adapter.md) — root confinement, no-follow path handling, atomic no-replace writes and mandatory policy callback.
 - [Docker Compose deployment](./docker-compose.md) — supported first deployment target and CI smoke-test boundary.
+
+
+## 8. Diagram-to-contract traceability review — 2026-12-26
+
+**Baseline:** `main` at `eaa8c1270e694ca030d73c41bd7a5c3f74e0045e`. This review covers all eight diagram sections and their normative references in `ARCHITECTURE.md`, plus current implementation evidence. It changes documentation only; no runtime contract or code was changed.
+
+| Diagram area | Normative contract | Implementation evidence / boundary | Review |
+|---|---|---|---|
+| System ownership and persistence | §§3.2–3.7, 7.2–7.3 | Durable Task Runtime, Event Store, Outbox and Policy Runtime contracts are represented; the diagram correctly labels target components and separates canonical state from projections. | Aligned |
+| Tab / Page / Conversation / Context | §§3.4, 3.11 | Ingress supports application context IDs and explicit source-scoped lifecycle events. It does not establish the target observed lineage on first observation; Age Work does not yet emit lifecycle signals. | Target/implementation gap made explicit |
+| Agent lifecycle and Task assignment | §§3.2, 3.11, 7.2 | Agent and Task lifecycles are separately implemented/defined, but the previous diagram did not show that DORMANT does not release the non-terminal Task assignment slot. | Diagram omission corrected |
+| Task lifecycle and verification | §7.1.1 | The Task graph includes the normative states/transitions; verification is independent. The aggregate branch now explicitly limits failure blocking to mandatory criteria. | Aligned; ambiguity corrected |
+| Admission and action authorization | §§3.7, 7.1, 7.1.1, 7.7 | Policy Runtime primitive binds exact action arguments, scope, freshness and fencing. Task-level admission and per-operation authorization are now labelled as separate gates; neither substitutes for the other. | Ambiguity corrected |
+| Execution, side effects and recovery | §§3.10, 3.12, 7.5, 7.8 | Operation journaling and fail-closed unknown-outcome boundaries have targeted CI coverage; real provider reconciliation and generic Browser execution adapter remain unimplemented. Replan now distinguishes a recoverable new attempt from a related new Task. | Target/implementation boundary explicit |
+| Event Store, Outbox and projections | §§3.4–3.5, 7.3, 7.9 | Transactional Event/causality projection, candidate generations, receipts and Outbox delivery separation are represented and covered by focused regressions. | Aligned |
+| Multi-agent, backup/deletion, observability | §§7.4, 7.10–7.12, 8 | Resource arbitration, tombstone/restore gates and operational telemetry vs security audit are represented. Deployment-specific physical erasure and multi-host guarantees remain deployment acceptance work. | Aligned with deployment limits |
+
+### Confirmed remaining blockers
+
+1. **Observed Context first-observation semantics:** the frozen charter says the system creates an `observed_context_id` on first observation when no application identifier exists. Current ingress requires an explicit `context.started` signal plus a source handle before it creates that ID. Age Work currently emits neither. Do not weaken the target contract or infer signals from unrelated browser lifecycle events; keep the integration gate blocked until an authoritative signal source or explicitly approved user-controlled lifecycle contract exists.
+2. **Native provider/tool handoff:** no concrete external provider identity/schema has been established and no Age New Browser execution adapter is wired to Task Runtime. Preserve native tool names, arguments, results, errors and artifacts; do not invent a provider adapter or duplicate Age Work DOM execution.
+3. **Production execution enforcement and reconciliation:** Policy Runtime and unknown-outcome boundaries have bounded test evidence, but production adapters are not yet proven to enforce action-bound policy/fencing and remote reconciliation at the side-effect boundary.
+
+### Documentation corrections in this review
+
+- Added the Agent–Task assignment-slot invariant beside the independent Agent lifecycle diagram.
+- Distinguished task-scope admission/required approval from exact per-operation authorization and executor revalidation.
+- Clarified recoverable same-Task attempts versus creation of a related Task after terminal failure or scope change.
+- Clarified that only mandatory criteria determine the verification success aggregate.
+- Corrected the Context lifecycle status wording: backend explicit-signal resolver is implemented; the extension signal source is not, and the first-observation target behavior remains a known gap.
+
+No new subsystem, provider, DOM engine, runtime feature or architecture contract is introduced by these documentation changes.
