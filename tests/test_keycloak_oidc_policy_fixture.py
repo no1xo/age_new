@@ -15,7 +15,7 @@ OIDC_CLIENT_SECRET = "test-only-client-secret"
 OIDC_USERNAME = "test-operator"
 OIDC_PASSWORD = "test-only-password"
 OIDC_AUDIENCE = "age-new-test-api"
-ALLOWED_TEST_CAPABILITIES = frozenset({"browser.click"})
+ALLOWED_TEST_CAPABILITIES = frozenset({"browser.click", "workspace.file.write"})
 
 
 def _json_request(url: str, *, data: bytes | None = None, headers: dict | None = None) -> dict:
@@ -163,7 +163,7 @@ class KeycloakOIDCPolicyFixtureTests(unittest.TestCase):
 
     def test_verified_oidc_identity_and_approval_authorize_policy(self):
         self.assertEqual(self.principal.workspace_id,"workspace-1")
-        self.assertEqual(self.principal.capabilities,frozenset({"browser.click"}))
+        self.assertEqual(self.principal.capabilities,ALLOWED_TEST_CAPABILITIES)
         self.assertEqual(self.principal.resource_scopes,frozenset({"workspace:workspace-1"}))
         ref=self.approvals.issue(self.request)
         request=replace(self.request,approval_reference=ref)

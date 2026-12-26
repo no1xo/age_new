@@ -1,15 +1,22 @@
 """Integrated durable Task lifecycle slice with a trusted test principal.
 
 This test composes PolicyRuntime, durable Task/Agent/lease/operation/verification
-primitives and the root-confined LocalWorkspaceFileAdapter. Principal construction
-remains a synthetic fixture; no production authentication service is claimed.
+primitives and the root-confined LocalWorkspaceFileAdapter. It runs with a synthetic
+principal in ordinary CI and with a verified Keycloak test principal plus action-bound
+approval in the isolated OIDC CI fixture; neither path is production authentication.
 """
+from dataclasses import replace
 from datetime import datetime, timezone
 from hashlib import sha256
 import io
 import tempfile
 import unittest
 from pathlib import Path
+
+from tests.test_keycloak_oidc_policy_fixture import (
+    OIDC_AUDIENCE, OIDC_BASE_URL, _SQLiteApprovalFixture, _access_token,
+    _json_request, _principal_from_verified_token,
+)
 
 from age_new.agent_runtime import AgentRuntime
 from age_new.artifacts import LocalFilesystemArtifactStorage
@@ -43,7 +50,18 @@ class TaskRuntimeVerticalSliceTests(unittest.TestCase):
             root = Path(temporary)
             database = SQLiteDatabase(root / "task-runtime.sqlite3")
             database.initialize()
-            workspace_id = WorkspaceId("workspace-task-slice")
+            oidc_principal = None
+            if OIDC_BASE_URL:
+                issuer = f"{OIDC_BASE_URL}/realms/age-new-test"
+                metadata = _json_request(f"{issuer}/.well-known/openid-configuration")
+                self.assertEqual(metadata.get("issuer"), issuer)
+                oidc_principal = _principal_from_verified_token(
+                    _access_token(), issuer=issuer, audience=OIDC_AUDIENCE,
+                    jwks_uri=metadata["jwks_uri"],
+                )
+            workspace_id = WorkspaceId(
+                oidc_principal.workspace_id if oidc_principal else "workspace-task-slice",
+            )
             workflow_id = WorkflowId("workflow-task-slice")
             task_id = TaskId("task-runtime-slice")
             permission = "workspace.file.write"
@@ -186,18 +204,19 @@ class TaskRuntimeVerticalSliceTests(unittest.TestCase):
             request_hash = LocalWorkspaceFileAdapter.write_request_sha256(
                 "result.txt", payload,
             )
-            policy_runtime = PolicyRuntime(PolicyRules(
+            policy_principal = oidc_principal or PolicyPrincipal(
+                principal_id="synthetic-task-slice-principal",
+                workspace_id=str(workspace_id),
+                capabilities=frozenset({permission}),
+                resource_scopes=frozenset({f"workspace:{workspace_id}"}),
+            )
+            self.assertIn(permission, policy_principal.capabilities)
+            policy_rules = PolicyRules(
                 policy_version="task-slice-policy-v1",
                 allowed_capabilities=frozenset({permission}),
                 allowed_origins=frozenset(),
                 max_observation_age_seconds=30,
                 max_decision_age_seconds=10,
-            ))
-            policy_principal = PolicyPrincipal(
-                principal_id="synthetic-task-slice-principal",
-                workspace_id=str(workspace_id),
-                capabilities=frozenset({permission}),
-                resource_scopes=frozenset({f"workspace:{workspace_id}"}),
             )
             policy_request = PolicyActionRequest(
                 principal_id=policy_principal.principal_id,
@@ -213,13 +232,27 @@ class TaskRuntimeVerticalSliceTests(unittest.TestCase):
                 observation_id=None,
                 observation_version=None,
                 observed_at=None,
-                requires_approval=False,
+                requires_approval=oidc_principal is not None,
                 approval_reference=None,
                 policy_version="task-slice-policy-v1",
                 task_lease_id=str(task_lease.lease_id),
                 task_fencing_token=task_lease.fencing_token,
                 resource_lease_id=str(resource.lease.lease_id),
                 resource_fencing_token=resource.lease.fencing_token,
+            )
+            approval_fixture = None
+            if oidc_principal is not None:
+                approval_fixture = _SQLiteApprovalFixture(
+                    clock=lambda: datetime.now(timezone.utc),
+                )
+                self.addCleanup(approval_fixture.close)
+                policy_request = replace(
+                    policy_request,
+                    approval_reference=approval_fixture.issue(policy_request),
+                )
+            policy_runtime = PolicyRuntime(
+                policy_rules,
+                approval_verifier=approval_fixture.verify if approval_fixture else None,
             )
             policy_decision = policy_runtime.authorize(
                 policy_principal, policy_request, now=datetime.now(timezone.utc),
