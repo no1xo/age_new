@@ -348,10 +348,32 @@ class SQLiteUnitOfWork:
             created_at=created_at,
         )
 
+    def _validate_event_causality_sequence(self, event: DomainEvent) -> None:
+        """Keep same-Task causal edges consistent with the Task-local timeline."""
+        if event.task_id is None:
+            return
+        for attribute in ("parent_event_id", "causation_id"):
+            referenced_event_id = getattr(event, attribute)
+            if referenced_event_id is None:
+                continue
+            referenced = self.connection.execute(
+                "SELECT task_id, sequence FROM events WHERE event_id = ?",
+                (str(referenced_event_id),),
+            ).fetchone()
+            if (
+                referenced is not None
+                and referenced["task_id"] == str(event.task_id)
+                and referenced["sequence"] >= event.sequence
+            ):
+                raise ValueError(
+                    f"{attribute} must reference an earlier sequence in the same Task"
+                )
+
     def _append_event_with_artifact_reference(self, event: DomainEvent) -> EventId:
         """Append an event and its canonical artifact reference atomically."""
         self.connection.execute("SAVEPOINT event_artifact_reference")
         try:
+            self._validate_event_causality_sequence(event)
             event_id = self.events.append(self.connection, event)
             if event.payload_ref is not None:
                 if event.agent_id is not None:
