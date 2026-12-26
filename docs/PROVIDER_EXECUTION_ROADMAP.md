@@ -33,7 +33,7 @@ These are the baseline boundaries. Implementation must reuse existing Task, Poli
 
 **Scope**
 - Define the canonical internal inference request/response and provider capability descriptor within the existing Hybrid Intelligence Runtime.
-- Implement an OpenAI SDK-compatible adapter for configurable local and remote `base_url` endpoints.
+- Implement OpenAI SDK-compatible local/remote `base_url` endpoints.
 - Discover/declare capabilities per endpoint and model: supported API surface, streaming, structured output, tool calling, vision, context limits and usage metadata.
 - Preserve provider/model identity, native response metadata, tool-call IDs/names/arguments, finish reasons and normalized errors.
 
@@ -45,7 +45,7 @@ These are the baseline boundaries. Implementation must reuse existing Task, Poli
 
 **Exit gate:** model invocation and capability-based routing work without coupling Agent/Task code to a provider SDK.
 
-**Implementation status (2026-12-26):** PR #164 adds a bounded, non-streaming HTTP adapter for Chat Completions and Responses text generation, with explicit API selection, provider-reported usage, typed transport/HTTP/protocol failures, timeout/deadline checks and response-size bounds. It uses the existing `ModelProvider`, `ProviderRegistry` and `InferenceDispatcher` contracts; it does not add the official OpenAI Python SDK as a dependency. PR #165 adds OpenAI-style `base_url` construction and proves dispatch through the canonical registry/dispatcher path. Streaming, tool calling, structured output, vision, live endpoint capability discovery and full SDK-client integration remain unsupported and must not be advertised. This phase remains open until its full acceptance matrix is implemented or explicitly narrowed by an approved architecture decision.
+**Implementation status (2026-12-26):** PR #164 and PR #165 provide the bounded, non-streaming HTTP adapter for Chat Completions and Responses text generation, explicit API selection, OpenAI-style `base_url` construction, provider-reported usage, typed failures and canonical dispatcher integration. The follow-on SDK provider adds an optional official OpenAI Python SDK client path (`openai` extra) for the same two text-only APIs; its deterministic tests inject an SDK-shaped client and verify canonical Age New normalization/dispatch contracts without a live endpoint or secret. The SDK package itself is optional and is not installed by the repository's default CI. Streaming, native tool calling, structured output, vision, live endpoint capability discovery and complete capability-based routing remain unsupported. Phase 1 remains open.
 
 ### Phase 2 — Shared Tool Registry and native tool-call execution
 
@@ -159,9 +159,8 @@ These are the baseline boundaries. Implementation must reuse existing Task, Poli
 
 ## Known open acceptance gates
 
-- Phase 1 is partially implemented: text-only Chat Completions/Responses over bounded HTTP are available; streaming, tool calling, structured output, vision, live endpoint capability discovery and official SDK-client integration remain open.
+- Phase 1 is partially implemented: non-streaming text generation is available through the bounded HTTP adapter and an optional official OpenAI SDK-backed adapter. The SDK integration's deterministic tests use an injected client; default CI does not install the optional SDK extra. Streaming, tool calling, structured output, vision, live endpoint capability discovery and complete capability-based routing remain open.
 - A shared Tool Registry/Executor wired to native model tool calls and MCP is not yet implemented.
 - Production Playwright and Cua Driver adapters are not yet wired to Task Runtime.
 - Age Work Task-bound command handoff remains unimplemented; existing observation and Context lifecycle integration is preserved.
 - Cua Driver release, license, platform-specific behavior and GitHub-hosted E2E feasibility must be verified in Phase 5 before pinning a dependency.
-
