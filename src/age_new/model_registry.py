@@ -370,4 +370,13 @@ class InferenceDispatcher:
             raise ValueError("provider usage identity does not match the submitted request")
         if response.usage.output_tokens > request.max_output_tokens:
             raise ValueError("provider-reported output usage exceeds the requested output limit")
+        declared_tool_names = {tool.name for tool in request.tools}
+        if response.tool_calls and not request.tools:
+            raise ValueError("provider returned tool calls when none were declared")
+        if any(call.name not in declared_tool_names for call in response.tool_calls):
+            raise ValueError("provider returned a tool call that was not declared in the request")
+        if request.tool_choice == "none" and response.tool_calls:
+            raise ValueError("provider returned tool calls despite tool_choice=none")
+        if request.tool_choice == "required" and not response.tool_calls:
+            raise ValueError("provider did not satisfy tool_choice=required")
         return response
