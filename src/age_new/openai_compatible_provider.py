@@ -141,9 +141,8 @@ class OpenAICompatibleEndpointProfile:
 class OpenAICompatibleProvider:
     """Synchronous, bounded, non-streaming OpenAI-compatible inference provider.
 
-    The endpoint dialect is explicit. This adapter intentionally implements only
-    text generation; tool calling, streaming, vision and structured output belong
-    to later, separately validated integration phases.
+    Supports text generation and returns native tool-call proposals as inert data.
+    It never executes tools; streaming, vision and structured output remain unsupported.
     """
 
     def __init__(self, provider_ref: str, profile: OpenAICompatibleEndpointProfile) -> None:
