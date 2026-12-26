@@ -92,8 +92,8 @@ const page = {
   reason: "output_change",
   conversation_ref: "thread-123",
   slots: [
-    { id: "input-1", kind: "input", role: "input", label: "[REDACTED]", text: "[REDACTED]" },
-    { id: "output-1", kind: "output", role: "output", label: "Assistant response", text: "Ready" },
+    { id: "slot-1", kind: "input", role: "input", label: "[REDACTED]", text: "[REDACTED]" },
+    { id: "slot-2", kind: "output", role: "output", label: "Assistant response", text: "Ready" },
   ],
 };
 const sender = { tab: { id: 7 }, documentId: "doc-uuid-1" };
