@@ -933,6 +933,23 @@ class BrowserObservationIngressTests(unittest.TestCase):
             with urllib.request.urlopen(request, timeout=3) as response:
                 duplicate = json.loads(response.read())
             self.assertEqual(duplicate, accepted)
+
+            invalid_transition = urllib.request.Request(
+                base_url + "/v1/browser/contexts/lifecycle",
+                data=json.dumps({
+                    "context_source_id": "2" * 32,
+                    "signal": "reset",
+                    "operation_id": "c" * 32,
+                }).encode("utf-8"),
+                headers=headers, method="POST",
+            )
+            with self.assertRaises(urllib.error.HTTPError) as transition_error:
+                urllib.request.urlopen(invalid_transition, timeout=3)
+            self.assertEqual(transition_error.exception.code, 409)
+            self.assertEqual(
+                json.loads(transition_error.exception.read()),
+                {"error": "context_reset_requires_active_lineage"},
+            )
             with self.database.transaction() as unit:
                 count = unit.connection.execute(
                     "SELECT COUNT(*) FROM events WHERE event_type = 'context.started'"

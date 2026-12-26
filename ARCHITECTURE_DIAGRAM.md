@@ -72,6 +72,52 @@ flowchart TB
 - Event Store is canonical event history. Context Graph, retrieval, summaries and embeddings are derived projections. Projection builders consume canonical events; agents do not mutate graph state directly.
 - Domain state, Event Store append and any required Outbox row share one database transaction. Outbox tracks external delivery; it is not a second event store.
 
+### 1.1 User-controlled Context lifecycle
+
+```mermaid
+sequenceDiagram
+    actor User
+    participant Panel as Age Work Side Panel
+    participant Extension as Extension Background
+    participant Ingress as Age New Browser Ingress
+    participant Store as Event Store
+    participant Graph as Context Graph
+
+    User->>Panel: Start Context on current tab
+    Panel->>Extension: Explicit start command
+    Extension->>Extension: Generate random source handle + operation ID
+    Extension->>Ingress: POST /v1/browser/contexts/lifecycle (started)
+    Ingress->>Store: Append context.started
+    Store-->>Ingress: Commit
+    Ingress-->>Extension: 202 + observed Context ID
+    Extension-->>Panel: Context active for this tab
+
+    User->>Panel: Join this Context from another tab
+    Panel->>Extension: Explicit tab attachment
+    Extension->>Extension: Add tab to current-session attachment set
+    Note over Extension: Only attached tabs carry context_source_id in observations
+
+    Extension->>Ingress: POST /v1/browser/observations
+    Ingress->>Store: Append observation with resolved Context ID
+    Store->>Graph: Project accepted event
+    Ingress-->>Extension: 202 observation accepted
+
+    alt User resets Context
+        User->>Panel: Reset
+        Panel->>Extension: Explicit reset command
+        Extension->>Ingress: POST lifecycle (reset, same source handle)
+        Ingress->>Store: Append context.reset with new Context ID
+    else User terminates Context
+        User->>Panel: Terminate
+        Panel->>Extension: Explicit termination command
+        Extension->>Ingress: POST lifecycle (terminated)
+        Ingress->>Store: Append context.terminated with final Context ID
+        Note over Extension,Ingress: Later observations remain unknown until a new explicit start
+    end
+```
+
+Lifecycle commands and subsequent observations are separate durable transactions. The extension's tab-attachment set is session-scoped: after a browser restart, the Context remains active but tabs must be explicitly reattached. Navigation, model/provider changes, conversation markers, tab closure and browser-session rotation do not generate Context lifecycle events.
+
 ## 2. Independent lifecycle models
 
 Tab, Page, Conversation, Agent, Task and Execution Session have distinct identities and lifecycles. The diagrams below deliberately do not combine them into one state machine.
