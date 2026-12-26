@@ -18,6 +18,7 @@ from age_new.persistence import (
     ArtifactPurgeWorker,
     ArtifactReadService,
     ArtifactAccessDenied,
+    OutboxDispatcher,
     SQLiteDatabase,
     TombstoneJournal,
     create_sqlite_backup,
@@ -141,6 +142,36 @@ class DeletionReconciliationTests(unittest.TestCase):
                 event = unit.events.get(unit.connection, pending[0].event_id)
                 self.assertEqual(event.event_type, "memory.tombstoned")
 
+            # Verify the durable outbox record is handed to the configured
+            # transport and acknowledged. This is transport acceptance only;
+            # it does not claim that a downstream projection consumer ran.
+            class RecordingTransport:
+                def __init__(self):
+                    self.deliveries = []
+
+                def publish(self, destination, delivered_event):
+                    self.deliveries.append((destination, delivered_event.event_id, delivered_event.event_type))
+
+            transport = RecordingTransport()
+            dispatch = OutboxDispatcher(
+                database,
+                transport,
+                worker_id="ci-deletion-outbox-dispatch",
+                clock=lambda: deleted_at + timedelta(seconds=1),
+            )
+            dispatch_result = dispatch.dispatch_once()
+            self.assertEqual(
+                (dispatch_result.claimed, dispatch_result.delivered, dispatch_result.deferred),
+                (1, 1, 0),
+            )
+            self.assertEqual(
+                transport.deliveries,
+                [("graph-projection", event.event_id, "memory.tombstoned")],
+            )
+            with database.transaction() as unit:
+                self.assertEqual(unit.outbox.list_pending(unit.connection), ())
+
+            with database.transaction() as unit:
                 with self.assertRaises(ArtifactAccessDenied):
                     with reader.open_verified(
                         unit.connection,
