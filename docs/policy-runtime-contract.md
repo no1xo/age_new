@@ -34,3 +34,10 @@ This initial primitive does not implement:
 - Production integration into every execution adapter.
 
 Until those integrations exist, no production browser/remote/local action path may claim complete Policy Runtime enforcement. Missing or unverifiable policy evidence must fail closed. The first bounded local file adapter is documented in [Local Workspace File Adapter](./local-workspace-file-adapter.md); it requires the caller to inject a trusted policy/lease revalidation callback and does not replace production authentication or host isolation. The operation journal stores the initial policy decision reference, but does not itself provide an independently governed security audit trail or support durable verification of the process-local HMAC decision.
+
+
+## Test-only identity and approval contract
+
+The CI script `scripts/test-keycloak-oidc-policy.sh` starts a disposable Keycloak realm. The fixture verifies an RS256 access-token signature against the realm JWKS and validates issuer, audience, expiry, issued-at, subject and authorized-party claims before mapping an allowlisted realm role and workspace claim into PolicyPrincipal. A separate in-memory SQLite fixture binds approval references to principal, workspace, capability and a canonical action-scope digest; expiry, revocation, mismatch and provider/storage failures are denied.
+
+This is isolated integration evidence for the existing injected trust boundaries only. Keycloak start-dev, fixture credentials, direct password grant and the SQLite approval issuer are test-only. They are not runtime dependencies, production identity configuration, production approval issuance, or evidence of a deployed identity provider. The production runtime remains provider-neutral and fails closed when trusted principal or approval evidence is absent.
