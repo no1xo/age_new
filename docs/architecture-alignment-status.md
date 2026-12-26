@@ -150,6 +150,8 @@ No new subsystem, provider, DOM engine or architecture contract is introduced. T
 
 
 ## 9. Approved provider and execution vision — 2026-12-26
+Implementation sequencing is defined in [Provider and Execution Integration Roadmap](./PROVIDER_EXECUTION_ROADMAP.md). It records the current code baseline, phase exit gates and known acceptance blockers; it does not assert that any provider adapter is implemented.
+
 
 The user approved a bounded target-architecture update. This changes the normative target scope; it does **not** claim implementation or authorize a code integration in this documentation change.
 
