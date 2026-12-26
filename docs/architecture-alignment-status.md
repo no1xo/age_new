@@ -1,15 +1,15 @@
 # Architecture diagram alignment and implementation status
 
-**Review baseline:** main at 665e1de6267922dda902090c678f4e3d53227b5b  
+**Review baseline:** documentation update branch based on main at f7ea580c15bd72aac27274008c27bc4c605d50cb  
 **Review date:** 2026-12-26  
-**Scope:** Documentation-only alignment of the approved architecture diagrams with the frozen architecture charter and capabilities verified through the baseline above, including PRs #123–#142.  
+**Scope:** Documentation-only clarification of context/model identity observation and the Event Store–Context Graph transactional/rebuild boundary, aligned with the frozen architecture charter and capabilities verified through the baseline above, including PRs #123–#144.  
 **Change boundary:** This review does not authorize a new subsystem, product-scope expansion, runtime implementation, or change to frozen architecture contracts.
 
 ## 1. Decision
 
 The approved architecture is directionally coherent. The principal issue was not a need to redesign Core; it was that the previous diagrams collapsed distinct ownership boundaries and omitted normative lifecycle states. The diagrams have been redrawn to reflect the existing charter more faithfully.
 
-The architecture remains frozen. These documentation changes clarify the approved design; they do not claim that all target components are implemented.
+The architecture remains frozen. These documentation changes clarify the approved design; they do not claim that all target components are implemented. The Model Context Tracker is a logical observation responsibility in the approved architecture, not a claim that a new runtime subsystem has been implemented.
 
 ## 2. Corrections made
 
@@ -18,7 +18,8 @@ The architecture remains frozen. These documentation changes clarify the approve
 | Task ownership | Supervisor and Fair Scheduler appeared as a combined owner | Durable Task Runtime owns task state; Supervisor coordinates through commands/events; FairTaskScheduler is process-local admission only |
 | Resource governance | Physical resources and inference quotas were mixed | Resource Governor owns physical/remote capacity; Context & Token Economy owns token/provider quotas and inference concurrency |
 | Policy | Authorization could be confused with routing/admission | Policy Runtime is a separate deterministic execution boundary with freshness, scope and fencing rechecks |
-| Context Graph | Bidirectional links could imply canonical write ownership | Event Store and canonical domain owners feed explicit projection builders; Context Graph is rebuildable derived state |
+| Context Graph | Bidirectional links could imply canonical write ownership | Event Store remains canonical; typed Event/causality metadata is dual-written transactionally, while remaining graph/retrieval projections are rebuilt through versioned candidate generations and receipts |
+| Context/model identity | Conversation, selected model and observed context lineage could be conflated | Independent tab/page/conversation/context/model IDs; Model Context Tracker records only observable signals and preserves application-provided internal IDs separately |
 | Lifecycle | Tab, Agent and Task were drawn as one lifecycle | Separate Tab/Page/Conversation, Agent and Task lifecycle views |
 | Task states | Several normative states and transitions were omitted | Task graph now represents the complete §7.1.1 transition table |
 | Verification | Verification could be mistaken for Task state | Criterion-level verification outcomes are shown independently |
