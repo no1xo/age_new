@@ -11,6 +11,12 @@ flowchart TB
     USER[User] --> UI[Browser / Application UI]
     UI --> TAB[Tab and Page Lifecycle]
     TAB --> CONV[Conversation Detection]
+    TAB --> MCT[Model Context Tracker<br/>Observed context lineage · model identity]
+    CONV --> MCT
+    MODEL[Selected model / provider configuration<br/>model_id] --> MCT
+    APPCTX[Application-provided internal context ID<br/>only when exposed] -. observed signal .-> MCT
+    MCT -->|Observed context lifecycle facts| TX
+    MCT -->|context_id + model_id references| CE
     CONV -->|No conversation| OBS[Lightweight observation only]
     CONV -->|Conversation starts| AGENT[Agent Runtime<br/>Logical Agent lifecycle]
     AGENT -->|Explicit task intent| SUP[Supervisor<br/>Planning and coordination]
@@ -52,7 +58,7 @@ flowchart TB
     classDef runtime fill:#fff3df,stroke:#c28a32,color:#4a3210
     classDef storage fill:#f1eafe,stroke:#8966b3,color:#302047
     class TR,EVT,DOMAIN,TX canonical
-    class SUP,AGENT,FQ,XR,ADAPTERS,CAP,POL,RG,CE,INF,HR runtime
+    class SUP,AGENT,FQ,XR,ADAPTERS,CAP,POL,RG,CE,INF,HR,MCT runtime
     class DB,OUTBOX,GRAPH,RET storage
 \`\`\`
 
@@ -79,10 +85,19 @@ flowchart LR
     DETECT -->|No conversation| LIGHT[Lightweight observation<br/>No Agent required]
     DETECT -->|Conversation begins| CONV[Conversation identity: conversation_id]
     CONV --> AGENT[Create or attach logical Agent]
+
+    TAB --> MCT[Model Context Tracker]
+    PAGE --> MCT
+    CONV --> MCT
+    MODEL[Selected model / provider configuration<br/>model_id] --> MCT
+    APPCTX[Application internal context ID<br/>only if actually exposed] -. optional observed signal .-> MCT
+    MCT --> OBSCTX[Observed context lineage<br/>context_id]
+    MCT -->|Typed lifecycle facts| EVENT[Canonical event path]
+
     TAB -. tab close does not imply task cancellation .-> TASK[Independent task_id]
 \`\`\`
 
-A model/provider change alone does not create a new conversation or context identity. A tab is an interface/observation scope, not a task container. Closing a tab does not implicitly cancel an independently running task.
+The tracker maintains independent `tab_id`, `page_id`, `conversation_id`, `context_id` and `model_id` values. `context_id` identifies an observed context lifecycle/snapshot lineage; it is not a claim about hidden model-internal state. If the application exposes an internal context identifier, preserve it as a separately sourced signal rather than substituting it for the observed identity. A model/provider change updates the model observation but, by itself, creates neither a new conversation nor a new context lineage. A page may contain multiple conversations. A tab is an interface/observation scope, not a task container; closing it does not implicitly cancel an independently running task.
 
 ### 2.2 Agent lifecycle
 
@@ -261,6 +276,7 @@ flowchart TB
     OWNER[Canonical domain owner<br/>Task · Agent · Memory · Artifact metadata] --> TX[One database transaction]
     TX --> STATE[(Canonical domain state)]
     TX --> EVENT[(Append-only Event Store)]
+    TX -->|Same transaction: typed Event node + causal edges| EVENTGRAPH[(Context Graph Event / causality projection)]
     TX -->|Only when external delivery is required| OUTBOX[(Transactional Outbox)]
 
     EVENT --> REPLAY[Versioned event-to-projection builders]
@@ -271,8 +287,9 @@ flowchart TB
     RECEIPTS --> COMPLETE{Complete source-event coverage?}
     COMPLETE -->|No| KEEP[Keep current active generation]
     COMPLETE -->|Yes| SWITCH[Atomic active-generation pointer switch]
-    SWITCH --> GRAPH[Context Graph]
+    SWITCH --> GRAPH[Context Graph<br/>Candidate generation becomes active]
     SWITCH --> DERIVED[Retrieval · summaries · embeddings]
+    EVENTGRAPH -. same-transaction canonical Event metadata .-> GRAPH
     GRAPH --> CONTEXT[Context Compiler]
     DERIVED --> CONTEXT
 
@@ -287,7 +304,9 @@ flowchart TB
     REPLAYDEL --> ARTREF[Artifact reference revocation]
 \`\`\`
 
-The Event Store is canonical event history and the projection-rebuild source. Outbox rows exist only for required external delivery and are committed atomically with domain state and the event; dispatch is at-least-once and consumers deduplicate. The Outbox is not replayed as the canonical domain event stream. Context Graph and all derived retrieval products are rebuildable projections, never canonical owners. Candidate projection activation requires complete event receipts, a source watermark and deterministic digest; the active pointer changes atomically only after validation.
+The Event Store is canonical event history and the projection-rebuild source. For each canonical DomainEvent, its typed Event node and valid `DERIVED_FROM` / `CAUSED_BY` edges are written to the Context Graph in the same database transaction as the Event Store append; the graph node carries event identity, scope and timestamp metadata, not the event payload. Missing or out-of-scope causal references fail closed. This transactional Event/causality lane is distinct from rebuilding the remaining graph and retrieval projections: versioned builders replay Event Store history into a candidate generation while idempotent live consumers cover concurrent events. Candidate activation requires complete per-event receipts, a source watermark and deterministic digest; the active pointer changes atomically only after validation. The same Event/causality mapping is reproduced during rebuild.
+
+Outbox rows exist only for required external delivery and are committed atomically with domain state and the event; dispatch is at-least-once and consumers deduplicate. An Outbox transport acknowledgement proves delivery to that transport, not downstream consumer processing. The Outbox is not replayed as the canonical domain event stream. Context Graph and derived retrieval products are rebuildable projections, never canonical domain owners.
 
 Memory deletion immediately denies normal reads and revokes references. Projection cleanup and physical artifact purge are separate asynchronous/operational steps; a tombstone does not prove physical erasure from retained immutable backups.
 
