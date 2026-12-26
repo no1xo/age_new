@@ -14,7 +14,7 @@
     ]
   }],
   "users":[{
-    "username":"test-operator","enabled":true,"email":"test-operator@example.test","emailVerified":true,"requiredActions":[],"attributes":{"workspace_id":["workspace-1"]},
+    "username":"test-operator","enabled":true,"firstName":"Test","lastName":"Operator","email":"test-operator@example.test","emailVerified":true,"requiredActions":[],"attributes":{"workspace_id":["workspace-1"]},
     "credentials":[{"type":"password","value":"test-only-password","temporary":false}],
     "realmRoles":["browser.click"]
   }]
