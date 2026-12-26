@@ -30,3 +30,5 @@ done
 python -m pip install --disable-pip-version-check "PyJWT[crypto]==2.10.1"
 AGE_NEW_TEST_OIDC_URL="http://127.0.0.1:$port" \
   PYTHONPATH=src python -m unittest tests.test_keycloak_oidc_policy_fixture -v
+AGE_NEW_TEST_OIDC_URL="http://127.0.0.1:$port" \
+  PYTHONPATH=src python -m unittest tests.test_task_runtime_vertical_slice -v

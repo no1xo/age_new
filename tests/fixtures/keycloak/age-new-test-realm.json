@@ -1,6 +1,6 @@
 {
   "realm":"age-new-test","enabled":true,"sslRequired":"none","accessTokenLifespan":60,"verifyEmail":false,
-  "roles":{"realm":[{"name":"browser.click"}]},
+  "roles":{"realm":[{"name":"browser.click"},{"name":"workspace.file.write"}]},
   "clients":[{
     "clientId":"age-new-test-client","name":"AGE New isolated CI test client",
     "enabled":true,"clientAuthenticatorType":"client-secret","secret":"test-only-client-secret",
@@ -16,6 +16,6 @@
   "users":[{
     "username":"test-operator","enabled":true,"firstName":"Test","lastName":"Operator","email":"test-operator@example.test","emailVerified":true,"requiredActions":[],"attributes":{"workspace_id":["workspace-1"]},
     "credentials":[{"type":"password","value":"test-only-password","temporary":false}],
-    "realmRoles":["browser.click"]
+    "realmRoles":["browser.click","workspace.file.write"]
   }]
 }
