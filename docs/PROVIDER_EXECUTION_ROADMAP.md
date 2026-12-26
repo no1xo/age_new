@@ -143,6 +143,8 @@ These are the baseline boundaries. Implementation must reuse existing Task, Poli
 - No unverified completion claims; independent verification, provenance and abstention remain mandatory.
 - Full-scale benchmarks/stress tests remain in final validation, not routine phase CI.
 
+**Exit gate:** one complete model → tool → policy → adapter → evidence → independent verification path passes on GitHub-hosted CI, with failure/recovery and authorization boundaries demonstrated.
+
 ## Execution order and change discipline
 
 1. Complete and merge Phase 0 only after the PR's GitHub-hosted checks and documentation review pass.
