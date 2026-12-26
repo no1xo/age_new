@@ -1,8 +1,8 @@
 # Architecture diagram alignment and implementation status
 
-**Review baseline:** documentation update branch based on main at f7ea580c15bd72aac27274008c27bc4c605d50cb  
+**Review baseline:** implementation clarification branch based on main at 0765b14dc1b87b832355b607c2024bdf0033cdbf  
 **Review date:** 2026-12-26  
-**Scope:** Documentation-only clarification of context/model identity observation and the Event Store–Context Graph transactional/rebuild boundary, aligned with the frozen architecture charter and capabilities verified through the baseline above, including PRs #123–#144.  
+**Scope:** Architecture clarification and bounded Event Store sequence enforcement, aligned with the frozen architecture charter and capabilities verified through PR #145 and the current main baseline.  
 **Change boundary:** This review does not authorize a new subsystem, product-scope expansion, runtime implementation, or change to frozen architecture contracts.
 
 ## 1. Decision
@@ -20,6 +20,7 @@ The architecture remains frozen. These documentation changes clarify the approve
 | Policy | Authorization could be confused with routing/admission | Policy Runtime is a separate deterministic execution boundary with freshness, scope and fencing rechecks |
 | Context Graph | Bidirectional links could imply canonical write ownership | Event Store remains canonical; typed Event/causality metadata is dual-written transactionally, while remaining graph/retrieval projections are rebuilt through versioned candidate generations and receipts |
 | Context/model identity | Conversation, selected model and observed context lineage could be conflated | Independent tab/page/conversation/context/model IDs; Model Context Tracker records only observable signals and preserves application-provided internal IDs separately |
+| Task Event ordering | Sequence uniqueness and query ordering did not guarantee a contiguous append-time Task timeline | Task-scoped Event append now requires contiguous MAX(sequence)+1; cross-Task causal references do not compare Task-local sequence values |
 | Lifecycle | Tab, Agent and Task were drawn as one lifecycle | Separate Tab/Page/Conversation, Agent and Task lifecycle views |
 | Task states | Several normative states and transitions were omitted | Task graph now represents the complete §7.1.1 transition table |
 | Verification | Verification could be mistaken for Task state | Criterion-level verification outcomes are shown independently |
