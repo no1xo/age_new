@@ -166,7 +166,7 @@ class BrowserObservationIngress:
                     """
                     SELECT event_type, context_id FROM events
                     WHERE workspace_id = ?
-                      AND event_type IN ('context.started', 'context.reset')
+                      AND event_type IN ('context.started', 'context.reset', 'context.terminated')
                       AND json_extract(payload_json, '$.observation_source_id') = ?
                     ORDER BY rowid DESC LIMIT 1
                     """,
