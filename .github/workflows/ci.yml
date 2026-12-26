@@ -66,6 +66,28 @@ jobs:
           AGE_NEW_STRESS_BUSY_TIMEOUT_MS: "30000"
         run: python -m unittest discover -s tests -p "test_context_graph_stress.py" -v
 
+  age-work-bridge-integration:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: no1xo/age_work
+          ref: ba1d6f5260944d37cb4c3540e8bc2e79361c3b68
+          path: age_work
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Exercise production Age Work bridge against real Age New ingress
+        env:
+          PYTHONPATH: src
+          AGE_WORK_BRIDGE_MODULE: ${{ github.workspace }}/age_work/extension/src/age-new-bridge.js
+        run: python -m unittest tests.test_age_work_bridge_integration -v
+
   docker-compose-validation:
     runs-on: ubuntu-latest
     steps:
