@@ -17,6 +17,7 @@ from age_new.model_registry import (
     InferenceResponse,
     ModelCapability,
     ModelDescriptor,
+    ToolCallProposal,
 )
 from age_new.provider_errors import ProviderFailure
 from age_new.token_usage import TokenUsageRecord, TokenUsageSource
@@ -124,8 +125,10 @@ class OpenAICompatibleEndpointProfile:
             raise ValueError("capabilities must contain typed ModelCapability values")
         if len(capabilities) != len(set(capabilities)):
             raise ValueError("capabilities must be unique")
-        if any(item is not ModelCapability.TEXT_GENERATION for item in capabilities):
-            raise ValueError("this adapter version supports text_generation only")
+        if any(item not in {ModelCapability.TEXT_GENERATION, ModelCapability.TOOL_CALLING} for item in capabilities):
+            raise ValueError("this adapter version supports text_generation and tool_calling only")
+        if ModelCapability.TEXT_GENERATION not in capabilities:
+            raise ValueError("text_generation capability is required")
         object.__setattr__(self, "capabilities", capabilities)
         if self.api_key is not None and (not isinstance(self.api_key, str) or not self.api_key.strip()):
             raise ValueError("api_key must be non-empty when supplied")
@@ -160,60 +163,96 @@ class OpenAICompatibleProvider:
     def _request_payload(self, descriptor: ModelDescriptor, request: InferenceRequest) -> dict[str, Any]:
         if not set(request.required_capabilities).issubset(self.profile.capabilities):
             raise UnsupportedProviderCapability("endpoint profile does not support the requested capability")
+        if request.tools and ModelCapability.TOOL_CALLING not in self.profile.capabilities:
+            raise UnsupportedProviderCapability("endpoint profile does not support tool calling")
         if self.profile.api is OpenAICompatibleAPI.CHAT_COMPLETIONS:
-            return {
+            body: dict[str, Any] = {
                 "model": descriptor.provider_model_ref,
                 "messages": [{"role": "user", "content": request.context.text}],
                 "max_tokens": request.max_output_tokens,
                 "stream": False,
             }
-        return {
+            if request.tools:
+                body["tools"] = [{
+                    "type": "function",
+                    "function": {"name": tool.name, "description": tool.description, "parameters": tool.schema()},
+                } for tool in request.tools]
+                body["tool_choice"] = request.tool_choice
+            return body
+        body = {
             "model": descriptor.provider_model_ref,
             "input": request.context.text,
             "max_output_tokens": request.max_output_tokens,
             "stream": False,
         }
+        if request.tools:
+            body["tools"] = [{
+                "type": "function", "name": tool.name, "description": tool.description,
+                "parameters": tool.schema(), "strict": False,
+            } for tool in request.tools]
+            body["tool_choice"] = request.tool_choice
+        return body
 
     def _parse_response(
         self, payload: Any, headers: Any, descriptor: ModelDescriptor, request: InferenceRequest,
     ) -> InferenceResponse:
         if not isinstance(payload, dict):
             raise ProviderProtocolError("provider response must be a JSON object")
+        tool_calls: list[ToolCallProposal] = []
         try:
             if self.profile.api is OpenAICompatibleAPI.CHAT_COMPLETIONS:
                 choices = payload["choices"]
                 if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
                     raise ProviderProtocolError("Chat Completions response has no choice")
                 message = choices[0]["message"]
-                if not isinstance(message, dict) or not isinstance(message.get("content"), str):
-                    raise ProviderProtocolError("Chat Completions response has no text message content")
-                output_text = message["content"]
+                if not isinstance(message, dict):
+                    raise ProviderProtocolError("Chat Completions response message is invalid")
+                output_text = message.get("content") or ""
+                if not isinstance(output_text, str):
+                    raise ProviderProtocolError("Chat Completions message content is invalid")
+                raw_calls = message.get("tool_calls") or []
+                if not isinstance(raw_calls, list):
+                    raise ProviderProtocolError("Chat Completions tool_calls must be an array")
+                for item in raw_calls:
+                    if not isinstance(item, dict) or not isinstance(item.get("function"), dict):
+                        raise ProviderProtocolError("Chat Completions tool call is malformed")
+                    function = item["function"]
+                    tool_calls.append(ToolCallProposal(item.get("id"), function.get("name"), function.get("arguments")))
                 finish_reason = choices[0].get("finish_reason")
                 usage = payload["usage"]
                 input_tokens = self._required_int(usage["prompt_tokens"], "prompt_tokens")
                 output_tokens = self._required_int(usage["completion_tokens"], "completion_tokens")
             else:
                 output_text = payload.get("output_text")
+                raw_output = payload.get("output")
+                if not isinstance(raw_output, list) and output_text is None:
+                    raise ProviderProtocolError("Responses response has no output")
+                chunks = []
+                for item in raw_output or []:
+                    if not isinstance(item, dict):
+                        raise ProviderProtocolError("Responses output item must be an object")
+                    if item.get("type") == "function_call":
+                        tool_calls.append(ToolCallProposal(item.get("call_id"), item.get("name"), item.get("arguments")))
+                    for part in item.get("content", []):
+                        if isinstance(part, dict) and part.get("type") == "output_text" and isinstance(part.get("text"), str):
+                            chunks.append(part["text"])
                 if output_text is None:
-                    chunks = []
-                    for item in payload["output"]:
-                        if not isinstance(item, dict):
-                            raise ProviderProtocolError("Responses output item must be an object")
-                        for part in item.get("content", []):
-                            if isinstance(part, dict) and part.get("type") == "output_text" and isinstance(part.get("text"), str):
-                                chunks.append(part["text"])
                     output_text = "".join(chunks)
                 if not isinstance(output_text, str):
-                    raise ProviderProtocolError("Responses response has no text output")
+                    raise ProviderProtocolError("Responses response has invalid text output")
                 finish_reason = payload.get("status") or "completed"
                 usage = payload["usage"]
                 input_tokens = self._required_int(usage["input_tokens"], "input_tokens")
                 output_tokens = self._required_int(usage["output_tokens"], "output_tokens")
         except ProviderProtocolError:
             raise
-        except (KeyError, TypeError) as exc:
-            raise ProviderProtocolError("provider response is missing required fields") from None
-
+        except (KeyError, TypeError, ValueError):
+            raise ProviderProtocolError("provider response is missing required fields or contains invalid tool calls") from None
+        if tool_calls and not request.tools:
+            raise ProviderProtocolError("provider returned tool calls when none were declared")
+        declared = {tool.name for tool in request.tools}
+        if any(call.name not in declared for call in tool_calls):
+            raise ProviderProtocolError("provider returned an undeclared tool name")
         if not isinstance(finish_reason, str) or not finish_reason.strip():
             raise ProviderProtocolError("provider response has no finish reason")
         provider_request_ref = payload.get("id") or headers.get("x-request-id")
@@ -221,23 +260,16 @@ class OpenAICompatibleProvider:
             raise ProviderProtocolError("provider response has no request identifier")
         now = datetime.now(timezone.utc)
         record = TokenUsageRecord(
-            provider_ref=self.provider_ref,
-            model_ref=descriptor.provider_model_ref,
-            request_ref=request.request_ref,
-            input_tokens=input_tokens,
-            output_tokens=output_tokens,
-            total_tokens=input_tokens + output_tokens,
-            source=TokenUsageSource.PROVIDER_REPORTED,
+            provider_ref=self.provider_ref, model_ref=descriptor.provider_model_ref,
+            request_ref=request.request_ref, input_tokens=input_tokens, output_tokens=output_tokens,
+            total_tokens=input_tokens + output_tokens, source=TokenUsageSource.PROVIDER_REPORTED,
             observed_at=now,
         )
         return InferenceResponse(
-            request_ref=request.request_ref,
-            model_id=request.model_id,
-            provider_request_ref=provider_request_ref,
-            output_text=output_text,
-            finish_reason=finish_reason,
-            usage=record,
-            received_at=now,
+            request_ref=request.request_ref, model_id=request.model_id,
+            provider_request_ref=provider_request_ref, output_text=output_text,
+            finish_reason=finish_reason, usage=record, received_at=now,
+            tool_calls=tuple(tool_calls),
         )
 
     def generate(self, descriptor: ModelDescriptor, request: InferenceRequest) -> InferenceResponse:
