@@ -73,7 +73,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: no1xo/age_work
-          ref: ba1d6f5260944d37cb4c3540e8bc2e79361c3b68
+          ref: a08cb4ff1910fa28ff9f3989d68c4fce59de8dbe
           path: age_work
           persist-credentials: false
       - uses: actions/setup-python@v5
