@@ -38,7 +38,7 @@ Until those integrations exist, no production browser/remote/local action path m
 
 ## Test-only identity and approval contract
 
-The CI script `scripts/test-keycloak-oidc-policy.sh` starts a disposable Keycloak realm. The fixture verifies an RS256 access-token signature against the realm JWKS and validates issuer, audience, expiry, issued-at, subject and authorized-party claims before mapping an allowlisted realm role and workspace claim into PolicyPrincipal. A separate in-memory SQLite fixture binds approval references to principal, workspace, capability and a canonical action-scope digest; expiry, revocation, mismatch and provider/storage failures are denied.
+The CI script `scripts/test-keycloak-oidc-policy.sh` starts a disposable Keycloak realm. The fixture verifies an RS256 access-token signature against the realm JWKS and validates issuer, audience, expiry, issued-at, subject and authorized-party claims before mapping an allowlisted realm role and workspace claim into PolicyPrincipal. A separate in-memory SQLite fixture binds approval references to principal, workspace, capability and a canonical action-scope digest; expiry, revocation, action-argument mismatch, and replay across principal, workspace, capability, task, or resource scope are denied. Provider/storage failures fail closed.
 
 This is isolated integration evidence for the existing injected trust boundaries only. Keycloak start-dev, fixture credentials, direct password grant and the SQLite approval issuer are test-only. They are not runtime dependencies, production identity configuration, production approval issuance, or evidence of a deployed identity provider. The production runtime remains provider-neutral and fails closed when trusted principal or approval evidence is absent.
 

@@ -220,6 +220,25 @@ class KeycloakOIDCPolicyFixtureTests(unittest.TestCase):
             PolicyRuntime(self.rules,approval_verifier=self.approvals.verify).authorize(
                 self.principal,changed,now=self.now)
 
+    def test_approval_cannot_be_replayed_across_principal_workspace_capability_or_task(self):
+        reference = self.approvals.issue(self.request)
+        altered_requests = (
+            replace(self.request, principal_id="different-principal"),
+            replace(self.request, workspace_id="different-workspace"),
+            replace(self.request, capability="workspace.file.write"),
+            replace(self.request, task_id="different-task"),
+            replace(self.request, resource_scope="workspace:different-workspace"),
+        )
+        for altered in altered_requests:
+            with self.subTest(
+                principal=altered.principal_id,
+                workspace=altered.workspace_id,
+                capability=altered.capability,
+                task=altered.task_id,
+                resource_scope=altered.resource_scope,
+            ):
+                self.assertFalse(self.approvals.verify(reference, altered))
+
     def test_approval_store_failure_fails_closed(self):
         ref=self.approvals.issue(self.request)
         request=replace(self.request,approval_reference=ref)
