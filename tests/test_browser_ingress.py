@@ -278,6 +278,47 @@ class BrowserObservationIngressTests(unittest.TestCase):
         accepted_continued = self.accept(continued)
         self.assertEqual(accepted_reset.context_id, accepted_continued.context_id)
 
+        # The Event Store is the durable lineage source across ingress reconstruction.
+        restarted = BrowserObservationIngress(
+            self.database,
+            extension_id="a" * 32,
+            pairing_token="pairing-token-" + "b" * 48,
+            workspace_id=WorkspaceId("workspace-test"),
+        )
+        after_restart = dict(self.payload)
+        after_restart.update({
+            "browser_session_id": "f" * 32, "tab_id": "browser-tab-10",
+            "page_id": "document-after-restart",
+            "context_source_id": "1" * 32,
+        })
+        accepted_after_restart = restarted.accept(
+            after_restart,
+            origin="chrome-extension://" + "a" * 32,
+            authorization="Bearer " + "pairing-token-" + "b" * 48,
+        )
+        self.assertEqual(accepted_reset.context_id, accepted_after_restart.context_id)
+
+        # A different pairing cannot claim the first pairing's context lineage.
+        rotated_token = "rotated-pairing-" + "c" * 48
+        other_ingress = BrowserObservationIngress(
+            self.database,
+            extension_id="a" * 32,
+            pairing_token=rotated_token,
+            workspace_id=WorkspaceId("workspace-test"),
+        )
+        other_source = dict(self.payload)
+        other_source.update({
+            "browser_session_id": "a" * 32, "tab_id": "browser-tab-11",
+            "page_id": "document-other-pairing",
+            "context_source_id": "1" * 32, "context_signal": "started",
+        })
+        accepted_other_source = other_ingress.accept(
+            other_source,
+            origin="chrome-extension://" + "a" * 32,
+            authorization="Bearer " + rotated_token,
+        )
+        self.assertNotEqual(accepted_reset.context_id, accepted_other_source.context_id)
+
         with self.database.transaction() as unit:
             lifecycle = unit.connection.execute(
                 "SELECT event_type, context_id, payload_json FROM events "
