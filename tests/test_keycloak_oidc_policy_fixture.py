@@ -4,6 +4,7 @@ from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 import hashlib, json, os, secrets, sqlite3, unittest
 from urllib.parse import urlencode
+from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 from age_new.policy_runtime import PolicyActionRequest, PolicyDenied, PolicyPrincipal, PolicyRules, PolicyRuntime
 
@@ -18,8 +19,12 @@ ALLOWED_TEST_CAPABILITIES = frozenset({"browser.click"})
 
 
 def _json_request(url: str, *, data: bytes | None = None, headers: dict | None = None) -> dict:
-    with urlopen(Request(url, data=data, headers=headers or {}), timeout=4) as response:
-        return json.loads(response.read())
+    try:
+        with urlopen(Request(url, data=data, headers=headers or {}), timeout=4) as response:
+            return json.loads(response.read())
+    except HTTPError as exc:
+        detail = exc.read().decode("utf-8", errors="replace")
+        raise RuntimeError(f"HTTP {exc.code} from test identity provider: {detail}") from exc
 
 
 def _access_token() -> str:
@@ -169,7 +174,7 @@ class KeycloakOIDCPolicyFixtureTests(unittest.TestCase):
     def test_tampered_signature_is_rejected(self):
         token=_access_token()
         header,payload,signature=token.split(".")
-        changed=payload[:-1]+("A" if payload[-1]!="A" else "B")
+        changed=("A" if payload[0]!="A" else "B")+payload[1:]
         with self.assertRaisesRegex(PolicyDenied,"verification failed closed"):
             _principal_from_verified_token(
                 f"{header}.{changed}.{signature}",issuer=self.issuer,
