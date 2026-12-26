@@ -4,7 +4,11 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from age_new.domain import DomainEvent, TaskId, WorkspaceId
+from age_new.domain.graph import GraphNode, GraphNodeType, ScopeRef, ScopeType
+from age_new.domain.ids import GraphNodeId
 from age_new.persistence import (
+    GraphProjectionBatch,
+    GraphProjector,
     OutboxDispatcher,
     OutboxLeaseConflict,
     SQLiteDatabase,
@@ -89,6 +93,75 @@ class OutboxDispatcherTests(unittest.TestCase):
         self.assertEqual(second.delivered, 1)
         self.assertEqual(transport.event_ids, [self.event.event_id, self.event.event_id])
 
+    def test_projection_effect_is_idempotent_across_outbox_redelivery_and_restart(self):
+        # This is a test-only consumer contract fixture, not a production consumer.
+        projection = GraphProjectionBatch(
+            event_id=self.event.event_id,
+            projection_name="test-outbox-consumer",
+            projection_version=1,
+            nodes=(
+                GraphNode(
+                    GraphNodeId("outbox-consumer-node"),
+                    GraphNodeType.OBSERVATION,
+                    1,
+                    "observation:outbox-consumer",
+                    ScopeRef(ScopeType.WORKSPACE, self.event.workspace_id),
+                    self.event.timestamp,
+                    self.event.timestamp,
+                ),
+            ),
+        )
+
+        class ProjectingTransport:
+            def __init__(inner_self, database):
+                inner_self.database = database
+                inner_self.calls = 0
+                inner_self.projection_changes = []
+
+            def publish(inner_self, destination, event):
+                inner_self.calls += 1
+                self.assertEqual(destination, "projection-worker")
+                self.assertEqual(event.event_id, self.event.event_id)
+                with inner_self.database.transaction() as unit_of_work:
+                    changed = GraphProjector().apply(
+                        unit_of_work.connection, projection,
+                    )
+                inner_self.projection_changes.append(changed)
+                if inner_self.calls == 1:
+                    raise ConnectionError("consumer applied projection; transport ACK was lost")
+
+        transport = ProjectingTransport(self.database)
+        first = self.dispatcher(transport).dispatch_once()
+        self.assertEqual((first.deferred, first.delivered), (1, 0))
+        self.assertEqual(transport.projection_changes, [True])
+
+        # A fresh database facade models process restart; the projection receipt is durable.
+        self.database = SQLiteDatabase(self.database.path)
+        self.database.initialize()
+        transport.database = self.database
+        self.now += timedelta(seconds=2)
+        second = self.dispatcher(transport).dispatch_once()
+        self.assertEqual((second.claimed, second.delivered, second.deferred), (1, 1, 0))
+        self.assertEqual(transport.projection_changes, [True, False])
+
+        with self.database.transaction() as unit_of_work:
+            nodes = unit_of_work.graph.list_nodes(
+                unit_of_work.connection,
+                ScopeRef(ScopeType.WORKSPACE, self.event.workspace_id),
+            )
+            matching_nodes = [
+                node for node in nodes
+                if node.canonical_ref == "observation:outbox-consumer"
+            ]
+            receipt_count = unit_of_work.connection.execute(
+                "SELECT COUNT(*) FROM graph_generation_receipts "
+                "WHERE event_id = ? AND projection_name = ? AND projection_version = 1",
+                (str(self.event.event_id), "test-outbox-consumer"),
+            ).fetchone()[0]
+            self.assertEqual(len(matching_nodes), 1)
+            self.assertEqual(receipt_count, 1)
+            self.assertEqual(unit_of_work.outbox.list_pending(unit_of_work.connection), ())
+
     def test_expired_claim_is_fenced_from_acknowledging(self):
         with self.database.transaction() as unit_of_work:
             first_claim = unit_of_work.outbox.claim_pending(
@@ -163,9 +236,9 @@ class OutboxDispatcherTests(unittest.TestCase):
         )
 
         class SlowFirstTransport:
-            def __init__(self):
-                self.calls = 0
-                self.accepted_event_ids = []
+            def __init__(inner_self):
+                inner_self.calls = 0
+                inner_self.accepted_event_ids = []
 
             def publish(inner_self, destination, event):
                 inner_self.calls += 1
