@@ -12,7 +12,7 @@ Configure these environment variables without committing credentials:
 - `AGE_NEW_DB_PATH`: file-backed Age New SQLite database path.
 - `AGE_NEW_TOMBSTONE_JOURNAL_PATH`: pre-provisioned append-only tombstone journal path. It must be in a persistent directory separate from the live database and backup directories. The service deliberately does not create a missing journal at startup.
 - `AGE_NEW_EXTENSION_ID`: exact 32-character Chrome extension ID from the installed extension.
-- `AGE_NEW_BROWSER_BRIDGE_TOKEN`: random pairing secret with at least 32 characters.
+- `AGE_NEW_BROWSER_BRIDGE_TOKEN`: random pairing secret with at least 32 characters. Use a distinct secret for each paired extension installation; rotating it changes the authenticated source namespace.
 - `AGE_NEW_WORKSPACE_ID`: existing, explicitly provisioned Workspace ID; required. The service never creates a Workspace automatically and never falls back to global scope.
 - `AGE_NEW_BROWSER_BRIDGE_PORT`: optional port (default `8766`).
 
@@ -50,6 +50,8 @@ fields are `browser_session_id` (32 lowercase hex characters), `tab_id`,
 positive `revision`, `reason`, timezone-aware `observed_at`, and 1–40
 sanitized `slots`. An optional `conversation_ref` may carry a single stable identifier explicitly exposed by the page application; it is normalized into an origin-scoped opaque `ConversationId` before persistence. Each slot contains `slot_ref`, `kind`, `role`,
 `label`, `text`, and boolean `sensitive`.
+
+For Context lineage, an optional `context_id` remains the application-provided identity and takes precedence. When that is absent, the extension may provide `context_source_id` (32 lowercase hex characters), a stable random handle for one independently observed Context lineage, shared across tabs/pages that genuinely belong to that lineage. It must not be derived from tab, page, conversation, model, browser-session, URL, or origin identifiers. The handle is bound to the authenticated pairing using a keyed digest before persistence; the raw handle and pairing secret are never stored in the event payload. The first observation for a new handle must include `context_signal: "started"`; an explicit reset must include `context_signal: "reset"`. These produce typed `context.started` / `context.reset` events in the same SQLite transaction as the observation. Subsequent observations omit `context_signal` and reuse the durable observed Context ID. A new handle without an explicit start signal, or an observation without either application `context_id` or `context_source_id`, remains without a Context ID (`unknown`); the server does not infer continuity or termination. The current repository does not include the browser extension implementation, so generation and lifecycle signaling of `context_source_id` remain an integration requirement, not a claimed end-to-end capability.
 
 Sequence is strictly increasing within a Browser session. Revision starts at 1
 for each Page and increases for subsequent observations of that Page. A new

@@ -6,6 +6,7 @@ only; it deliberately exposes no browser-action execution endpoint.
 from __future__ import annotations
 
 from collections.abc import Mapping
+from dataclasses import replace
 from datetime import datetime, timezone
 from hashlib import sha256
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -38,6 +39,8 @@ from age_new.persistence import SQLiteDatabase, TombstoneJournal
 
 _EXTENSION_ID = re.compile(r"^[a-p]{32}$")
 _SESSION_ID = re.compile(r"^[a-f0-9]{32}$")
+_CONTEXT_SOURCE_ID = re.compile(r"^[a-f0-9]{32}$")
+_SOURCE_ID = re.compile(r"^[a-f0-9]{64}$")
 _MAX_BODY_BYTES = 64 * 1024
 _EVENT_TYPE = "browser.observation_received"
 
@@ -98,6 +101,12 @@ class BrowserObservationIngress:
         ):
             raise BrowserIngressError("invalid_pairing_credential")
         observation = self._parse_observation(payload)
+        context_source_id = payload.get("context_source_id")
+        context_signal = payload.get("context_signal")
+        source_id = (
+            self._observation_source_id(context_source_id)
+            if context_source_id is not None else None
+        )
 
         # Rebuild the freshness cursor from the append-only event log inside the
         # same write transaction. This survives process restarts and prevents a
@@ -148,6 +157,51 @@ class BrowserObservationIngress:
             if closed_session is not None:
                 raise StaleBrowserObservation("browser session is already closed")
             state.accept_observation(observation)
+            context_provenance = (
+                "application" if observation.context_id is not None else "unknown"
+            )
+            lifecycle_event = None
+            if observation.context_id is None and source_id is not None:
+                previous_lineage = unit.connection.execute(
+                    """
+                    SELECT context_id FROM events
+                    WHERE workspace_id = ?
+                      AND event_type IN ('context.started', 'context.reset')
+                      AND json_extract(payload_json, '$.observation_source_id') = ?
+                    ORDER BY rowid DESC LIMIT 1
+                    """,
+                    (str(self._workspace_id), source_id),
+                ).fetchone()
+                if context_signal == "started":
+                    if previous_lineage is not None:
+                        raise BrowserIngressError("context_start_requires_new_source_identity")
+                    observed_context_id = ContextId.new()
+                elif context_signal == "reset":
+                    if previous_lineage is None:
+                        raise BrowserIngressError("context_reset_requires_existing_lineage")
+                    observed_context_id = ContextId.new()
+                elif previous_lineage is not None:
+                    observed_context_id = ContextId(previous_lineage["context_id"])
+                else:
+                    observed_context_id = None
+                if context_signal is not None:
+                    lifecycle_event = DomainEvent.now(
+                        event_type=f"context.{context_signal}",
+                        sequence=observation.sequence,
+                        tab_id=observation.tab_id,
+                        page_id=observation.page_id,
+                        workspace_id=self._workspace_id,
+                        context_id=observed_context_id,
+                        payload={
+                            "observation_source_id": source_id,
+                            "provenance": "authenticated_browser_extension_signal",
+                            "trigger": "explicit_extension_context_signal",
+                        },
+                    )
+                    unit.append_event(lifecycle_event)
+                if observed_context_id is not None:
+                    observation = replace(observation, context_id=observed_context_id)
+                    context_provenance = "system_observed"
             if observation.conversation_id is not None:
                 AgentRuntime(self._database).ensure_primary_agent_in_unit(
                     unit, self._workspace_id, observation.tab_id, observation.conversation_id,
@@ -161,7 +215,12 @@ class BrowserObservationIngress:
                 conversation_id=observation.conversation_id,
                 context_id=observation.context_id,
                 model_id=observation.model_id,
-                payload=self._event_payload(observation),
+                parent_event_id=(lifecycle_event.event_id if lifecycle_event is not None else None),
+                causation_id=(lifecycle_event.event_id if lifecycle_event is not None else None),
+                payload=self._event_payload(
+                    observation, context_provenance=context_provenance,
+                    observation_source_id=source_id,
+                ),
             )
             unit.append_event(event)
             self._project_observation(unit, event, observation)
@@ -250,6 +309,16 @@ class BrowserObservationIngress:
         )
         unit.apply_graph_projection(batch)
 
+    def _observation_source_id(self, context_source_id: str) -> str:
+        """Bind a context-scoped opaque source handle to this authenticated pairing."""
+        if not isinstance(context_source_id, str) or not _CONTEXT_SOURCE_ID.fullmatch(context_source_id):
+            raise BrowserIngressError("invalid_context_source_id")
+        material = (
+            f"age-new-context-source:v1:{self._workspace_id}:"
+            f"{self._origin}:{context_source_id}"
+        ).encode("utf-8")
+        return hmac.new(self._token, material, sha256).hexdigest()
+
     @staticmethod
     def _parse_observation(payload: object) -> BrowserObservation:
         expected_keys = {
@@ -258,6 +327,7 @@ class BrowserObservationIngress:
         }
         optional_keys = {
             "conversation_ref", "conversation_id", "context_id", "model_id",
+            "context_source_id", "context_signal",
         }
         if (
             not isinstance(payload, dict)
@@ -266,6 +336,21 @@ class BrowserObservationIngress:
             or {"conversation_ref", "conversation_id"}.issubset(payload)
         ):
             raise BrowserIngressError("invalid_observation_schema")
+        context_source_id = payload.get("context_source_id")
+        context_signal = payload.get("context_signal")
+        if context_source_id is not None and (
+            not isinstance(context_source_id, str)
+            or not _CONTEXT_SOURCE_ID.fullmatch(context_source_id)
+        ):
+            raise BrowserIngressError("invalid_context_source_id")
+        if context_signal is not None and (
+            not isinstance(context_signal, str) or context_signal not in {"started", "reset"}
+        ):
+            raise BrowserIngressError("invalid_context_signal")
+        if context_signal is not None and context_source_id is None:
+            raise BrowserIngressError("context_signal_requires_source_identity")
+        if context_signal is not None and "context_id" in payload:
+            raise BrowserIngressError("application_context_id_conflicts_with_observed_signal")
         if not isinstance(payload["browser_session_id"], str) or not _SESSION_ID.fullmatch(
             payload["browser_session_id"]
         ):
@@ -323,7 +408,10 @@ class BrowserObservationIngress:
             raise BrowserIngressError("invalid_observation_payload") from error
 
     @staticmethod
-    def _event_payload(observation: BrowserObservation) -> dict[str, Any]:
+    def _event_payload(
+        observation: BrowserObservation, *, context_provenance: str,
+        observation_source_id: str | None,
+    ) -> dict[str, Any]:
         return {
             "browser_session_id": str(observation.browser_session_id),
             "tab_id": str(observation.tab_id),
@@ -335,6 +423,8 @@ class BrowserObservationIngress:
             "reason": observation.reason.value,
             "observed_at": observation.observed_at.isoformat(),
             "snapshot_hash": observation.snapshot_hash,
+            "context_provenance": context_provenance,
+            **({"observation_source_id": observation_source_id} if observation_source_id is not None else {}),
             **({"conversation_id": str(observation.conversation_id)} if observation.conversation_id is not None else {}),
             **({"context_id": str(observation.context_id)} if observation.context_id is not None else {}),
             **({"model_id": str(observation.model_id)} if observation.model_id is not None else {}),
@@ -357,7 +447,26 @@ class BrowserObservationIngress:
             raise BrowserIngressError("stored_observation_payload_missing")
         payload = dict(event.payload)
         stored_hash = payload.pop("snapshot_hash", None)
+        context_provenance = payload.pop("context_provenance", None)
+        observation_source_id = payload.pop("observation_source_id", None)
         observation = cls._parse_observation(payload)
+        if context_provenance is not None and context_provenance not in {
+            "application", "system_observed", "unknown",
+        }:
+            raise BrowserIngressError("stored_observation_context_provenance_invalid")
+        if observation_source_id is not None and (
+            not isinstance(observation_source_id, str)
+            or not _SOURCE_ID.fullmatch(observation_source_id)
+        ):
+            raise BrowserIngressError("stored_observation_source_identity_invalid")
+        if context_provenance == "system_observed" and (
+            observation.context_id is None or observation_source_id is None
+        ):
+            raise BrowserIngressError("stored_observed_context_identity_incomplete")
+        if context_provenance == "application" and observation.context_id is None:
+            raise BrowserIngressError("stored_application_context_identity_missing")
+        if context_provenance == "unknown" and observation.context_id is not None:
+            raise BrowserIngressError("stored_unknown_context_identity_conflict")
         if (
             event.tab_id != observation.tab_id
             or event.page_id != observation.page_id

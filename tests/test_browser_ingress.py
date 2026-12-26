@@ -244,6 +244,57 @@ class BrowserObservationIngressTests(unittest.TestCase):
         self.assertNotIn("thread-123", row["payload_json"])
         self.assertIn(str(accepted.conversation_id), row["payload_json"])
 
+    def test_observed_context_lineage_is_source_scoped_durable_and_explicitly_reset(self):
+        first = dict(self.payload)
+        first.update({"context_source_id": "1" * 32, "context_signal": "started"})
+        accepted_first = self.accept(first)
+        self.assertIsNotNone(accepted_first.context_id)
+
+        # A new tab, page, conversation and model remain in the same source lineage.
+        second = dict(first)
+        second.pop("context_signal")
+        second.update({
+            "browser_session_id": "d" * 32, "tab_id": "browser-tab-8",
+            "page_id": "document-2", "sequence": 1, "revision": 1,
+            "conversation_ref": "another-conversation", "model_id": "model-b",
+            "observed_at": datetime.now(timezone.utc).isoformat(),
+        })
+        accepted_second = self.accept(second)
+        self.assertEqual(accepted_first.context_id, accepted_second.context_id)
+
+        # A validated reset is a typed event and rotates only this source lineage.
+        reset = dict(second)
+        reset.update({
+            "sequence": 2, "revision": 2, "context_signal": "reset",
+            "observed_at": datetime.now(timezone.utc).isoformat(),
+        })
+        accepted_reset = self.accept(reset)
+        self.assertNotEqual(accepted_second.context_id, accepted_reset.context_id)
+
+        continued = dict(reset)
+        continued.pop("context_signal")
+        continued.update({"sequence": 3, "revision": 3,
+                          "observed_at": datetime.now(timezone.utc).isoformat()})
+        accepted_continued = self.accept(continued)
+        self.assertEqual(accepted_reset.context_id, accepted_continued.context_id)
+
+        with self.database.transaction() as unit:
+            lifecycle = unit.connection.execute(
+                "SELECT event_type, context_id, payload_json FROM events "
+                "WHERE event_type IN ('context.started', 'context.reset') ORDER BY rowid",
+            ).fetchall()
+            self.assertEqual([row["event_type"] for row in lifecycle], ["context.started", "context.reset"])
+            self.assertEqual(lifecycle[0]["context_id"], str(accepted_first.context_id))
+            self.assertEqual(lifecycle[1]["context_id"], str(accepted_reset.context_id))
+            self.assertNotIn("1" * 32, lifecycle[0]["payload_json"])
+            self.assertIn("authenticated_browser_extension_signal", lifecycle[0]["payload_json"])
+
+        # A new source without an explicit start is deliberately unknown.
+        unknown = dict(self.payload)
+        unknown.update({"browser_session_id": "e" * 32, "tab_id": "browser-tab-9",
+                        "context_source_id": "2" * 32})
+        self.assertIsNone(self.accept(unknown).context_id)
+
     def test_context_and_model_identity_survive_ingress_event_and_graph_rebuild(self):
         payload = dict(self.payload)
         payload["conversation_ref"] = "thread-identity"
@@ -262,6 +313,9 @@ class BrowserObservationIngressTests(unittest.TestCase):
             event = unit.events._from_row(row)
             self.assertEqual(event.context_id, accepted.context_id)
             self.assertEqual(event.model_id, accepted.model_id)
+            payload_record = json.loads(row["payload_json"])
+            self.assertEqual(payload_record["context_provenance"], "application")
+            self.assertNotIn("context_source_id", payload_record)
             self.assertEqual(event.conversation_id, accepted.conversation_id)
             self.assertNotIn("thread-identity", row["payload_json"])
             self.assertIn(str(accepted.context_id), row["payload_json"])
