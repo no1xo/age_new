@@ -197,6 +197,75 @@ class GraphProjectionTests(unittest.TestCase):
         with self.database.transaction() as uow:
             self.assertIsNone(uow.events.get(uow.connection, child.event_id))
 
+    def test_event_graph_scope_uses_workspace_task_agent_global_precedence(self):
+        from age_new.domain.ids import AgentId
+        from age_new.domain.graph import ScopeRef, ScopeType
+        from age_new.persistence import EventGraphProjectionBuilder
+
+        builder = EventGraphProjectionBuilder()
+        workspace = WorkspaceId("scope-workspace")
+        task = TaskId("scope-task")
+        agent = AgentId("scope-agent")
+        cases = (
+            (
+                DomainEvent.now(
+                    event_type="scope.workspace", sequence=1, payload={},
+                    workspace_id=workspace, task_id=task, agent_id=agent,
+                ),
+                ScopeRef(ScopeType.WORKSPACE, workspace),
+            ),
+            (
+                DomainEvent.now(
+                    event_type="scope.task", sequence=1, payload={},
+                    task_id=task, agent_id=agent,
+                ),
+                ScopeRef(ScopeType.TASK, task),
+            ),
+            (
+                DomainEvent.now(
+                    event_type="scope.agent", sequence=1, payload={},
+                    agent_id=agent,
+                ),
+                ScopeRef(ScopeType.AGENT_LOCAL, agent),
+            ),
+            (
+                DomainEvent.now(
+                    event_type="scope.global", sequence=1, payload={},
+                ),
+                ScopeRef(ScopeType.GLOBAL),
+            ),
+        )
+        for event, expected_scope in cases:
+            with self.subTest(event_type=event.event_type):
+                batch = builder.build(event)
+                self.assertEqual(batch.nodes[0].scope, expected_scope)
+
+    def test_workspace_scoped_causality_can_cross_task_boundaries(self):
+        workspace_id = WorkspaceId("shared-workspace")
+        parent = DomainEvent.now(
+            event_type="task.completed", sequence=90, payload={},
+            workspace_id=workspace_id, task_id=TaskId("task-parent"),
+        )
+        child = DomainEvent.now(
+            event_type="task.created", sequence=1, payload={},
+            workspace_id=workspace_id, task_id=TaskId("task-child"),
+            parent_event_id=parent.event_id,
+        )
+        with self.database.transaction() as uow:
+            uow.append_event(parent)
+            uow.append_event(child)
+            scope = ScopeRef(ScopeType.WORKSPACE, workspace_id)
+            nodes = uow.graph.list_nodes(uow.connection, scope)
+            child_node = next(
+                node for node in nodes
+                if node.canonical_ref == f"event:{child.event_id}"
+            )
+            edges = uow.graph.list_edges_for_node(
+                uow.connection, child_node.node_id, direction="outbound",
+            )
+            self.assertEqual(len(edges), 1)
+            self.assertEqual(edges[0].edge_type, GraphEdgeType.DERIVED_FROM)
+
     def test_projection_requires_source_event(self):
         with self.assertRaises(ValueError):
             with self.database.transaction() as uow:
