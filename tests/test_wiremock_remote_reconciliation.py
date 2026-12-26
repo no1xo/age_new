@@ -274,3 +274,9 @@ class WireMockRemoteReconciliationContractTests(unittest.TestCase):
         self.assertEqual((status, remote["state"]), (200, "APPLIED"))
         self.assertFalse(_TestOnlyReconciliationHarness.reconcile(
             self.database, self.operation_id, status, remote,
+        ))
+        self.assert_still_unresolved()
+
+
+if __name__ == "__main__":
+    unittest.main()
