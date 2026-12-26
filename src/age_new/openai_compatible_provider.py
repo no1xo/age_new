@@ -1,0 +1,262 @@
+"""OpenAI API-compatible text inference adapter (Chat Completions and Responses)."""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from enum import StrEnum
+import json
+import socket
+from typing import Any
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlsplit
+from urllib.request import Request, urlopen
+import ipaddress
+
+from age_new.model_registry import (
+    InferenceRequest,
+    InferenceResponse,
+    ModelCapability,
+    ModelDescriptor,
+)
+from age_new.provider_errors import ProviderFailure
+from age_new.token_usage import TokenUsageRecord, TokenUsageSource
+
+
+class OpenAICompatibleAPI(StrEnum):
+    CHAT_COMPLETIONS = "chat_completions"
+    RESPONSES = "responses"
+
+
+class ProviderConfigurationError(ValueError):
+    """The endpoint profile is invalid or unsafe."""
+
+
+class UnsupportedProviderCapability(ProviderFailure):
+    """The selected endpoint does not advertise a requested capability."""
+
+
+class ProviderTransportError(ProviderFailure):
+    """The provider endpoint could not be reached within configured bounds."""
+
+
+class ProviderHTTPError(ProviderFailure):
+    """The endpoint returned a non-success HTTP status."""
+
+    def __init__(self, status_code: int) -> None:
+        self.status_code = status_code
+        self.retryable = status_code in (408, 409, 425, 429) or status_code >= 500
+        super().__init__(f"provider endpoint returned HTTP {status_code}")
+
+
+class ProviderProtocolError(ProviderFailure):
+    """The endpoint response did not match the selected API contract."""
+
+
+@dataclass(frozen=True, slots=True)
+class OpenAICompatibleEndpointProfile:
+    """Explicit endpoint/API/capability profile; no API dialect is guessed."""
+
+    endpoint_url: str
+    api: OpenAICompatibleAPI
+    capabilities: tuple[ModelCapability, ...] = (ModelCapability.TEXT_GENERATION,)
+    api_key: str | None = field(default=None, repr=False, compare=False)
+    timeout_seconds: float = 30.0
+    max_response_bytes: int = 4 * 1024 * 1024
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.endpoint_url, str) or not self.endpoint_url.strip():
+            raise ProviderConfigurationError("endpoint_url must be non-empty")
+        parsed = urlsplit(self.endpoint_url)
+        if parsed.scheme not in ("https", "http") or not parsed.hostname:
+            raise ProviderConfigurationError("endpoint_url must be an absolute HTTP(S) URL")
+        if parsed.username is not None or parsed.password is not None or parsed.fragment:
+            raise ProviderConfigurationError("endpoint_url must not embed credentials or a fragment")
+        if parsed.scheme == "http":
+            host = parsed.hostname.lower()
+            is_loopback = host == "localhost"
+            try:
+                is_loopback = is_loopback or ipaddress.ip_address(host).is_loopback
+            except ValueError:
+                pass
+            if not is_loopback:
+                raise ProviderConfigurationError("non-loopback endpoints must use HTTPS")
+        if not isinstance(self.api, OpenAICompatibleAPI):
+            raise TypeError("api must be OpenAICompatibleAPI")
+        capabilities = tuple(self.capabilities)
+        if not capabilities or any(not isinstance(item, ModelCapability) for item in capabilities):
+            raise ValueError("capabilities must contain typed ModelCapability values")
+        if len(capabilities) != len(set(capabilities)):
+            raise ValueError("capabilities must be unique")
+        if any(item is not ModelCapability.TEXT_GENERATION for item in capabilities):
+            raise ValueError("this adapter version supports text_generation only")
+        object.__setattr__(self, "capabilities", capabilities)
+        if self.api_key is not None and (not isinstance(self.api_key, str) or not self.api_key.strip()):
+            raise ValueError("api_key must be non-empty when supplied")
+        if isinstance(self.timeout_seconds, bool) or not isinstance(self.timeout_seconds, (int, float)) or self.timeout_seconds <= 0:
+            raise ValueError("timeout_seconds must be positive")
+        if isinstance(self.max_response_bytes, bool) or not isinstance(self.max_response_bytes, int) or self.max_response_bytes < 1:
+            raise ValueError("max_response_bytes must be a positive integer")
+
+
+class OpenAICompatibleProvider:
+    """Synchronous, bounded, non-streaming OpenAI-compatible inference provider.
+
+    The endpoint dialect is explicit. This adapter intentionally implements only
+    text generation; tool calling, streaming, vision and structured output belong
+    to later, separately validated integration phases.
+    """
+
+    def __init__(self, provider_ref: str, profile: OpenAICompatibleEndpointProfile) -> None:
+        if not isinstance(provider_ref, str) or not provider_ref.strip():
+            raise ValueError("provider_ref must be non-empty")
+        if not isinstance(profile, OpenAICompatibleEndpointProfile):
+            raise TypeError("profile must be OpenAICompatibleEndpointProfile")
+        self.provider_ref = provider_ref
+        self.profile = profile
+
+    @staticmethod
+    def _required_int(value: Any, name: str) -> int:
+        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+            raise ProviderProtocolError(f"provider response has invalid {name}")
+        return value
+
+    def _request_payload(self, descriptor: ModelDescriptor, request: InferenceRequest) -> dict[str, Any]:
+        if not set(request.required_capabilities).issubset(self.profile.capabilities):
+            raise UnsupportedProviderCapability("endpoint profile does not support the requested capability")
+        if self.profile.api is OpenAICompatibleAPI.CHAT_COMPLETIONS:
+            return {
+                "model": descriptor.provider_model_ref,
+                "messages": [{"role": "user", "content": request.context.text}],
+                "max_tokens": request.max_output_tokens,
+                "stream": False,
+            }
+        return {
+            "model": descriptor.provider_model_ref,
+            "input": request.context.text,
+            "max_output_tokens": request.max_output_tokens,
+            "stream": False,
+        }
+
+    def _parse_response(
+        self, payload: Any, headers: Any, descriptor: ModelDescriptor, request: InferenceRequest,
+    ) -> InferenceResponse:
+        if not isinstance(payload, dict):
+            raise ProviderProtocolError("provider response must be a JSON object")
+        try:
+            if self.profile.api is OpenAICompatibleAPI.CHAT_COMPLETIONS:
+                choices = payload["choices"]
+                if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+                    raise ProviderProtocolError("Chat Completions response has no choice")
+                message = choices[0]["message"]
+                if not isinstance(message, dict) or not isinstance(message.get("content"), str):
+                    raise ProviderProtocolError("Chat Completions response has no text message content")
+                output_text = message["content"]
+                finish_reason = choices[0].get("finish_reason")
+                usage = payload["usage"]
+                input_tokens = self._required_int(usage["prompt_tokens"], "prompt_tokens")
+                output_tokens = self._required_int(usage["completion_tokens"], "completion_tokens")
+            else:
+                output_text = payload.get("output_text")
+                if output_text is None:
+                    chunks = []
+                    for item in payload["output"]:
+                        if not isinstance(item, dict):
+                            raise ProviderProtocolError("Responses output item must be an object")
+                        for part in item.get("content", []):
+                            if isinstance(part, dict) and part.get("type") == "output_text" and isinstance(part.get("text"), str):
+                                chunks.append(part["text"])
+                    output_text = "".join(chunks)
+                if not isinstance(output_text, str):
+                    raise ProviderProtocolError("Responses response has no text output")
+                finish_reason = payload.get("status") or "completed"
+                usage = payload["usage"]
+                input_tokens = self._required_int(usage["input_tokens"], "input_tokens")
+                output_tokens = self._required_int(usage["output_tokens"], "output_tokens")
+        except ProviderProtocolError:
+            raise
+        except (KeyError, TypeError) as exc:
+            raise ProviderProtocolError("provider response is missing required fields") from None
+
+        if not isinstance(finish_reason, str) or not finish_reason.strip():
+            raise ProviderProtocolError("provider response has no finish reason")
+        provider_request_ref = payload.get("id") or headers.get("x-request-id")
+        if not isinstance(provider_request_ref, str) or not provider_request_ref.strip():
+            raise ProviderProtocolError("provider response has no request identifier")
+        now = datetime.now(timezone.utc)
+        record = TokenUsageRecord(
+            provider_ref=self.provider_ref,
+            model_ref=descriptor.provider_model_ref,
+            request_ref=request.request_ref,
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+            total_tokens=input_tokens + output_tokens,
+            source=TokenUsageSource.PROVIDER_REPORTED,
+            observed_at=now,
+        )
+        return InferenceResponse(
+            request_ref=request.request_ref,
+            model_id=request.model_id,
+            provider_request_ref=provider_request_ref,
+            output_text=output_text,
+            finish_reason=finish_reason,
+            usage=record,
+            received_at=now,
+        )
+
+    def generate(self, descriptor: ModelDescriptor, request: InferenceRequest) -> InferenceResponse:
+        if not isinstance(descriptor, ModelDescriptor) or not isinstance(request, InferenceRequest):
+            raise TypeError("descriptor and request must use the typed inference contracts")
+        if descriptor.provider_ref != self.provider_ref:
+            raise ValueError("model descriptor provider_ref does not match this adapter")
+        if request.max_output_tokens > descriptor.max_output_tokens:
+            raise ValueError("requested output exceeds the model descriptor limit")
+        if request.cancellation_token is not None:
+            request.cancellation_token.raise_if_cancelled()
+        now = datetime.now(timezone.utc)
+        timeout = self.profile.timeout_seconds
+        if request.deadline_at is not None:
+            remaining = (request.deadline_at - now).total_seconds()
+            if remaining <= 0:
+                from age_new.cancellation import InferenceCancelled
+                raise InferenceCancelled("inference deadline has expired")
+            timeout = min(timeout, remaining)
+
+        body = json.dumps(self._request_payload(descriptor, request), ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        headers = {"Content-Type": "application/json", "Accept": "application/json"}
+        if self.profile.api_key is not None:
+            headers["Authorization"] = f"Bearer {self.profile.api_key}"
+        http_request = Request(self.profile.endpoint_url, data=body, headers=headers, method="POST")
+        try:
+            with urlopen(http_request, timeout=timeout) as response:
+                content_length = response.headers.get("Content-Length")
+                if content_length is not None:
+                    try:
+                        if int(content_length) > self.profile.max_response_bytes:
+                            raise ProviderProtocolError("provider response exceeds configured size limit")
+                    except ValueError:
+                        raise ProviderProtocolError("provider response has invalid Content-Length") from None
+                raw = response.read(self.profile.max_response_bytes + 1)
+                if len(raw) > self.profile.max_response_bytes:
+                    raise ProviderProtocolError("provider response exceeds configured size limit")
+                response_headers = response.headers
+        except HTTPError as exc:
+            raise ProviderHTTPError(exc.code) from None
+        except (TimeoutError, socket.timeout):
+            raise ProviderTransportError("provider request timed out") from None
+        except URLError as exc:
+            if isinstance(exc.reason, (TimeoutError, socket.timeout)):
+                raise ProviderTransportError("provider request timed out") from None
+            raise ProviderTransportError("provider endpoint could not be reached") from None
+        except OSError:
+            raise ProviderTransportError("provider endpoint could not be reached") from None
+
+        if request.cancellation_token is not None:
+            request.cancellation_token.raise_if_cancelled()
+        if request.deadline_at is not None and datetime.now(timezone.utc) >= request.deadline_at:
+            from age_new.cancellation import InferenceCancelled
+            raise InferenceCancelled("inference deadline has expired")
+        try:
+            payload = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            raise ProviderProtocolError("provider response is not valid UTF-8 JSON") from None
+        return self._parse_response(payload, response_headers, descriptor, request)
