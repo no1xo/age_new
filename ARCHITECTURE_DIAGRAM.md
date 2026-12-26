@@ -91,13 +91,18 @@ flowchart LR
     CONV --> MCT
     MODEL[Selected model / provider configuration<br/>model_id] --> MCT
     APPCTX[Application internal context ID<br/>only if actually exposed] -. optional observed signal .-> MCT
-    MCT --> OBSCTX[Observed context lineage<br/>context_id]
-    MCT -->|Typed lifecycle facts| EVENT[Canonical event path]
+    MCT --> OBSCTX[Observed context lineage<br/>observed_context_id]
+    FIRST[First observation] -->|Target contract: establish observed lineage| MCT
+    RESET[Explicit validated reset] -->|Rotate lineage| MCT
+    TERM[Explicit validated termination] -->|Record termination; no inference| MCT
+    MCT -->|Typed lifecycle facts + provenance| EVENT[Canonical event path]
 
     TAB -. tab close does not imply task cancellation .-> TASK[Independent task_id]
 \`\`\`
 
 The tracker maintains independent `tab_id`, `page_id`, `conversation_id`, `context_id` and `model_id` values. `context_id` identifies an observed context lifecycle/snapshot lineage; it is not a claim about hidden model-internal state. If the application exposes an internal context identifier, preserve it as a separately sourced signal rather than substituting it for the observed identity. A model/provider change updates the model observation but, by itself, creates neither a new conversation nor a new context lineage. A page may contain multiple conversations. A tab is an interface/observation scope, not a task container; closing it does not implicitly cancel an independently running task.
+
+**Target-versus-implementation boundary:** the frozen target contract establishes a system-observed lineage on the first observation when no application context ID exists; only explicit validated reset rotates it, and termination is recorded only when explicitly signalled. The current authenticated ingress is narrower: it creates a source-scoped observed ID only after an explicit `context.started` signal and otherwise leaves the context identity unknown. The Age Work extension does not yet provide a validated source handle or lifecycle signal. This is an implementation gap, not permission to infer lifecycle from page, conversation, tab, model or browser-session changes.
 
 ### 2.2 Agent lifecycle
 
@@ -117,6 +122,20 @@ stateDiagram-v2
 \`\`\`
 
 Agent identity, private working memory and lifecycle belong to Agent Runtime. Physical worker process/thread lifetime is separate; a dormant logical Agent does not require a continuously running process. Agent-to-agent coordination uses typed messages/events or Supervisor; one Agent cannot directly mutate another Agent's private state.
+
+**Agent lifecycle is independent of its Task assignment slot.** The slot is owned by Task Runtime and is held for the full lifetime of the non-terminal assignment, even when the Agent becomes DORMANT while the Task is WaitingExternal or WaitingUser. A Blocked Task retains the slot and its Agent remains BLOCKED. The slot is released only when the Task becomes terminal or Task Runtime commits a controlled reassignment. One Agent cannot hold more than one non-terminal Task assignment at a time.
+
+```mermaid
+stateDiagram-v2
+    [*] --> FREE
+    FREE --> HELD: Task Runtime commits non-terminal assignment
+    HELD --> HELD: Task WaitingExternal / WaitingUser; Agent may be DORMANT
+    HELD --> HELD: Task Blocked; Agent remains BLOCKED
+    HELD --> FREE: Task terminal or controlled reassignment
+    FREE --> [*]
+```
+
+The assignment-slot state is not an additional Agent lifecycle state and must not be inferred from DORMANT/ACTIVE/SUSPENDED. A worker process may be released while the logical assignment remains held.
 
 ### 2.3 Durable Task lifecycle — normative transition graph
 
@@ -199,10 +218,10 @@ flowchart TD
     INC --> AGG
     NR --> AGG
     AGG -->|All mandatory criteria passed| ELIGIBLE[Verification aggregate passed]
-    AGG -->|Any failed / inconclusive / not_run| NOTPASS[Not verified as successful]
+    AGG -->|Any mandatory criterion failed / inconclusive / not_run| NOTPASS[Not verified as successful]
 \`\`\`
 
-Verification records are criterion-level and independent of Task state. Blocked is a Task state, never a verification outcome. Succeeded requires every mandatory criterion to be passed, all required evidence to be present, and every side effect to be reconciled. Agent assertions alone are not verification evidence.
+Verification records are criterion-level and independent of Task state. Only mandatory criteria determine the success aggregate: every mandatory criterion must be passed; optional criteria do not block success unless the task contract marks them mandatory. Blocked is a Task state, never a verification outcome. Succeeded requires every mandatory criterion to be passed, all required evidence to be present, and every side effect to be reconciled. Agent assertions alone are not verification evidence.
 
 ## 3. Long-running task execution and side-effect safety
 
@@ -211,7 +230,7 @@ flowchart TD
     GOAL[User goal + scope + acceptance criteria] --> PLAN[Supervisor proposes plan]
     PLAN --> DURABLE[Task Runtime validates and persists task graph]
     DURABLE --> ADMIT{Independent admission gates}
-    ADMIT --> POLICY[Policy Runtime: authorization / approval]
+    ADMIT --> POLICY[Policy Runtime: task scope / required approval]
     ADMIT --> RESOURCE[Resource Governor: physical capacity]
     ADMIT --> DEP[Task Runtime: dependencies / lease / deadline]
     POLICY --> READY{All required gates pass?}
@@ -222,14 +241,18 @@ flowchart TD
     READY -->|Yes| QUEUE[FairTaskScheduler<br/>bounded process-local admission]
     QUEUE --> ASSIGN[Task Runtime commits attempt + lease + fencing token]
     ASSIGN --> WORKER[Agent Runtime supplies scoped worker]
-    WORKER --> PRECHECK[Executor rechecks policy decision,<br/>scope, freshness and fencing]
+    WORKER --> PRECHECK[Per-operation Policy Runtime authorization;<br/>executor rechecks exact action, args, scope,<br/>observation freshness and fencing]
     PRECHECK -->|Stale / denied| REJECT[Reject action; refresh / re-authorize]
     PRECHECK -->|Valid| EXEC[Execution adapter operation]
     EXEC --> JOURNAL[Operation ID + idempotency key<br/>operation journal]
     JOURNAL --> EVIDENCE[Persist events, evidence and artifact refs]
     EVIDENCE --> VERIFY[Independent criterion verification]
     VERIFY -->|All mandatory criteria passed<br/>and effects reconciled| SUCCEED[Task Runtime commits Succeeded]
-    VERIFY -->|Failed criterion| REPLAN[Fail / bounded replan by policy]
+    VERIFY -->|Failed criterion| REPLAN{Attempt recoverable and Task non-terminal?}
+    REPLAN -->|Yes| SAME[Task Runtime records recovery / new attempt]
+    REPLAN -->|No; Task is terminal or scope changes| NEWTASK[Create a related new Task]
+    SAME --> DURABLE
+    NEWTASK --> DURABLE
     EXEC -->|Disconnect / ambiguous result| UNKNOWN[outcome_unknown]
     UNKNOWN --> RECON[Reconcile remote state]
     RECON -->|Known applied| EVIDENCE
@@ -325,10 +348,10 @@ flowchart TB
     TR --> T2[Task B · attempt / lease]
     TR --> T3[Task C · attempt / lease]
     TR --> T4[Task D · attempt / lease]
-    A1 -->|Own assigned scope| T1
-    A2 -->|Own assigned scope| T2
-    A3 -->|Own assigned scope| T3
-    A4 -->|Own assigned scope| T4
+    A1 -->|At most one non-terminal assignment| T1
+    A2 -->|At most one non-terminal assignment| T2
+    A3 -->|At most one non-terminal assignment| T3
+    A4 -->|At most one non-terminal assignment| T4
     TR --> GOV[Resource Governor]
     TR --> XR[Execution Runtime]
     XR --> LOCK[Workspace / file / terminal / tab / session arbitration]
