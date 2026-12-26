@@ -41,6 +41,8 @@ secret, limits request bodies to 64 KiB, and does not log request contents.
 Headers:
 
 - `Origin: chrome-extension://<configured-extension-id>`
+- `Authorization: Bearer <pairing-secret>`
+- `Content-Type: application/json`
 
 Context lifecycle control:
 
@@ -52,8 +54,6 @@ Context lifecycle control:
 - `operation_id` is a random 32-character lowercase hex idempotency key.
 - Returns HTTP 202 with the accepted Context ID and signal. This records a lifecycle command; it does not execute a browser action.
 - Invalid transitions, conflicting operation IDs, and authentication failures are rejected fail-closed.
-- `Authorization: Bearer <pairing-secret>`
-- `Content-Type: application/json`
 
 The JSON object is strict and versioned by the typed Python contract. Required
 fields are `browser_session_id` (32 lowercase hex characters), `tab_id`,
