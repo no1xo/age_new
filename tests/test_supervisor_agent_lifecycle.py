@@ -113,6 +113,32 @@ class SupervisorAgentLifecycleTests(unittest.TestCase):
             )
         return event
 
+    def test_waiting_task_retains_agent_assignment_slot_after_agent_becomes_dormant(self):
+        assignment = self.create_assigned_task("waiting-retains-slot")
+        agent_id = assignment.agent.agent.contract.agent_id
+        self.transition(assignment, TaskState.RUNNING, sequence_offset=1)
+        waiting_event = self.transition(
+            assignment, TaskState.WAITING_EXTERNAL, sequence_offset=2,
+        )
+        self.supervisor.handle_event(waiting_event.event_id)
+        self.assertEqual(
+            self.agent_runtime.get_agent(agent_id).agent.state,
+            AgentState.DORMANT,
+        )
+
+        with self.assertRaises(AgentUnavailable):
+            self.create_assigned_task("second-task-same-agent", agent_id=agent_id)
+
+        with self.database.transaction() as unit_of_work:
+            first = unit_of_work.get_task(
+                assignment.task.task.contract.task_id,
+            )
+            second = unit_of_work.get_task(TaskId("second-task-same-agent"))
+        self.assertEqual(first.task.state, TaskState.WAITING_EXTERNAL)
+        self.assertEqual(first.task.assigned_agent_id, agent_id)
+        self.assertEqual(second.task.state, TaskState.READY)
+        self.assertIsNone(second.task.assigned_agent_id)
+
     def test_waiting_task_returns_active_agent_to_dormant(self):
         assignment = self.create_assigned_task("waiting")
         token = self.cancellation_registry.register(assignment.task.task.contract.task_id)

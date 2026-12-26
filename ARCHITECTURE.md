@@ -70,6 +70,7 @@ Sorumluluklar:
 - Agent identity, capabilities, scoped state ve ownership.
 - Typed agent-to-agent messaging ve event subscriptions.
 - Task assignment ve completion reporting.
+- **Agent–Task ownership cardinality:** Bir Agent aynı anda en fazla bir non-terminal Task'ın `assigned_agent_id` sahibi olabilir. Task `WaitingExternal` veya `WaitingUser` durumuna geçtiğinde Agent `DORMANT` durumuna dönebilir; Task'ın mantıksal Agent ataması korunur ve Agent başka bir non-terminal Task'a atanamaz. `Blocked` Task da aynı assignment slot'unu tutar (Agent, Supervisor sözleşmesine göre `BLOCKED` kalır). Assignment slot'u Task terminal duruma ulaştığında veya Task kontrollü biçimde başka bir Agent'a yeniden atandığında serbest kalır. Agent'ın `DORMANT` olması tek başına Task sahipliğini bırakmaz.
 - Cancellation ve failure propagation.
 - Açık scope/retention kurallarına sahip agent-local working memory.
 
