@@ -70,6 +70,17 @@ class EventStore:
         if not isinstance(event, DomainEvent):
             raise TypeError("event must be DomainEvent")
         _require_transaction(connection)
+        if event.task_id is not None:
+            latest = connection.execute(
+                "SELECT COALESCE(MAX(sequence), 0) AS sequence FROM events WHERE task_id = ?",
+                (str(event.task_id),),
+            ).fetchone()
+            expected_sequence = latest["sequence"] + 1
+            if event.sequence != expected_sequence:
+                raise ValueError(
+                    "task event sequence must be the next contiguous value "
+                    f"({expected_sequence})"
+                )
         payload_json = None
         if event.payload is not None:
             payload_json = json.dumps(
