@@ -1,0 +1,165 @@
+# Provider and Execution Integration Roadmap
+
+> Status: approved target plan; not an implementation claim. This roadmap decomposes the provider/execution direction recorded in `ARCHITECTURE.md`. Phases are bounded and independently verifiable. No phase may introduce a second Task Runtime, Supervisor, Policy Runtime, Event Store, or resource-ownership system.
+
+## Current implementation baseline
+
+The following repository facts constrain the plan:
+
+- `TaskSupervisor` consumes durable Task events and records deterministic coordination decisions; it explicitly does not execute work or assign Agents.
+- `browser_bridge.py` defines typed, freshness-bound browser observation/action contracts. The contract is not itself a production browser executor.
+- `browser_ingress.py` accepts authenticated observations and Context lifecycle events; it deliberately exposes no browser-action execution endpoint.
+- `LocalWorkspaceFileAdapter` is a bounded local file adapter with a policy callback. The existing task vertical-slice test composes it with Task, Policy, lease, operation and verification primitives; this is not evidence of a production Playwright/Cua Driver provider.
+- The Age Work integration currently provides authenticated observation ingress and user-controlled Context lifecycle/tab attachment. Its advice-bound extension action path is not yet an Age New Task-bound execution path.
+
+These are the baseline boundaries. Implementation must reuse existing Task, Policy, operation journal, evidence, artifact, lease and reconciliation contracts rather than creating parallel abstractions.
+
+## Delivery phases
+
+### Phase 0 — Architecture contract (current PR #163)
+
+**Scope**
+- Record OpenAI SDK-compatible local/remote providers, native tool calling, MCP, Playwright, Cua Driver and the existing Age Work route as approved target capabilities.
+- Define the shared authorization/execution boundary and single-controller resource rule.
+
+**Acceptance**
+- Normative architecture, diagram and alignment status agree.
+- Documentation distinguishes target capability from implemented behavior.
+- No runtime code or dependency changes.
+
+**Status:** documentation branch prepared; merge and CI are pending.
+
+### Phase 1 — Model provider contract and OpenAI-compatible adapter
+
+**Scope**
+- Define the canonical internal inference request/response and provider capability descriptor within the existing Hybrid Intelligence Runtime.
+- Implement an OpenAI SDK-compatible adapter for configurable local and remote `base_url` endpoints.
+- Discover/declare capabilities per endpoint and model: supported API surface, streaming, structured output, tool calling, vision, context limits and usage metadata.
+- Preserve provider/model identity, native response metadata, tool-call IDs/names/arguments, finish reasons and normalized errors.
+
+**Acceptance**
+- Contract tests for valid responses, streaming where supported, timeout, cancellation, malformed response, authentication failure, rate limiting and unsupported capability.
+- A local deterministic fake OpenAI-compatible HTTP endpoint is used in CI; no live API key or paid service is required.
+- A provider that does not support a requested capability is rejected or routed around; no silent emulation.
+- Model output can only propose a tool call; it cannot execute one.
+
+**Exit gate:** model invocation and capability-based routing work without coupling Agent/Task code to a provider SDK.
+
+### Phase 2 — Shared Tool Registry and native tool-call execution
+
+**Scope**
+- Implement the minimum ToolProvider registration and Tool Executor path using existing Capability Registry and Policy Runtime boundaries.
+- Normalize model-native tool-call proposals into a typed, schema-versioned invocation.
+- Bind each invocation to principal, Task, Agent, provider/tool identity, normalized arguments, resource scope, operation/idempotency identity and policy decision.
+- Preserve native tool-call correlation IDs and the exact result/error/artifact references when returning the tool result to the model.
+
+**Acceptance**
+- Invalid/unknown tool, schema mismatch, argument tampering, wrong Task scope, stale observation, expired lease, cancellation and policy denial all fail closed.
+- Exact action/argument authorization is revalidated at the side-effect boundary.
+- Duplicate delivery does not duplicate a side effect; unknown outcomes are reconciled before retry.
+- Evidence and provenance link the proposal, policy decision, operation and result.
+- Tests prove the model cannot bypass the executor or call an adapter directly.
+
+**Exit gate:** one safe native tool call completes end-to-end through the existing durable Task path.
+
+### Phase 3 — MCP client/provider integration
+
+**Scope**
+- Add MCP server configuration/identity, transport lifecycle, tool discovery and invocation as a protocol adapter into the Phase 2 Tool Registry/Executor.
+- Treat discovered server descriptions, schemas and returned content as untrusted external data.
+- Keep MCP protocol concerns outside the canonical Tool/Policy contract.
+
+**Acceptance**
+- Explicit server allowlist and authentication/secret isolation.
+- Schema validation, bounded payloads, timeouts, cancellation and connection/session cleanup.
+- Tool identity includes server identity plus tool name/version/schema provenance.
+- MCP invocation uses the same principal/Task scope, policy revalidation, journaling, idempotency and reconciliation path as native tool calls.
+- A malicious or malformed MCP result cannot become an instruction or authorization decision.
+
+**Exit gate:** one test MCP server can be discovered and invoked through the same safe Tool Executor, with no MCP-specific policy bypass.
+
+### Phase 4 — Playwright Browser Adapter
+
+**Scope**
+- Implement Playwright as a first-class Browser/Application execution adapter using the existing execution session, resource lease, operation and policy contracts.
+- Support capability discovery, isolated browser context/session lifecycle, observation, bounded UI operations, cancellation, inspection and cleanup.
+- Keep the existing Age Work user-owned Chrome session as a separate provider/session type.
+
+**Acceptance**
+- Deterministic local fixture E2E on GitHub-hosted runners; no dependence on third-party websites or user credentials.
+- Session ownership and browser-context isolation are tested.
+- Navigation/origin scope, observation freshness, exact action arguments, lease/fencing and cancellation are enforced before side effects.
+- Timeout, browser crash, disconnect and unknown outcome are reconciled; non-idempotent actions are not blindly replayed.
+- Downloads and screenshots are stored as bounded artifacts with provenance.
+- A Playwright context cannot attach to or silently take over an Age Work user Chrome session.
+
+**Exit gate:** a Task can perform and verify a bounded browser operation through Policy Runtime and the journal.
+
+### Phase 5 — Cua Driver desktop/computer-use adapter
+
+**Target project:** [trycua/cua](https://github.com/trycua/cua), official [Cua Driver documentation](https://cua.ai/docs/cua-driver).
+
+**Scope**
+- Integrate the standalone Cua Driver capability through its supported CLI/MCP/typed interface after verifying the selected release, API surface, license, platform support and process/session model.
+- Keep desktop observation and OS-level input distinct from Playwright DOM/browser semantics.
+- Treat screen capture, accessibility tree, keyboard/pointer input and app/window scope as explicit capabilities and risk boundaries.
+
+**Acceptance**
+- Dependency/release is pinned; license and transitive dependency review is recorded before runtime adoption.
+- Driver process/socket lifecycle, authentication/trust boundary, crash recovery and resource cleanup are bounded.
+- Platform capability is reported honestly; unsupported OS/desktop modes fail closed.
+- Desktop actions pass Age New Policy Runtime with exact action/arguments and execution-boundary revalidation.
+- Single-controller lease/fencing prevents concurrent control of the same desktop/browser resource.
+- CI uses GitHub-hosted runners only. A deterministic adapter contract suite is mandatory; real-driver E2E runs only on a supported GitHub-hosted desktop environment. If the hosted platform cannot provide a required capability, record it as blocked rather than switching to self-hosted runners or claiming success.
+
+**Exit gate:** one bounded desktop action is observed, authorized, executed, independently inspected and recorded with evidence.
+
+### Phase 6 — Age Work task-bound execution handoff
+
+**Scope**
+- Preserve the current Chrome extension/daemon and user-controlled Context lifecycle.
+- Add only the missing Age New Task-bound handoff so Age New can issue a typed, policy-authorized operation to the user's explicitly attached tab.
+- Keep the existing advice-bound action path distinct; it cannot stand in for an Age New Policy Runtime decision.
+
+**Acceptance**
+- Command is bound to Task/Agent, exact tab/session, operation ID, lease/fencing, policy decision and fresh observation.
+- Extension validates command origin, scope and freshness before action; result/observation is correlated back to the same operation.
+- Reset/terminate/detach revokes or invalidates pending execution authority.
+- Duplicate, stale, cross-tab and unauthorized commands fail closed.
+- Cross-repository E2E covers the actual Age New Task → Age Work extension → observation/result path.
+
+**Exit gate:** Age New can safely execute and verify one bounded operation in the user's explicitly attached Chrome tab without inferring Context lifecycle.
+
+### Phase 7 — Integrated vertical slice and release gate
+
+**Scope**
+- Compose the approved path: model inference → native/MCP tool request → Tool Executor/Policy → selected execution adapter → evidence/result → Task verification.
+- Validate routing between local and remote providers without changing the canonical Task contract.
+
+**Acceptance**
+- At least one deterministic end-to-end scenario per adapter family.
+- Cross-adapter tests prove session/resource ownership and fencing.
+- Provider outage, tool failure, adapter disconnect, timeout, cancellation, unknown outcome and recovery are tested.
+- No unverified completion claims; independent verification, provenance and abstention remain mandatory.
+- Full-scale benchmarks/stress tests remain in final validation, not routine phase CI.
+
+**Exit gate:** one complete model → tool → policy → adapter → evidence → independent verification path passes on GitHub-hosted CI, with failure/recovery and authorization boundaries demonstrated.
+
+## Execution order and change discipline
+
+1. Complete and merge Phase 0 only after the PR's GitHub-hosted checks and documentation review pass.
+2. Implement one bounded phase at a time, starting with Phase 1. Do not begin the next phase until its exit gate is evidenced.
+3. Each implementation PR contains focused tests, a short evidence summary and only the files required for that phase.
+4. No paid API, external account, production deployment, destructive action or irreversible operation without separate explicit approval.
+5. No self-hosted runner. No local manual test requirement for the user.
+6. Large benchmarks, stress tests and physical desktop/human acceptance are deferred to final validation.
+7. The plan is intentionally not a provider/framework shopping list: select concrete releases only when the phase's contract and compatibility tests require it.
+
+## Known open acceptance gates
+
+- The selected OpenAI-compatible API surface and endpoint capability matrix are not yet implemented or verified.
+- A shared Tool Registry/Executor wired to native model tool calls and MCP is not yet implemented.
+- Production Playwright and Cua Driver adapters are not yet wired to Task Runtime.
+- Age Work Task-bound command handoff remains unimplemented; existing observation and Context lifecycle integration is preserved.
+- Cua Driver release, license, platform-specific behavior and GitHub-hosted E2E feasibility must be verified in Phase 5 before pinning a dependency.
+

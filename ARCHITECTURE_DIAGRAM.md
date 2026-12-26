@@ -466,4 +466,44 @@ Operational logs, metrics and traces are not canonical domain state and are not 
 
 ---
 
-**Reading order:** System ownership → independent lifecycles → execution safety → inference/resource separation → event/projection plane → multi-agent harness → backup/recovery/deletion → observability/audit.
+## 9. Model providers, tool protocols and execution adapters
+
+```mermaid
+flowchart TB
+    AGENT[Agent / Task inference request] --> CTX[Context Compiler + Token Economy]
+    CTX --> ROUTER[Inference Router]
+    REG[Model Registry<br/>Capability profiles] --> ROUTER
+    ROUTER --> OAI[OpenAI SDK-compatible endpoints<br/>Local and remote]
+    ROUTER --> NATIVE[Native provider adapters]
+    OAI --> RESP[Normalized model response<br/>Native tool-call identity preserved]
+    NATIVE --> RESP
+
+    RESP -->|Text / structured result| AGENT
+    RESP -->|Untrusted tool-call proposal| VALIDATE[Tool Registry<br/>Schema + identity + scope validation]
+    MCP[MCP servers and tools] -->|Discovered tool schemas / invocation| VALIDATE
+    VALIDATE --> EXEC[Common Tool Executor]
+    POLICY[Policy Runtime<br/>Exact action + args + principal + scope]
+    EXEC --> POLICY
+    POLICY -->|Authorized and revalidated| TOOLADAPTER[ToolProvider adapter]
+    TOOLADAPTER -->|Result / error / artifact refs| EXEC
+    EXEC -->|Provenance-bearing tool result| AGENT
+
+    EXEC -->|Browser capability| PLAY[Playwright Browser Adapter]
+    EXEC -->|Desktop capability| CUA[CUA-Driver Adapter]
+    EXEC -->|Existing Chrome session| AGEWORK[Age Work Extension + Daemon]
+    PLAY --> RES[Execution resource lease<br/>Single active controller + fencing]
+    CUA --> RES
+    AGEWORK --> RES
+    RES --> JOURNAL[Operation journal + evidence + reconciliation]
+    JOURNAL --> TASK[Durable Task Runtime]
+```
+
+**Contract boundaries**
+
+- OpenAI SDK compatibility is a provider integration surface, not the canonical Core API. Each endpoint advertises and is tested for the exact API surface and capabilities it supports; no blanket Responses/tool/vision/streaming compatibility is assumed.
+- Native model tool calls and MCP invocations converge on the same Tool Registry, Tool Executor and Policy Runtime. Tool-call proposals are untrusted input. Tool name/version, schema, normalized arguments, principal, Task scope and resource are validated before execution; policy and fencing are rechecked at the side-effect boundary.
+- Playwright controls browser contexts through browser-level automation; CUA-Driver controls desktop/computer interfaces; Age Work controls the user's existing Chrome extension/daemon path. These are complementary adapters, not interchangeable implementations.
+- A browser/desktop execution resource has one active controller lease. Concurrent Playwright, CUA-Driver and Age Work control of the same resource is rejected; handoff requires release, fresh observation and a new fenced lease.
+- Every side effect remains bound to Task Runtime journaling, operation identity/idempotency, evidence/provenance and unknown-outcome reconciliation. The diagram defines target contracts and does not claim these provider integrations are already implemented.
+
+**Reading order:** System ownership → independent lifecycles → execution safety → inference/provider/tool/execution boundaries → event/projection plane → multi-agent harness → backup/recovery/deletion → observability/audit.
