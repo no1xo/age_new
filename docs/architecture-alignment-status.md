@@ -1,17 +1,26 @@
 # Architecture diagram alignment and implementation status
 
-**Review baseline:** documentation update branch based on main at 4804673494be8576cdd10610320461650fd25390  
+**Review baseline:** documentation update branch based on main at 4834c0cbe85d58ea48c4ba12e145d4b9635139fe  
 **Review date:** 2026-12-26  
-**Scope:** Documentation-only clarification of context/model identity observation and the Event Store–Context Graph transactional/rebuild boundary, aligned with the frozen architecture charter and capabilities verified through the baseline above, including PRs #123–#150.  
+**Scope:** Documentation-only clarification of context/model identity observation and the Event Store–Context Graph transactional/rebuild boundary, aligned with the frozen architecture charter and capabilities verified through the baseline above, including PRs #123–#152.  
 **Change boundary:** This review does not authorize a new subsystem, product-scope expansion, runtime implementation, or change to frozen architecture contracts.
 
 ## 1. Decision
 
 The approved architecture is directionally coherent. The principal issue was not a need to redesign Core; it was that the previous diagrams collapsed distinct ownership boundaries and omitted normative lifecycle states. The diagrams have been redrawn to reflect the existing charter more faithfully.
 
-The architecture remains frozen. These documentation changes clarify the approved design; they do not claim that all target components are implemented. The Model Context Tracker is a logical observation responsibility in the approved architecture, not a claim that a new runtime subsystem has been implemented.
+The architecture remains frozen. These documentation changes clarify the approved design; they do not claim that all target components are implemented. The Model Context Tracker is a logical observation responsibility in the approved architecture, not a claim that a new runtime subsystem has been implemented. The context lifecycle rules are now frozen, but the concrete trigger schema, provenance validation, durable observed-ID continuity, and runtime resolver remain implementation work; current browser ingress still accepts optional caller-provided `context_id` and does not autonomously generate lifecycle identities.
 
-## 2. Corrections made
+## 2. Frozen context lifecycle contract
+
+- An application-provided internal context identifier is preserved as application-sourced identity with provenance; it is never represented as access to hidden model state.
+- If no application identifier exists, the system creates an explicitly named `observed_context_id`, with separate system-observation provenance. It remains stable for that observed lineage.
+- Only an explicit, validated context start/reset signal rotates the observed lineage. A newly supplied application context identifier is recorded as application-sourced lineage evidence.
+- Model/provider, Page/document, Conversation, Tab, and Browser-session changes alone do not start, reset, or terminate Context.
+- No termination is inferred from absence of a signal. Without explicit termination evidence, lifecycle state remains `unknown`.
+- Start/reset/termination observations are represented as typed events with source/provenance. The trigger schema and runtime lifecycle resolver are not yet implemented; this contract does not claim otherwise.
+
+## 3. Corrections made
 
 | Area | Previous ambiguity | Documentation correction |
 |---|---|---|
@@ -30,7 +39,7 @@ The architecture remains frozen. These documentation changes clarify the approve
 | Deletion and recovery | Tombstone, derived cleanup, artifact purge and restore gates were compressed | Separate logical deletion, reference revocation, projection cleanup, retention/pin checks and physical purge |
 | Observability | Operational telemetry and security audit could be conflated | Separate operational diagnostics from restricted security audit records |
 
-## 3. Implementation status at the review baseline
+## 4. Implementation status at the review baseline
 
 The table distinguishes implemented/CI-verified slices from the frozen target architecture. “Implemented” below means the named bounded behavior exists and has regression/CI evidence; it does not mean the entire target subsystem is complete.
 
@@ -67,7 +76,7 @@ The table distinguishes implemented/CI-verified slices from the frozen target ar
 - Full operational observability and separately governed security-audit implementation across the target runtime.
 - Multi-host/distributed coordination and network-filesystem lock guarantees.
 
-## 4. Remaining acceptance gates
+## 5. Remaining acceptance gates
 
 These are validation/integration tasks within the approved architecture, not permission to add new architectural scope.
 
@@ -83,7 +92,7 @@ Run the focused integration regression with `PYTHONPATH=src python -m unittest t
 
 Large-scale stress, endurance and production capacity measurements remain final validation work. Do not run them early merely to make the architecture appear complete.
 
-## 5. Constraints preserved
+## 6. Constraints preserved
 
 - No new subsystem or provider integration is introduced by this review.
 - No implementation status is inferred from a target diagram.
@@ -94,7 +103,7 @@ Large-scale stress, endurance and production capacity measurements remain final 
 - Multi-host/network-filesystem locking guarantees are not claimed.
 - Production deployment and external cutover require an explicitly provisioned target and operator authorization.
 
-## 6. Source of truth
+## 7. Source of truth
 
 - [Architecture & engineering charter](../ARCHITECTURE.md) — frozen normative contracts.
 - [System architecture diagrams](../ARCHITECTURE_DIAGRAM.md) — visual rendering of those contracts.
