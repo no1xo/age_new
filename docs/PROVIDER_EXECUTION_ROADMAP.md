@@ -27,7 +27,7 @@ These are the baseline boundaries. Implementation must reuse existing Task, Poli
 - Documentation distinguishes target capability from implemented behavior.
 - No runtime code or dependency changes.
 
-**Status:** documentation branch prepared; merge and CI are pending.
+**Status:** merged in PR #163. Documentation-only architecture contract; no runtime integration was implied.
 
 ### Phase 1 — Model provider contract and OpenAI-compatible adapter
 
@@ -44,6 +44,8 @@ These are the baseline boundaries. Implementation must reuse existing Task, Poli
 - Model output can only propose a tool call; it cannot execute one.
 
 **Exit gate:** model invocation and capability-based routing work without coupling Agent/Task code to a provider SDK.
+
+**Implementation status (2026-12-26):** PR #164 adds a bounded, non-streaming HTTP adapter for Chat Completions and Responses text generation, with explicit API selection, provider-reported usage, typed transport/HTTP/protocol failures, timeout/deadline checks and response-size bounds. It uses the existing `ModelProvider`, `ProviderRegistry` and `InferenceDispatcher` contracts; it does not add the official OpenAI Python SDK as a dependency. PR #165 adds OpenAI-style `base_url` construction and proves dispatch through the canonical registry/dispatcher path. Streaming, tool calling, structured output, vision, live endpoint capability discovery and full SDK-client integration remain unsupported and must not be advertised. This phase remains open until its full acceptance matrix is implemented or explicitly narrowed by an approved architecture decision.
 
 ### Phase 2 — Shared Tool Registry and native tool-call execution
 
@@ -157,7 +159,7 @@ These are the baseline boundaries. Implementation must reuse existing Task, Poli
 
 ## Known open acceptance gates
 
-- The selected OpenAI-compatible API surface and endpoint capability matrix are not yet implemented or verified.
+- Phase 1 is partially implemented: text-only Chat Completions/Responses over bounded HTTP are available; streaming, tool calling, structured output, vision, live endpoint capability discovery and official SDK-client integration remain open.
 - A shared Tool Registry/Executor wired to native model tool calls and MCP is not yet implemented.
 - Production Playwright and Cua Driver adapters are not yet wired to Task Runtime.
 - Age Work Task-bound command handoff remains unimplemented; existing observation and Context lifecycle integration is preserved.

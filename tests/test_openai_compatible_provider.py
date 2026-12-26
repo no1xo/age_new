@@ -147,6 +147,15 @@ class OpenAICompatibleProviderTests(unittest.TestCase):
         self.assertTrue(raised.exception.retryable)
         self.assertNotIn("fixture-secret", str(raised.exception))
 
+    def test_authentication_failure_is_typed_and_does_not_expose_credentials(self):
+        self.server.status_code = 401
+        self.server.response_body = b'{"error":"fixture-secret rejected"}'
+        with self.assertRaises(ProviderHTTPError) as raised:
+            self.provider(api_key="fixture-secret").generate(self.model, self.request)
+        self.assertEqual(raised.exception.status_code, 401)
+        self.assertFalse(raised.exception.retryable)
+        self.assertNotIn("fixture-secret", str(raised.exception))
+
     def test_malformed_response_is_rejected(self):
         self.server.response_body = b'{"choices":[]}'
         with self.assertRaises(ProviderProtocolError):

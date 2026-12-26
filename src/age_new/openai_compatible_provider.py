@@ -63,6 +63,43 @@ class OpenAICompatibleEndpointProfile:
     timeout_seconds: float = 30.0
     max_response_bytes: int = 4 * 1024 * 1024
 
+    @classmethod
+    def from_base_url(
+        cls,
+        base_url: str,
+        api: OpenAICompatibleAPI,
+        **options: Any,
+    ) -> "OpenAICompatibleEndpointProfile":
+        """Build an endpoint profile from an OpenAI-style /v1 base URL."""
+        if not isinstance(base_url, str) or not base_url.strip():
+            raise ProviderConfigurationError("base_url must be non-empty")
+        parsed = urlsplit(base_url)
+        if (
+            parsed.scheme not in ("https", "http")
+            or not parsed.hostname
+            or parsed.username is not None
+            or parsed.password is not None
+            or parsed.query
+            or parsed.fragment
+        ):
+            raise ProviderConfigurationError(
+                "base_url must be an absolute HTTP(S) URL without credentials, query or fragment"
+            )
+        suffix = (
+            "/chat/completions"
+            if api is OpenAICompatibleAPI.CHAT_COMPLETIONS
+            else "/responses"
+            if api is OpenAICompatibleAPI.RESPONSES
+            else None
+        )
+        if suffix is None:
+            raise TypeError("api must be OpenAICompatibleAPI")
+        path = parsed.path.rstrip("/")
+        if path.endswith(("/chat/completions", "/responses")):
+            raise ProviderConfigurationError("base_url must identify an API base, not a completed endpoint")
+        endpoint_url = f"{base_url.rstrip('/')}{suffix}"
+        return cls(endpoint_url=endpoint_url, api=api, **options)
+
     def __post_init__(self) -> None:
         if not isinstance(self.endpoint_url, str) or not self.endpoint_url.strip():
             raise ProviderConfigurationError("endpoint_url must be non-empty")
