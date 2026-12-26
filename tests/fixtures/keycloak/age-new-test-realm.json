@@ -1,5 +1,5 @@
 {
-  "realm":"age-new-test","enabled":true,"sslRequired":"none","accessTokenLifespan":60,
+  "realm":"age-new-test","enabled":true,"sslRequired":"none","accessTokenLifespan":60,"verifyEmail":false,
   "roles":{"realm":[{"name":"browser.click"}]},
   "clients":[{
     "clientId":"age-new-test-client","name":"AGE New isolated CI test client",
@@ -14,7 +14,7 @@
     ]
   }],
   "users":[{
-    "username":"test-operator","enabled":true,"attributes":{"workspace_id":["workspace-1"]},
+    "username":"test-operator","enabled":true,"email":"test-operator@example.test","emailVerified":true,"requiredActions":[],"attributes":{"workspace_id":["workspace-1"]},
     "credentials":[{"type":"password","value":"test-only-password","temporary":false}],
     "realmRoles":["browser.click"]
   }]
