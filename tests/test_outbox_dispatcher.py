@@ -296,5 +296,57 @@ class OutboxDispatcherTests(unittest.TestCase):
         self.assertEqual(second, ())
 
 
+    def test_stale_publish_failure_cannot_release_a_takeover_claim(self):
+        second_claims = []
+
+        class SlowFailingFirstTransport:
+            def publish(inner_self, destination, event):
+                self.assertEqual(destination, "projection-worker")
+                self.assertEqual(event.event_id, self.event.event_id)
+                # The first worker's remote call remains in flight past its lease.
+                self.now += timedelta(seconds=11)
+                with self.database.transaction() as unit_of_work:
+                    takeover = unit_of_work.outbox.claim_pending(
+                        unit_of_work.connection,
+                        worker_id="worker-b",
+                        lease_duration=timedelta(seconds=10),
+                        now=self.now,
+                    )
+                self.assertEqual(len(takeover), 1)
+                second_claims.extend(takeover)
+                # The remote call fails only after another worker owns the row.
+                raise ConnectionError("late failure from stale publisher")
+
+        first = self.dispatcher(SlowFailingFirstTransport()).dispatch_once()
+        self.assertEqual(
+            (first.claimed, first.deferred, first.outcome_unknown),
+            (1, 0, 1),
+        )
+        self.assertEqual(len(second_claims), 1)
+
+        with self.database.transaction() as unit_of_work:
+            pending = unit_of_work.outbox.list_pending(unit_of_work.connection)
+            self.assertEqual(len(pending), 1)
+            self.assertEqual(pending[0].lease_owner, "worker-b")
+            self.assertEqual(pending[0].lease_token, second_claims[0].lease_token)
+            self.assertEqual(pending[0].attempts, 2)
+            self.assertIsNone(pending[0].last_error)
+
+        # The takeover worker retains authority to acknowledge the delivery.
+        with self.database.transaction() as unit_of_work:
+            self.assertTrue(
+                unit_of_work.outbox.acknowledge(
+                    unit_of_work.connection,
+                    self.event.event_id,
+                    "projection-worker",
+                    lease_token=second_claims[0].lease_token,
+                    now=self.now,
+                )
+            )
+            self.assertEqual(
+                unit_of_work.outbox.list_pending(unit_of_work.connection), ()
+            )
+
+
 if __name__ == "__main__":
     unittest.main()
