@@ -262,5 +262,31 @@ class OpenAICompatibleProviderTests(unittest.TestCase):
             OpenAICompatibleProvider("openai-local", profile).generate(self.model, request)
 
 
+    def test_responses_api_returns_function_call_proposal(self):
+        self.server.response_body = json.dumps({
+            "id": "resp-tool-1", "status": "completed",
+            "output": [{
+                "type": "function_call", "call_id": "call_resp_1",
+                "name": "lookup", "arguments": "{\\"item\\":\\"book\\"}",
+            }],
+            "usage": {"input_tokens": 10, "output_tokens": 3},
+        }).encode()
+        from age_new.model_registry import ToolDefinition
+        tool = ToolDefinition.from_schema("lookup", {"type": "object", "properties": {"item": {"type": "string"}}})
+        request = InferenceRequest(
+            "request-1", self.model.model_id, self.context, 128,
+            required_capabilities=(ModelCapability.TEXT_GENERATION, ModelCapability.TOOL_CALLING),
+            tools=(tool,),
+        )
+        profile = OpenAICompatibleEndpointProfile(
+            endpoint_url=self.url, api=OpenAICompatibleAPI.RESPONSES,
+            capabilities=(ModelCapability.TEXT_GENERATION, ModelCapability.TOOL_CALLING),
+        )
+        result = OpenAICompatibleProvider("openai-local", profile).generate(self.model, request)
+        sent = json.loads(self.server.request_body)
+        self.assertEqual(sent["tools"][0]["name"], "lookup")
+        self.assertEqual(result.tool_calls[0].call_id, "call_resp_1")
+        self.assertEqual(result.tool_calls[0].arguments_json, '{"item":"book"}')
+
 if __name__ == "__main__":
     unittest.main()
