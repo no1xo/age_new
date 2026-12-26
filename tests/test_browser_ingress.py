@@ -278,9 +278,29 @@ class BrowserObservationIngressTests(unittest.TestCase):
         accepted_continued = self.accept(continued)
         self.assertEqual(accepted_reset.context_id, accepted_continued.context_id)
 
-        # The Event Store is the durable lineage source across ingress reconstruction.
+        terminated = dict(continued)
+        terminated.update({"sequence": 4, "revision": 4, "context_signal": "terminated",
+                           "observed_at": datetime.now(timezone.utc).isoformat()})
+        accepted_terminated = self.accept(terminated)
+        self.assertEqual(accepted_reset.context_id, accepted_terminated.context_id)
+
+        after_termination = dict(terminated)
+        after_termination.pop("context_signal")
+        after_termination.update({"sequence": 5, "revision": 5,
+                                  "observed_at": datetime.now(timezone.utc).isoformat()})
+        self.assertIsNone(self.accept(after_termination).context_id)
+
+        restarted_lineage = dict(after_termination)
+        restarted_lineage.update({"sequence": 6, "revision": 6, "context_signal": "started",
+                                  "observed_at": datetime.now(timezone.utc).isoformat()})
+        accepted_restarted_lineage = self.accept(restarted_lineage)
+        self.assertNotEqual(accepted_terminated.context_id, accepted_restarted_lineage.context_id)
+
+        # The Event Store is the durable lineage source across a fresh SQLite facade.
+        restarted_database = SQLiteDatabase(self.database.path)
+        restarted_database.initialize()
         restarted = BrowserObservationIngress(
-            self.database,
+            restarted_database,
             extension_id="a" * 32,
             pairing_token="pairing-token-" + "b" * 48,
             workspace_id=WorkspaceId("workspace-test"),
@@ -296,12 +316,12 @@ class BrowserObservationIngressTests(unittest.TestCase):
             origin="chrome-extension://" + "a" * 32,
             authorization="Bearer " + "pairing-token-" + "b" * 48,
         )
-        self.assertEqual(accepted_reset.context_id, accepted_after_restart.context_id)
+        self.assertEqual(accepted_restarted_lineage.context_id, accepted_after_restart.context_id)
 
         # A different pairing cannot claim the first pairing's context lineage.
         rotated_token = "rotated-pairing-" + "c" * 48
         other_ingress = BrowserObservationIngress(
-            self.database,
+            restarted_database,
             extension_id="a" * 32,
             pairing_token=rotated_token,
             workspace_id=WorkspaceId("workspace-test"),
@@ -317,24 +337,37 @@ class BrowserObservationIngressTests(unittest.TestCase):
             origin="chrome-extension://" + "a" * 32,
             authorization="Bearer " + rotated_token,
         )
-        self.assertNotEqual(accepted_reset.context_id, accepted_other_source.context_id)
+        self.assertNotEqual(accepted_restarted_lineage.context_id, accepted_other_source.context_id)
 
-        with self.database.transaction() as unit:
+        with restarted_database.transaction() as unit:
             lifecycle = unit.connection.execute(
                 "SELECT event_type, context_id, payload_json FROM events "
-                "WHERE event_type IN ('context.started', 'context.reset') ORDER BY rowid",
+                "WHERE event_type IN ('context.started', 'context.reset', 'context.terminated') ORDER BY rowid",
             ).fetchall()
-            self.assertEqual([row["event_type"] for row in lifecycle], ["context.started", "context.reset"])
-            self.assertEqual(lifecycle[0]["context_id"], str(accepted_first.context_id))
-            self.assertEqual(lifecycle[1]["context_id"], str(accepted_reset.context_id))
-            self.assertNotIn("1" * 32, lifecycle[0]["payload_json"])
-            self.assertIn("authenticated_browser_extension_signal", lifecycle[0]["payload_json"])
+            first_source_id = json.loads(lifecycle[0]["payload_json"])["observation_source_id"]
+            first_source_lifecycle = [
+                row for row in lifecycle
+                if json.loads(row["payload_json"]).get("observation_source_id") == first_source_id
+            ]
+            self.assertEqual(
+                [row["event_type"] for row in first_source_lifecycle],
+                ["context.started", "context.reset", "context.terminated", "context.started"],
+            )
+            self.assertEqual(first_source_lifecycle[0]["context_id"], str(accepted_first.context_id))
+            self.assertEqual(first_source_lifecycle[1]["context_id"], str(accepted_reset.context_id))
+            self.assertEqual(first_source_lifecycle[2]["context_id"], str(accepted_terminated.context_id))
+            self.assertNotIn("1" * 32, first_source_lifecycle[0]["payload_json"])
+            self.assertIn("authenticated_browser_extension_signal", first_source_lifecycle[0]["payload_json"])
 
         # A new source without an explicit start is deliberately unknown.
         unknown = dict(self.payload)
         unknown.update({"browser_session_id": "e" * 32, "tab_id": "browser-tab-9",
                         "context_source_id": "2" * 32})
-        self.assertIsNone(self.accept(unknown).context_id)
+        self.assertIsNone(restarted.accept(
+            unknown,
+            origin="chrome-extension://" + "a" * 32,
+            authorization="Bearer " + "pairing-token-" + "b" * 48,
+        ).context_id)
 
     def test_context_and_model_identity_survive_ingress_event_and_graph_rebuild(self):
         payload = dict(self.payload)

@@ -164,7 +164,7 @@ class BrowserObservationIngress:
             if observation.context_id is None and source_id is not None:
                 previous_lineage = unit.connection.execute(
                     """
-                    SELECT context_id FROM events
+                    SELECT event_type, context_id FROM events
                     WHERE workspace_id = ?
                       AND event_type IN ('context.started', 'context.reset')
                       AND json_extract(payload_json, '$.observation_source_id') = ?
@@ -173,14 +173,18 @@ class BrowserObservationIngress:
                     (str(self._workspace_id), source_id),
                 ).fetchone()
                 if context_signal == "started":
-                    if previous_lineage is not None:
-                        raise BrowserIngressError("context_start_requires_new_source_identity")
+                    if previous_lineage is not None and previous_lineage["event_type"] != "context.terminated":
+                        raise BrowserIngressError("context_start_requires_new_or_terminated_lineage")
                     observed_context_id = ContextId.new()
                 elif context_signal == "reset":
-                    if previous_lineage is None:
-                        raise BrowserIngressError("context_reset_requires_existing_lineage")
+                    if previous_lineage is None or previous_lineage["event_type"] == "context.terminated":
+                        raise BrowserIngressError("context_reset_requires_active_lineage")
                     observed_context_id = ContextId.new()
-                elif previous_lineage is not None:
+                elif context_signal == "terminated":
+                    if previous_lineage is None or previous_lineage["event_type"] == "context.terminated":
+                        raise BrowserIngressError("context_termination_requires_active_lineage")
+                    observed_context_id = ContextId(previous_lineage["context_id"])
+                elif previous_lineage is not None and previous_lineage["event_type"] != "context.terminated":
                     observed_context_id = ContextId(previous_lineage["context_id"])
                 else:
                     observed_context_id = None
@@ -344,7 +348,7 @@ class BrowserObservationIngress:
         ):
             raise BrowserIngressError("invalid_context_source_id")
         if context_signal is not None and (
-            not isinstance(context_signal, str) or context_signal not in {"started", "reset"}
+            not isinstance(context_signal, str) or context_signal not in {"started", "reset", "terminated"}
         ):
             raise BrowserIngressError("invalid_context_signal")
         if context_signal is not None and context_source_id is None:
