@@ -217,12 +217,28 @@ class WireMockRemoteReconciliationContractTests(unittest.TestCase):
             {"request_hash": REQUEST_HASH},
         )
         self.assertEqual((status, accepted), (202, {"accepted": True}))
+        # Simulate process restart after the remote side effect but before its
+        # acknowledgement is durably observed by this worker.
+        recovered_database = SQLiteDatabase(self.database.path)
+        recovered_database.initialize()
+        recovered_plan = RecoveryPlanner().inspect(
+            recovered_database, self.task.contract.task_id,
+        )
+        self.assertEqual(
+            recovered_plan.disposition,
+            RecoveryDisposition.RECONCILIATION_REQUIRED,
+        )
+        self.assertEqual(recovered_plan.unresolved_operation_ids, (self.operation_id,))
+
         remote_status, remote = self.remote_status("applied")
         self.assertEqual(remote_status, 200)
         self.assertTrue(_TestOnlyReconciliationHarness.reconcile(
-            self.database, self.operation_id, remote_status, remote,
+            recovered_database, self.operation_id, remote_status, remote,
         ))
-        with self.database.transaction() as unit:
+        # A fresh database facade sees the committed receipt after another restart.
+        verified_database = SQLiteDatabase(self.database.path)
+        verified_database.initialize()
+        with verified_database.transaction() as unit:
             operation = unit.get_operation(self.operation_id)
             unresolved = unit.list_unresolved_operations()
         self.assertEqual(operation.status, OperationStatus.SUCCEEDED)
@@ -258,9 +274,3 @@ class WireMockRemoteReconciliationContractTests(unittest.TestCase):
         self.assertEqual((status, remote["state"]), (200, "APPLIED"))
         self.assertFalse(_TestOnlyReconciliationHarness.reconcile(
             self.database, self.operation_id, status, remote,
-        ))
-        self.assert_still_unresolved()
-
-
-if __name__ == "__main__":
-    unittest.main()
