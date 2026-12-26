@@ -6,7 +6,7 @@ from age_new.domain.ids import ModelId
 from age_new.model_registry import (
     InferenceDispatcher, InferenceRequest, InferenceResponse,
     ModelCapability, ModelDescriptor, ModelModality, ModelRegistry,
-    ModelStatus, ProviderRegistry,
+    ModelStatus, ProviderRegistry, ToolCallProposal,
 )
 from age_new.token_usage import TokenUsageRecord, TokenUsageSource
 
@@ -217,6 +217,38 @@ class ModelRegistryTests(unittest.TestCase):
                 InferenceRequest("request-1", self.model.model_id, self.context(), 20)
             )
 
+
+    def test_dispatcher_rejects_undeclared_tool_proposals_from_any_provider(self):
+        registry = ModelRegistry()
+        registry.register(self.model)
+        response = InferenceResponse(
+            request_ref="request-1", model_id=self.model.model_id,
+            provider_request_ref="provider-request-1", output_text="",
+            finish_reason="tool_calls", usage=self.usage(), received_at=self.now,
+            tool_calls=(ToolCallProposal("call-1", "unregistered", "{}"),),
+        )
+        providers = ProviderRegistry()
+        providers.register(FakeProvider(response))
+        dispatcher = InferenceDispatcher(registry, providers)
+        request = InferenceRequest("request-1", self.model.model_id, self.context(), 20)
+        with self.assertRaisesRegex(ValueError, "none were declared"):
+            dispatcher.dispatch(request)
+
+    def test_dispatcher_enforces_required_tool_choice(self):
+        from age_new.model_registry import ToolDefinition
+        registry = ModelRegistry()
+        registry.register(self.model)
+        providers = ProviderRegistry()
+        providers.register(FakeProvider(self.response))
+        dispatcher = InferenceDispatcher(registry, providers)
+        tool = ToolDefinition.from_schema("lookup", {"type": "object", "properties": {}})
+        request = InferenceRequest(
+            "request-1", self.model.model_id, self.context(), 20,
+            required_capabilities=(ModelCapability.TEXT_GENERATION, ModelCapability.TOOL_CALLING),
+            tools=(tool,), tool_choice="required",
+        )
+        with self.assertRaisesRegex(ValueError, "tool_choice=required"):
+            dispatcher.dispatch(request)
 
 if __name__ == "__main__":
     unittest.main()
