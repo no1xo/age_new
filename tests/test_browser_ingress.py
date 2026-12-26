@@ -75,6 +75,17 @@ class BrowserObservationIngressTests(unittest.TestCase):
             authorization=authorization or "Bearer " + "pairing-token-" + "b" * 48,
         )
 
+    def control_context(self, signal, operation_id, *, source_id="1" * 32, ingress=None):
+        return (ingress or self.ingress).control_context(
+            {
+                "context_source_id": source_id,
+                "signal": signal,
+                "operation_id": operation_id,
+            },
+            origin="chrome-extension://" + "a" * 32,
+            authorization="Bearer " + "pairing-token-" + "b" * 48,
+        )
+
     def test_authenticated_observation_is_durably_appended_with_redaction(self):
         observation = self.accept()
         self.assertEqual(observation.sequence, 1)
@@ -243,6 +254,71 @@ class BrowserObservationIngressTests(unittest.TestCase):
             ).fetchone()
         self.assertNotIn("thread-123", row["payload_json"])
         self.assertIn(str(accepted.conversation_id), row["payload_json"])
+
+    def test_user_controlled_context_lifecycle_is_authenticated_idempotent_and_durable(self):
+        started = self.control_context("started", "a" * 32)
+        self.assertEqual(self.control_context("started", "a" * 32), started)
+        reset = self.control_context("reset", "b" * 32)
+        self.assertNotEqual(started, reset)
+        terminated = self.control_context("terminated", "c" * 32)
+        self.assertEqual(terminated, reset)
+        with self.assertRaisesRegex(BrowserIngressError, "context_reset_requires_active_lineage"):
+            self.control_context("reset", "d" * 32)
+        restarted = self.control_context("started", "e" * 32)
+        self.assertNotEqual(restarted, terminated)
+
+        # The durable lifecycle event, not extension memory, remains authoritative.
+        restarted_database = SQLiteDatabase(self.database.path)
+        restarted_database.initialize()
+        restarted_ingress = BrowserObservationIngress(
+            restarted_database,
+            extension_id="a" * 32,
+            pairing_token="pairing-token-" + "b" * 48,
+            workspace_id=WorkspaceId("workspace-test"),
+        )
+        with restarted_database.transaction() as unit:
+            rows = unit.connection.execute(
+                "SELECT event_type, context_id, payload_json FROM events "
+                "WHERE event_type IN ('context.started', 'context.reset', 'context.terminated') "
+                "ORDER BY rowid"
+            ).fetchall()
+        self.assertEqual(
+            [row["event_type"] for row in rows],
+            ["context.started", "context.reset", "context.terminated", "context.started"],
+        )
+        self.assertEqual([row["context_id"] for row in rows],
+                         [str(started), str(reset), str(terminated), str(restarted)])
+        for row in rows:
+            payload = json.loads(row["payload_json"])
+            self.assertNotIn("1" * 32, row["payload_json"])
+            self.assertEqual(payload["provenance"], "user_controlled_extension_signal")
+            self.assertEqual(payload["trigger"], "explicit_user_action")
+            self.assertEqual(len(payload["observation_source_id"]), 64)
+        self.assertEqual(
+            restarted_ingress._observation_source_id("1" * 32),
+            json.loads(rows[0]["payload_json"])["observation_source_id"],
+        )
+
+    def test_user_controlled_context_lifecycle_rejects_bad_auth_schema_and_operation_reuse(self):
+        payload = {
+            "context_source_id": "1" * 32,
+            "signal": "started",
+            "operation_id": "a" * 32,
+        }
+        with self.assertRaisesRegex(BrowserIngressError, "untrusted_extension_origin"):
+            self.ingress.control_context(
+                payload, origin="chrome-extension://" + "d" * 32,
+                authorization="Bearer " + "pairing-token-" + "b" * 48,
+            )
+        with self.assertRaisesRegex(BrowserIngressError, "invalid_context_lifecycle_schema"):
+            self.ingress.control_context(
+                {**payload, "unexpected": True},
+                origin="chrome-extension://" + "a" * 32,
+                authorization="Bearer " + "pairing-token-" + "b" * 48,
+            )
+        self.control_context("started", "a" * 32)
+        with self.assertRaisesRegex(BrowserIngressError, "context_lifecycle_operation_conflict"):
+            self.control_context("reset", "a" * 32)
 
     def test_observed_context_lineage_is_source_scoped_durable_and_explicitly_reset(self):
         first = dict(self.payload)
@@ -820,6 +896,52 @@ class BrowserObservationIngressTests(unittest.TestCase):
                 origin="chrome-extension://" + "a" * 32,
                 authorization="Bearer wrong",
             )
+
+    def test_http_context_lifecycle_endpoint_persists_explicit_user_action(self):
+        server = create_browser_ingress_server(
+            self.database, extension_id="a" * 32,
+            pairing_token="pairing-token-" + "b" * 48,
+            workspace_id=WorkspaceId("workspace-test"), port=0,
+        )
+        worker = threading.Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        try:
+            base_url = f"http://127.0.0.1:{server.server_address[1]}"
+            headers = {
+                "Content-Type": "application/json",
+                "Origin": "chrome-extension://" + "a" * 32,
+                "Authorization": "Bearer " + "pairing-token-" + "b" * 48,
+            }
+            payload = {
+                "context_source_id": "1" * 32,
+                "signal": "started",
+                "operation_id": "a" * 32,
+            }
+            request = urllib.request.Request(
+                base_url + "/v1/browser/contexts/lifecycle",
+                data=json.dumps(payload).encode("utf-8"),
+                headers=headers, method="POST",
+            )
+            with urllib.request.urlopen(request, timeout=3) as response:
+                self.assertEqual(response.status, 202)
+                accepted = json.loads(response.read())
+            self.assertTrue(accepted["accepted"])
+            self.assertEqual(accepted["signal"], "started")
+            self.assertTrue(accepted["context_id"])
+
+            # Retrying the same operation is safe even if the first response was lost.
+            with urllib.request.urlopen(request, timeout=3) as response:
+                duplicate = json.loads(response.read())
+            self.assertEqual(duplicate, accepted)
+            with self.database.transaction() as unit:
+                count = unit.connection.execute(
+                    "SELECT COUNT(*) FROM events WHERE event_type = 'context.started'"
+                ).fetchone()[0]
+            self.assertEqual(count, 1)
+        finally:
+            server.shutdown()
+            server.server_close()
+            worker.join(timeout=3)
 
     def test_http_tab_close_endpoint_authenticates_and_returns_suspension_count(self):
         payload = dict(self.payload, conversation_ref="thread-http-close")

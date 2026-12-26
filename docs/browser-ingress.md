@@ -44,6 +44,17 @@ Headers:
 - `Authorization: Bearer <pairing-secret>`
 - `Content-Type: application/json`
 
+Context lifecycle control:
+
+`POST http://127.0.0.1:8766/v1/browser/contexts/lifecycle`
+
+- Uses the same exact extension Origin and Bearer pairing credential.
+- Request JSON fields: `context_source_id`, `signal`, `operation_id`; no other fields are accepted.
+- `signal` is one of `started`, `reset`, or `terminated`.
+- `operation_id` is a random 32-character lowercase hex idempotency key.
+- Returns HTTP 202 with the accepted Context ID and signal. This records a lifecycle command; it does not execute a browser action.
+- Invalid transitions, conflicting operation IDs, and authentication failures are rejected fail-closed.
+
 The JSON object is strict and versioned by the typed Python contract. Required
 fields are `browser_session_id` (32 lowercase hex characters), `tab_id`,
 `page_id`, canonical `origin`, `page_url`, positive `sequence`,
@@ -51,7 +62,9 @@ positive `revision`, `reason`, timezone-aware `observed_at`, and 1–40
 sanitized `slots`. An optional `conversation_ref` may carry a single stable identifier explicitly exposed by the page application; it is normalized into an origin-scoped opaque `ConversationId` before persistence. Each slot contains `slot_ref`, `kind`, `role`,
 `label`, `text`, and boolean `sensitive`.
 
-For Context lineage, an optional `context_id` remains the application-provided identity and takes precedence. When that is absent, the extension may provide `context_source_id` (32 lowercase hex characters), a stable random handle for one independently observed Context lineage, shared across tabs/pages that genuinely belong to that lineage. It must not be derived from tab, page, conversation, model, browser-session, URL, or origin identifiers. The handle is bound to the authenticated pairing using a keyed digest before persistence; the raw handle and pairing secret are never stored in the event payload. The first observation for a new handle must include `context_signal: "started"`; an explicit reset must include `context_signal: "reset"`; explicit termination uses `context_signal: "terminated"`. These produce typed `context.started`, `context.reset`, and `context.terminated` events in the same SQLite transaction as the observation. A termination observation retains the final Context ID; subsequent observations without a new explicit `started` signal have no Context ID. A new `started` signal may begin a new lineage on the same source handle after termination. Subsequent observations within an active lineage omit `context_signal` and reuse the durable observed Context ID. A new handle without an explicit start signal, or an observation without either application `context_id` or `context_source_id`, remains without a Context ID (`unknown`); the server does not infer continuity or termination.
+For Context lineage, an optional `context_id` remains the application-provided identity and takes precedence. When that is absent, the extension may provide `context_source_id` (32 lowercase hex characters), a stable random handle for one independently observed Context lineage, shared across tabs/pages that genuinely belong to that lineage. It must not be derived from tab, page, conversation, model, browser-session, URL, or origin identifiers. The handle is bound to the authenticated pairing using a keyed digest before persistence; the raw handle and pairing secret are never stored in the event payload.
+
+Context lifecycle is user-controlled through `POST /v1/browser/contexts/lifecycle`. The authenticated payload is exactly `{"context_source_id":"<32 lowercase hex>","signal":"started|reset|terminated","operation_id":"<32 lowercase hex>"}`. The user explicitly starts, resets, or terminates the lineage; each operation has a caller-generated idempotency key. Start creates a new observed Context ID, reset rotates the Context ID within the same source lineage, and termination records the final Context ID. Replaying the same operation ID and identical command returns the original result without appending a duplicate event; reusing it for another command is rejected. The source handle is HMAC-bound to the configured pairing and Workspace before persistence. Observations carrying an active `context_source_id` reuse the latest durable observed Context ID. After termination, observations no longer receive a Context ID unless the user explicitly starts a new lineage. A source handle without a recorded start, or an observation without either application `context_id` or a started source lineage, remains `unknown`; the server does not infer continuity or termination. The existing observation-embedded `context_signal` fields remain supported for compatibility, but the dedicated user-controlled lifecycle endpoint is the preferred control path.
 
 The browser extension is maintained separately in [`no1xo/age_work`](https://github.com/no1xo/age_work). Its current Age New bridge sends browser-session, tab, page, sanitized slot, and optional application-exposed `conversation_ref` data; it does not send `context_source_id` or Context lifecycle signals. The extension's per-document random browser session identifier and DOM-exposed conversation reference are not valid substitutes for a Context lineage handle. The current content observer has no verified application-level start, reset, or termination signal. Therefore the extension-to-ingress Context lifecycle remains intentionally unknown; do not infer it from navigation, SPA changes, conversation markers, tab closure, or browser-session changes.
 
