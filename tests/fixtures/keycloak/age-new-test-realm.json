@@ -1,0 +1,21 @@
+{
+  "realm":"age-new-test","enabled":true,"sslRequired":"none","accessTokenLifespan":60,
+  "roles":{"realm":[{"name":"browser.click"}]},
+  "clients":[{
+    "clientId":"age-new-test-client","name":"AGE New isolated CI test client",
+    "enabled":true,"clientAuthenticatorType":"client-secret","secret":"test-only-client-secret",
+    "publicClient":false,"standardFlowEnabled":false,"directAccessGrantsEnabled":true,
+    "serviceAccountsEnabled":false,"fullScopeAllowed":true,
+    "protocolMappers":[
+      {"name":"AGE New test audience","protocol":"openid-connect","protocolMapper":"oidc-audience-mapper","consentRequired":false,
+       "config":{"included.client.audience":"age-new-test-api","id.token.claim":"false","access.token.claim":"true"}},
+      {"name":"workspace_id test claim","protocol":"openid-connect","protocolMapper":"oidc-usermodel-attribute-mapper","consentRequired":false,
+       "config":{"user.attribute":"workspace_id","claim.name":"workspace_id","jsonType.label":"String","multivalued":"false","aggregate.attrs":"false","id.token.claim":"false","access.token.claim":"true","userinfo.token.claim":"false"}}
+    ]
+  }],
+  "users":[{
+    "username":"test-operator","enabled":true,"attributes":{"workspace_id":["workspace-1"]},
+    "credentials":[{"type":"password","value":"test-only-password","temporary":false}],
+    "realmRoles":["browser.click"]
+  }]
+}
