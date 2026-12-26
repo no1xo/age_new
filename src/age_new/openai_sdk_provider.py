@@ -107,10 +107,12 @@ class OpenAISDKProvider:
     @staticmethod
     def _map_sdk_error(error: Exception) -> Exception | None:
         name = type(error).__name__
-        if name == "APIStatusError":
-            status = getattr(error, "status_code", None)
-            if isinstance(status, int) and not isinstance(status, bool):
-                return ProviderHTTPError(status)
+        # Concrete SDK exceptions (AuthenticationError, RateLimitError, etc.)
+        # subclass APIStatusError; match the stable status_code contract rather
+        # than the concrete class name so those subclasses are normalized too.
+        status = getattr(error, "status_code", None)
+        if isinstance(status, int) and not isinstance(status, bool):
+            return ProviderHTTPError(status)
         if name in ("APITimeoutError", "APIConnectionTimeoutError"):
             return ProviderTransportError("provider request timed out")
         if name in ("APIConnectionError", "ConnectError", "ReadError"):
