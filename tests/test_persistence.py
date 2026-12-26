@@ -318,6 +318,47 @@ class SQLitePersistenceTests(unittest.TestCase):
         self.assertEqual([event.sequence for event in events], [1, 2])
         self.assertEqual(len(events), 2)
 
+    def test_same_task_causal_reference_requires_lower_sequence(self):
+        task_id = TaskId.new()
+        workspace_id = WorkspaceId.new()
+        parent = DomainEvent.now(
+            event_type="task.parent", sequence=2, payload={},
+            task_id=task_id, workspace_id=workspace_id,
+        )
+        child = DomainEvent.now(
+            event_type="task.child", sequence=1, payload={},
+            task_id=task_id, workspace_id=workspace_id,
+            parent_event_id=parent.event_id,
+        )
+        with self.assertRaisesRegex(ValueError, "earlier sequence in the same Task"):
+            with self.database.transaction() as unit_of_work:
+                unit_of_work.append_event(parent)
+                unit_of_work.append_event(child)
+        self.assertIsNone(
+            self.query_one(
+                "SELECT event_id FROM events WHERE event_id = ?",
+                (str(parent.event_id),),
+            )
+        )
+
+    def test_cross_task_causal_reference_does_not_compare_task_sequences(self):
+        workspace_id = WorkspaceId.new()
+        parent = DomainEvent.now(
+            event_type="task.parent", sequence=9, payload={},
+            task_id=TaskId.new(), workspace_id=workspace_id,
+        )
+        child = DomainEvent.now(
+            event_type="task.child", sequence=1, payload={},
+            task_id=TaskId.new(), workspace_id=workspace_id,
+            parent_event_id=parent.event_id,
+        )
+        with self.database.transaction() as unit_of_work:
+            unit_of_work.append_event(parent)
+            unit_of_work.append_event(child)
+        with self.database.transaction() as unit_of_work:
+            restored = unit_of_work.events.get(unit_of_work.connection, child.event_id)
+        self.assertEqual(restored.parent_event_id, parent.event_id)
+
     def test_task_event_sequence_is_unique(self):
         task_id = TaskId.new()
         first = self.make_event(task_id=task_id, sequence=7)
