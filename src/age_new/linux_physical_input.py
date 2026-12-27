@@ -5,8 +5,6 @@ injects, or suppresses input. Any incomplete observation fails closed.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
-from enum import Enum
 import math
 from pathlib import Path
 import threading
