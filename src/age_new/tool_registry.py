@@ -125,6 +125,9 @@ class ToolRegistrySnapshot:
             raise ValueError("snapshot contains duplicate tool names")
         if len(providers) != len(set(providers)):
             raise ValueError("snapshot contains duplicate provider references")
+        for provider_ref, provider in bindings:
+            if provider.provider_ref != provider_ref or not isinstance(provider.provider_version, str) or not provider.provider_version:
+                raise ValueError("snapshot provider identity/version changed after registration")
         if not re.fullmatch(r"[0-9a-f]{64}", self.revision_digest):
             raise ValueError("revision_digest must be a SHA-256 hex digest")
         object.__setattr__(self, "registrations", registrations)
@@ -145,6 +148,13 @@ class ToolRegistrySnapshot:
             if registered_ref == provider_ref:
                 return provider
         raise ToolRegistryError("tool provider is not present in the pinned registry snapshot")
+
+    def resolve_tool_provider(self, tool_name: str) -> ToolProvider:
+        registration = self.resolve_tool(tool_name)
+        provider = self.resolve_provider(registration.provider_ref)
+        if provider.provider_version != registration.provider_version:
+            raise ToolRegistryError("pinned tool provider version no longer matches its registration")
+        return provider
 
     def validate_arguments(self, proposal: ToolCallProposal) -> dict:
         if not isinstance(proposal, ToolCallProposal):
@@ -234,7 +244,14 @@ class ToolRegistry:
                 }
                 for item in registrations
             ]
-            canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+            provider_manifest = [
+                {"provider_ref": name, "provider_version": self._providers[name].provider_version}
+                for name in sorted(self._providers)
+            ]
+            canonical = json.dumps(
+                {"providers": provider_manifest, "tools": payload},
+                sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+            )
             digest = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
             self._snapshot = ToolRegistrySnapshot(registrations, digest, providers)
             return self._snapshot
