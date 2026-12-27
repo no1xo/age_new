@@ -182,7 +182,7 @@ jobs:
       - name: Validate tool registry, durable executor, model history and provider adapters
         env:
           PYTHONPATH: src
-        run: python -m unittest tests.test_tool_registry tests.test_tool_executor tests.test_context_compiler tests.test_model_registry tests.test_openai_compatible_provider tests.test_openai_sdk_provider -v
+        run: python -m unittest tests.test_tool_registry tests.test_tool_executor tests.test_context_compiler tests.test_model_registry tests.test_openai_compatible_provider tests.test_openai_sdk_provider tests.test_age_work_browser_provider -v
 
   inference-routing-validation:
     timeout-minutes: 10
