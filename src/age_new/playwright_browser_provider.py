@@ -55,6 +55,7 @@ class _BrowserSession:
     sequence: int = 0
     observed_raw_url: str | None = None
     navigation_origin: str | None = None
+    unavailable_reason: str | None = None
 
 
 class PlaywrightBrowserProvider:
@@ -131,6 +132,8 @@ class PlaywrightBrowserProvider:
             )
             context.route("**/*", lambda route: self._route_request(route, session))
             page.on("framenavigated", lambda frame: self._on_navigation(session, frame))
+            page.on("close", lambda: self._mark_session_unavailable(session, "page_closed"))
+            page.on("crash", lambda: self._mark_session_unavailable(session, "page_crashed"))
             page.on("popup", lambda popup: popup.close())
             self._sessions[str(session_id)] = session
             return session_id
@@ -177,6 +180,7 @@ class PlaywrightBrowserProvider:
             raise PermissionError("browser session belongs to another execution session")
         if invocation.resource_id != str(session.resource_id):
             raise PermissionError("browser invocation resource does not match the registered session")
+        self._ensure_session_healthy(session)
         tool_name = invocation.tool_name
         if tool_name == "browser_navigate_v1":
             self._validate_current_binding(invocation, session, required=False)
@@ -305,11 +309,23 @@ class PlaywrightBrowserProvider:
 
     def _ensure_browser(self) -> None:
         if self._browser is not None:
-            return
+            try:
+                if self._browser.is_connected():
+                    return
+            except Exception:
+                pass
+            self._browser = None
+            if self._playwright is not None:
+                try:
+                    self._playwright.stop()
+                except Exception:
+                    pass
+                self._playwright = None
         try:
             from playwright.sync_api import sync_playwright
             self._playwright = sync_playwright().start()
             self._browser = self._playwright.chromium.launch(headless=self.headless)
+            self._browser.on("disconnected", self._on_browser_disconnected)
         except Exception as error:
             if self._playwright is not None:
                 try:
@@ -318,6 +334,26 @@ class PlaywrightBrowserProvider:
                     pass
             self._playwright = self._browser = None
             raise PlaywrightUnavailable("Playwright Chromium could not be started") from error
+
+    def _mark_session_unavailable(self, session: _BrowserSession, reason: str) -> None:
+        with self._lock:
+            if session.unavailable_reason is None:
+                session.unavailable_reason = reason
+                session.state.close()
+
+    def _on_browser_disconnected(self) -> None:
+        with self._lock:
+            sessions = tuple(self._sessions.values())
+        for session in sessions:
+            self._mark_session_unavailable(session, "browser_disconnected")
+
+    @staticmethod
+    def _ensure_session_healthy(session: _BrowserSession) -> None:
+        if session.unavailable_reason is not None:
+            raise PlaywrightBrowserError(
+                "browser session is unavailable after " + session.unavailable_reason
+                + "; create a new isolated session instead of replaying the operation"
+            )
 
     def _route_request(self, route, session: _BrowserSession) -> None:
         try:
