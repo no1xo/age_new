@@ -81,7 +81,7 @@ class OperationExecutionEnvelopeTests(unittest.TestCase):
 
     def test_wrong_event_type_and_task_binding_are_rejected(self):
         with self.assertRaisesRegex(OperationEnvelopeIntegrityError, "unexpected type"):
-            OperationExecutionEnvelope(self.record, self.event(event_type="tool.operation_completed"))
+            OperationExecutionEnvelope(self.record, self.event(event_type="task.created"))
         with self.assertRaisesRegex(OperationEnvelopeIntegrityError, "Task binding"):
             OperationExecutionEnvelope(
                 self.record,
