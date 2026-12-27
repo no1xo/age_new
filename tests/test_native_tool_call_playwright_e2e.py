@@ -17,8 +17,9 @@ from age_new.context_compiler import (
     ContextSegment, TokenCount,
 )
 from age_new.domain import (
-    AcceptanceCriterion, AttemptId, ConversationId, ExecutionSessionId,
-    Task, TaskContract, TaskId, TaskState, TabId, WorkflowId, WorkspaceId,
+    AcceptanceCriterion, AgentState, AttemptId, ConversationId,
+    CriterionVerification, ExecutionSessionId, Task, TaskContract, TaskId,
+    TaskState, TabId, VerificationStatus, WorkflowId, WorkspaceId,
 )
 from age_new.domain.contexts import ContextAssembly
 from age_new.domain.events import DomainEvent
@@ -37,6 +38,7 @@ from age_new.playwright_browser_provider import PlaywrightBrowserProvider
 from age_new.resource_lease_manager import ResourceLeaseManager, ResourceLeaseRequest
 from age_new.task_assignment import TaskAssignmentService
 from age_new.task_leases import TaskLeaseManager
+from age_new.task_supervisor import TaskSupervisor
 from age_new.token_usage import TokenUsageRecord, TokenUsageSource
 from age_new.tool_executor import ToolExecutionContext, ToolExecutor
 from age_new.tool_registry import ToolRegistry
@@ -311,6 +313,77 @@ class NativeToolCallPlaywrightE2ETests(unittest.TestCase):
                 self.assertEqual(operations[0].status.value, "succeeded")
                 self.assertTrue(operations[0].policy_decision_ref)
                 self.assertEqual(lease.lease.status.value, "active")
+
+                # Close the same durable Task only after the browser operation has
+                # succeeded and its post-action page state has been independently
+                # observed. The terminal transition remains fenced by the Task lease.
+                verification = CriterionVerification(
+                    "fixture-loaded",
+                    VerificationStatus.PASSED,
+                    (
+                        f"operation:{operations[0].operation_id}",
+                        f"browser-url:{browser._sessions[str(session_id)].page.url}",
+                    ),
+                    "independent-playwright-verifier",
+                    datetime.now(timezone.utc),
+                )
+                finished_at = datetime.now(timezone.utc)
+                with database.transaction() as unit:
+                    current = unit.get_task(task_id)
+                    verified = current.task.with_verification(verification)
+                    verified = verified.reconcile_side_effects()
+                    succeeded = verified.transition(TaskState.SUCCEEDED, at=finished_at)
+                    succeeded_event = DomainEvent.now(
+                        event_type="task.state_changed",
+                        sequence=unit.next_task_event_sequence(task_id),
+                        payload={
+                            "state": succeeded.state.value,
+                            "verification_status": succeeded.verification_status.value,
+                            "side_effects_reconciled": succeeded.side_effects_reconciled,
+                        },
+                        workspace_id=workspace_id,
+                        task_id=task_id,
+                        agent_id=agent.agent.contract.agent_id,
+                        execution_session_id=execution_id,
+                    )
+                    unit.update_task(
+                        succeeded,
+                        succeeded_event,
+                        expected_version=current.version,
+                        lease_id=task_lease.lease_id,
+                        fencing_token=task_lease.fencing_token,
+                        lease_now=finished_at,
+                    )
+
+                # The terminal Task transition has already revoked the Task lease
+                # and its resource leases. An explicit release remains idempotent.
+                released = TaskLeaseManager(database).release(
+                    task_lease.lease_id, task_lease.fencing_token,
+                )
+                self.assertEqual(released.lease.status.value, "revoked")
+
+                # Supervisor consumes the durable terminal event and reconciles
+                # the ACTIVE Agent to DORMANT; duplicate delivery is idempotent.
+                supervisor = TaskSupervisor(database)
+                terminal = supervisor.handle_event(succeeded_event.event_id)
+                duplicate = supervisor.handle_event(succeeded_event.event_id)
+                self.assertEqual(terminal.decision.action.value, "terminal")
+                self.assertFalse(terminal.duplicate)
+                self.assertTrue(duplicate.duplicate)
+
+                with database.transaction() as unit:
+                    final_task = unit.get_task(task_id)
+                    final_agent = unit.get_agent(agent.agent.contract.agent_id)
+                    final_task_lease = unit.get_task_lease(task_lease.lease_id)
+                    final_resource = unit.get_resource_lease(resource.lease.lease_id)
+                self.assertEqual(final_task.task.state, TaskState.SUCCEEDED)
+                self.assertEqual(
+                    final_task.task.verification_status, VerificationStatus.PASSED,
+                )
+                self.assertTrue(final_task.task.side_effects_reconciled)
+                self.assertEqual(final_agent.agent.state, AgentState.DORMANT)
+                self.assertEqual(final_task_lease.lease.status.value, "revoked")
+                self.assertEqual(final_resource.lease.status.value, "revoked")
             finally:
                 browser.close()
 
