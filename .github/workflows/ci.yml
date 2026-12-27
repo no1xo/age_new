@@ -312,7 +312,7 @@ jobs:
       - name: Validate isolated browser sessions and bounded observation contracts
         env:
           PYTHONPATH: src
-        run: python -m unittest tests.test_playwright_browser_provider tests.test_playwright_tool_execution_e2e -v
+        run: python -m unittest tests.test_playwright_browser_provider tests.test_playwright_tool_execution_e2e tests.test_native_tool_call_playwright_e2e -v
 
   cua-driver-desktop-validation:
     timeout-minutes: 30
