@@ -9,7 +9,7 @@ import socket
 from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
-from urllib.request import Request, urlopen
+from urllib.request import HTTPRedirectHandler, Request, build_opener, urlopen
 import ipaddress
 
 from age_new.model_registry import (
@@ -51,6 +51,11 @@ class ProviderHTTPError(ProviderFailure):
         self.status_code = status_code
         self.retryable = status_code in (408, 409, 425, 429) or status_code >= 500
         super().__init__(f"provider endpoint returned HTTP {status_code}")
+
+
+class _NoRedirectHandler(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
 
 
 class ProviderProtocolError(ProviderFailure):
@@ -582,6 +587,52 @@ class OpenAICompatibleProvider:
             raise ProviderTransportError("provider endpoint could not be reached") from None
         except OSError:
             raise ProviderTransportError("provider endpoint could not be reached") from None
+
+    def discover_models(self, *, max_models: int):
+        """Read the endpoint's model inventory; never probes inference capabilities or registers models."""
+        if isinstance(max_models, bool) or not isinstance(max_models, int) or max_models < 1:
+            raise ValueError("max_models must be a positive integer")
+        headers = {"Accept": "application/json"}
+        if self.profile.api_key is not None:
+            headers["Authorization"] = f"Bearer {self.profile.api_key}"
+        http_request = Request(self.profile.models_url, headers=headers, method="GET")
+        try:
+            with build_opener(_NoRedirectHandler).open(
+                http_request, timeout=self.profile.timeout_seconds,
+            ) as response:
+                content_type = response.headers.get("Content-Type", "").split(";", 1)[0].strip().lower()
+                if content_type != "application/json" and not content_type.endswith("+json"):
+                    raise ProviderProtocolError("provider model inventory is not JSON")
+                content_length = response.headers.get("Content-Length")
+                if content_length is not None:
+                    try:
+                        if int(content_length) > self.profile.max_response_bytes:
+                            raise ProviderProtocolError("provider model inventory exceeds configured size limit")
+                    except ValueError:
+                        raise ProviderProtocolError("provider model inventory has invalid Content-Length") from None
+                raw = response.read(self.profile.max_response_bytes + 1)
+                if len(raw) > self.profile.max_response_bytes:
+                    raise ProviderProtocolError("provider model inventory exceeds configured size limit")
+                provider_request_ref = response.headers.get("x-request-id")
+        except HTTPError as exc:
+            raise ProviderHTTPError(exc.code) from None
+        except (TimeoutError, socket.timeout):
+            raise ProviderTransportError("provider model discovery timed out") from None
+        except URLError:
+            raise ProviderTransportError("provider model discovery transport failed") from None
+        except OSError:
+            raise ProviderTransportError("provider model discovery transport failed") from None
+
+        from age_new.provider_discovery import (
+            ProviderDiscoveryProtocolError,
+            parse_provider_model_inventory,
+        )
+        try:
+            return parse_provider_model_inventory(
+                raw, max_models=max_models, provider_request_ref=provider_request_ref,
+            )
+        except ProviderDiscoveryProtocolError as exc:
+            raise ProviderProtocolError(str(exc)) from None
 
     def generate(self, descriptor: ModelDescriptor, request: InferenceRequest) -> InferenceResponse:
         if not isinstance(descriptor, ModelDescriptor) or not isinstance(request, InferenceRequest):
