@@ -340,6 +340,7 @@ class ToolExecutor:
                             sha256(context.approval_reference.encode("utf-8")).hexdigest()
                             if context.approval_reference is not None else None
                         ),
+                        "attempt_id": str(task_lease.attempt_id),
                         "task_lease_id": str(task_lease.lease_id),
                         "task_fencing_token": task_lease.fencing_token,
                         "resource_id": str(resource_id) if resource_id is not None else None,

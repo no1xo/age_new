@@ -22,6 +22,8 @@ from .artifact_catalog import ArtifactCatalog
 from .checkpoint_store import Checkpoint, CheckpointStore
 from .migrations import MIGRATIONS, Migration
 from .operation_journal import (
+    OperationEnvelopeIntegrityError,
+    OperationExecutionEnvelope,
     OperationIntent,
     OperationJournal,
     OperationRecord,
@@ -1142,6 +1144,32 @@ class SQLiteUnitOfWork:
 
     def list_task_operations(self, task_id: TaskId) -> tuple[OperationRecord, ...]:
         return self.operations.list_for_task(self.connection, task_id)
+
+    def get_operation_execution_envelope(
+        self, operation_id: OperationId,
+    ) -> OperationExecutionEnvelope | None:
+        if not isinstance(operation_id, OperationId):
+            raise TypeError("operation_id must be OperationId")
+        operation = self.operations.get(self.connection, operation_id)
+        if operation is None:
+            return None
+        if operation.last_event_sequence is None:
+            raise OperationEnvelopeIntegrityError("operation journal row has no prepared-event sequence")
+        events = self.events.list_for_task(
+            self.connection, operation.task_id,
+            after_sequence=operation.last_event_sequence - 1,
+            limit=1,
+        )
+        if len(events) != 1 or events[0].sequence != operation.last_event_sequence:
+            raise OperationEnvelopeIntegrityError("operation prepared event is missing from the Event Store")
+        envelope = OperationExecutionEnvelope(operation, events[0])
+        task_record = self.get_task(operation.task_id)
+        if task_record is None or envelope.prepared_event.workspace_id != task_record.task.contract.workspace_id:
+            raise OperationEnvelopeIntegrityError(
+                "operation envelope workspace does not match the owning Task"
+            )
+        return envelope
+
 
     def list_unresolved_operations(
         self, *, task_id: TaskId | None = None, limit: int = 100
