@@ -8,6 +8,7 @@ from hashlib import sha256
 import json
 import os
 import hmac
+import platform
 from pathlib import Path
 import re
 import subprocess
@@ -290,18 +291,40 @@ class CuaDriverDesktopProvider:
             raise CuaDesktopProviderError("Cua Driver MCP tool did not return structured JSON: " + name)
         return dict(structured)
 
-    def discover_windows(self, pid: int) -> list[dict[str, object]]:
-        """Trusted host-side discovery; the model cannot choose a process or window."""
-        if isinstance(pid, bool) or not isinstance(pid, int) or not 1 <= pid <= 4_294_967_295:
-            raise ValueError("pid must be a positive 32-bit process identifier")
+    def _resolve_process_identity(self, pid: int) -> tuple[str | None, str | None]:
+        """Resolve the host process identity independently of the model and window list."""
+        if platform.system() == "Linux":
+            try:
+                executable = os.readlink(f"/proc/{pid}/exe")
+                if executable.endswith(" (deleted)"):
+                    raise PermissionError("desktop process executable has been deleted")
+                resolved = str(Path(executable).resolve(strict=True))
+            except (OSError, RuntimeError) as error:
+                raise PermissionError("could not verify the Linux desktop process executable") from error
+            if resolved not in self.allowed_executables:
+                raise PermissionError("process executable is not in the host allowlist")
+            return resolved, None
         apps = self._call("list_apps", {}).get("apps", [])
         app = next((item for item in apps if item.get("pid") == pid and item.get("running") is True), None)
         if app is None or not self._app_is_allowed(app):
             raise PermissionError("process is not an explicitly allowed CUA application")
-        self._approved_processes[pid] = (
-            app.get("launch_path"),
-            app.get("bundle_id"),
-        )
+        launch_path = app.get("launch_path")
+        if isinstance(launch_path, str) and launch_path:
+            try:
+                launch_path = str(Path(launch_path).resolve(strict=True))
+            except (OSError, RuntimeError):
+                launch_path = os.path.realpath(launch_path)
+        else:
+            launch_path = None
+        bundle_id = app.get("bundle_id") if isinstance(app.get("bundle_id"), str) else None
+        return launch_path, bundle_id
+
+    def discover_windows(self, pid: int) -> list[dict[str, object]]:
+        """Trusted host-side discovery; the model cannot choose a process or window."""
+        if isinstance(pid, bool) or not isinstance(pid, int) or not 1 <= pid <= 4_294_967_295:
+            raise ValueError("pid must be a positive 32-bit process identifier")
+        identity = self._resolve_process_identity(pid)
+        self._approved_processes[pid] = identity
         windows = self._call("list_windows", {"pid": pid, "on_screen_only": True}).get("windows", [])
         return [
             {
@@ -345,11 +368,7 @@ class CuaDriverDesktopProvider:
             raise ValueError("session_id must be a 32-character lowercase hex identifier")
         if pid not in self._approved_processes:
             raise PermissionError("process must be discovered and approved by the trusted host first")
-        apps = self._call("list_apps", {}).get("apps", [])
-        app = next((item for item in apps if item.get("pid") == pid and item.get("running") is True), None)
-        if app is None or not self._app_is_allowed(app):
-            raise PermissionError("desktop process identity changed or is no longer allowed")
-        current_identity = (app.get("launch_path"), app.get("bundle_id"))
+        current_identity = self._resolve_process_identity(pid)
         if current_identity != self._approved_processes[pid]:
             raise PermissionError("desktop PID was reused for a different application identity")
         windows = self._call("list_windows", {"pid": pid, "on_screen_only": True}).get("windows", [])

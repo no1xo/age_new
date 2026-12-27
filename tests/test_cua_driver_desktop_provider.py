@@ -131,6 +131,7 @@ class CuaDriverDesktopProviderTests(unittest.TestCase):
             expected_binary_sha256=sha256(Path(sys.executable).read_bytes()).hexdigest(),
         )
         self.runtime = self.runtime_holder["runtime"]
+        self.provider._resolve_process_identity = lambda pid: (str(Path(sys.executable).resolve()), None)
         self.execution = ExecutionSessionId("cua-provider-test-execution")
 
     def tearDown(self):
