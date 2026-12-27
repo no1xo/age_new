@@ -28,7 +28,7 @@ _LABEL_SECRET = re.compile(
     re.IGNORECASE,
 )
 _VALUE_SECRET = re.compile(
-    r"(?:bearer\\s+[A-Za-z0-9._~+/-]{16,}|sk-[A-Za-z0-9_-]{20,}|"
+    r"(?:bearer\s+[A-Za-z0-9._~+/-]{16,}|sk-[A-Za-z0-9_-]{20,}|"
     r"gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,})",
     re.IGNORECASE,
 )
@@ -150,7 +150,7 @@ class CuaDriverDesktopProvider:
 
     @staticmethod
     def _validate_bundle_id(value: str) -> str:
-        if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9-]+(?:\\.[A-Za-z0-9-]+)+", value):
+        if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+", value):
             raise ValueError("allowed macOS bundle IDs must be reverse-domain identifiers")
         return value
 
