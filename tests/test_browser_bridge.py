@@ -281,8 +281,7 @@ class BrowserBridgeContractTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "verified"):
             BrowserActionResult(
                 operation_id=OperationId("operation-1"),
-                operation_id=OperationId("operation-1"),
-            action_id=BrowserActionId("action-1"),
+                action_id=BrowserActionId("action-1"),
                 status=BrowserActionStatus.SUCCEEDED,
                 completed_at=self.now,
                 expected_revision=1,
@@ -291,6 +290,7 @@ class BrowserBridgeContractTests(unittest.TestCase):
                 evidence_ref="evidence://action-1",
             )
         result = BrowserActionResult(
+            operation_id=OperationId("operation-1"),
             action_id=BrowserActionId("action-1"),
             status=BrowserActionStatus.SUCCEEDED,
             completed_at=self.now,
