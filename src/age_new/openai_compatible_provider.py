@@ -165,6 +165,8 @@ class OpenAICompatibleEndpointProfile:
             raise ValueError("this adapter version supports text_generation, tool_calling, streaming, structured_output and vision only")
         if ModelCapability.TEXT_GENERATION not in capabilities:
             raise ValueError("text_generation capability is required")
+        if self.supports_previous_response_id and ModelCapability.TOOL_CALLING not in capabilities:
+            raise ValueError("previous_response_id support requires the tool_calling capability")
         object.__setattr__(self, "capabilities", capabilities)
         if self.api_key is not None and (not isinstance(self.api_key, str) or not self.api_key.strip()):
             raise ValueError("api_key must be non-empty when supplied")
