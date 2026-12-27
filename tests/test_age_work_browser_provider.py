@@ -18,6 +18,7 @@ from age_new.domain import (
 )
 from age_new.domain.ids import OperationId
 from age_new.tool_executor import ToolExecutionNotDispatched, ToolInvocation
+from age_new.tool_registry import ToolRegistry
 
 
 class AgeWorkBrowserProviderTests(unittest.TestCase):
@@ -68,6 +69,21 @@ class AgeWorkBrowserProviderTests(unittest.TestCase):
             policy_decision_id="policy-decision-21", idempotency_key="idempotency-age-work-21",
             approval_reference="approval-age-work-21",
         )
+
+    def test_provider_schema_freezes_under_strict_registry_and_keeps_runtime_tab_validation(self):
+        registry = ToolRegistry()
+        self.provider.register_tools(registry)
+        snapshot = registry.freeze()
+        self.assertEqual(
+            snapshot.resolve_tool("age_work_browser_click_v1").capability,
+            "browser.click",
+        )
+        self.assertEqual(
+            self.provider.resource_id({"tab_id": "chrome-tab-21"}).value,
+            "age-work-browser-tab:chrome-tab-21",
+        )
+        with self.assertRaises(ValueError):
+            self.provider.resource_id({"tab_id": "chrome-tab-invalid"})
 
     def test_provider_dispatches_only_after_authority_guard_and_verifies_new_observation(self):
         calls = []
