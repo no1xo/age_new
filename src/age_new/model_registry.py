@@ -194,7 +194,12 @@ class StructuredOutputSpec:
                         required = node.get("required", [])
                         if not isinstance(properties, dict):
                             raise ValueError("strict object schema properties must be an object")
-                        if not isinstance(required, list) or set(required) != set(properties):
+                        if (
+                            not isinstance(required, list)
+                            or any(not isinstance(item, str) for item in required)
+                            or len(required) != len(set(required))
+                            or set(required) != set(properties)
+                        ):
                             raise ValueError("strict object schemas must require every declared property")
                         if node.get("additionalProperties") is not False:
                             raise ValueError("strict object schemas must set additionalProperties to false")
