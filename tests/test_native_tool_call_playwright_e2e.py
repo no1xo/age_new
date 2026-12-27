@@ -786,7 +786,7 @@ class NativeToolCallPlaywrightE2ETests(unittest.TestCase):
 
             cancellation_registry = TaskCancellationRegistry()
             cancellation_token = cancellation_registry.register(task_id)
-            clock_value = [now]
+            clock_value = [datetime.now(timezone.utc)]
             try:
                 registry = ToolRegistry()
                 browser.register_tools(registry)
@@ -1075,7 +1075,7 @@ class NativeToolCallPlaywrightE2ETests(unittest.TestCase):
 
             cancellation_registry = TaskCancellationRegistry()
             cancellation_token = cancellation_registry.register(task_id)
-            clock_value = [now]
+            clock_value = [datetime.now(timezone.utc)]
             try:
                 registry = ToolRegistry()
                 browser.register_tools(registry)
@@ -1212,7 +1212,7 @@ class NativeToolCallPlaywrightE2ETests(unittest.TestCase):
                         side_effect_guard=side_effect_guard,
                     )
                     registration = snapshot.resolve_tool("browser_navigate_v1")
-                    clock_value[0] = now + timedelta(seconds=registration.timeout_seconds + 1)
+                    clock_value[0] = clock_value[0] + timedelta(seconds=registration.timeout_seconds + 1)
                     return result
 
                 browser.execute = execute_then_expire_deadline
