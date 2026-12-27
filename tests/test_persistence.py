@@ -92,7 +92,7 @@ class SQLitePersistenceTests(unittest.TestCase):
         self.assertIn("last_event_sequence", operation_columns)
         self.assertIn("policy_decision_ref", operation_columns)
         self.assertIsNotNone(sequence_index)
-        self.assertEqual(versions, 18)
+        self.assertEqual(versions, 19)
 
     def test_agent_migration_upgrades_existing_v8_database(self):
         legacy_path = Path(self.temp_dir.name) / "legacy-v8.sqlite3"
@@ -133,7 +133,7 @@ class SQLitePersistenceTests(unittest.TestCase):
                 "SELECT MAX(version) AS version FROM schema_migrations"
             ).fetchone()["version"]
         self.assertIn("agents", tables)
-        self.assertEqual(version, 18)
+        self.assertEqual(version, 19)
 
     def test_task_lease_migration_upgrades_existing_v9_database(self):
         legacy_path = Path(self.temp_dir.name) / "legacy-v9.sqlite3"
@@ -176,12 +176,113 @@ class SQLitePersistenceTests(unittest.TestCase):
         self.assertIn("task_leases", tables)
         self.assertIn("supervisor_inbox", tables)
         self.assertIn("resource_leases", tables)
-        self.assertEqual(version, 18)
+        self.assertEqual(version, 19)
+
+    def test_desktop_resource_kind_migration_preserves_existing_leases(self):
+        legacy_path = Path(self.temp_dir.name) / "legacy-v18.sqlite3"
+        connection = sqlite3.connect(legacy_path, isolation_level=None)
+        timestamp = "2026-01-01T00:00:00+00:00"
+        try:
+            connection.execute(
+                """
+                CREATE TABLE schema_migrations (
+                    version INTEGER PRIMARY KEY,
+                    migration_id TEXT NOT NULL UNIQUE,
+                    checksum TEXT NOT NULL,
+                    applied_at TEXT NOT NULL
+                )
+                """
+            )
+            connection.execute("BEGIN IMMEDIATE")
+            for migration in MIGRATIONS[:18]:
+                for statement in migration.statements:
+                    connection.execute(statement)
+                connection.execute(
+                    "INSERT INTO schema_migrations(version, migration_id, checksum, applied_at) VALUES (?, ?, ?, ?)",
+                    (migration.version, migration.migration_id, migration.checksum, timestamp),
+                )
+            connection.execute(
+                """
+                INSERT INTO tasks (
+                    task_id, workspace_id, state, contract_json, dependencies_json,
+                    verifications_json, side_effects_reconciled, created_at, updated_at, version
+                ) VALUES ('task-1', 'workspace-1', 'Created', '{}', '[]', '[]', 0, ?, ?, 1)
+                """,
+                (timestamp, timestamp),
+            )
+            connection.execute(
+                """
+                INSERT INTO agents (
+                    agent_id, workspace_id, tab_id, conversation_id, state,
+                    capability_refs_json, is_primary, parent_agent_id, created_at, updated_at, version
+                ) VALUES ('agent-1', 'workspace-1', 'tab-1', 'conversation-1', 'dormant',
+                         '[]', 1, NULL, ?, ?, 1)
+                """,
+                (timestamp, timestamp),
+            )
+            connection.execute(
+                """
+                INSERT INTO resource_leases (
+                    lease_id, resource_id, resource_kind, workspace_id, task_id, agent_id,
+                    attempt_id, execution_session_id, access_mode, fencing_token, status,
+                    issued_at, heartbeat_at, expires_at, closed_at, version
+                ) VALUES (
+                    'lease-1', 'browser:tab-1', 'browser_tab', 'workspace-1', 'task-1',
+                    'agent-1', 'attempt-1', 'execution-1', 'exclusive', 1, 'active',
+                    ?, ?, '2026-01-01T00:05:00+00:00', NULL, 1
+                )
+                """,
+                (timestamp, timestamp),
+            )
+            connection.commit()
+        finally:
+            connection.close()
+
+        upgraded = SQLiteDatabase(legacy_path)
+        upgraded.initialize()
+        with upgraded.transaction() as unit_of_work:
+            preserved = unit_of_work.connection.execute(
+                "SELECT resource_kind, resource_id FROM resource_leases WHERE lease_id = 'lease-1'"
+            ).fetchone()
+            self.assertEqual(
+                (preserved["resource_kind"], preserved["resource_id"]),
+                ("browser_tab", "browser:tab-1"),
+            )
+            unit_of_work.connection.execute(
+                """
+                INSERT INTO resource_leases (
+                    lease_id, resource_id, resource_kind, workspace_id, task_id, agent_id,
+                    attempt_id, execution_session_id, access_mode, fencing_token, status,
+                    issued_at, heartbeat_at, expires_at, closed_at, version
+                ) VALUES (
+                    'lease-2', 'desktop:1234:7', 'desktop', 'workspace-1', 'task-1',
+                    'agent-1', 'attempt-1', 'execution-1', 'exclusive', 1, 'active',
+                    ?, ?, '2026-01-01T00:05:00+00:00', NULL, 1
+                )
+                """,
+                (timestamp, timestamp),
+            )
+            indexes = {
+                row["name"] for row in unit_of_work.connection.execute(
+                    "SELECT name FROM sqlite_master WHERE type = 'index' AND name LIKE 'resource_leases_%'"
+                )
+            }
+            triggers = {
+                row["name"] for row in unit_of_work.connection.execute(
+                    "SELECT name FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'resource_lease_conflict_%'"
+                )
+            }
+            version = unit_of_work.connection.execute(
+                "SELECT MAX(version) AS version FROM schema_migrations"
+            ).fetchone()["version"]
+        self.assertEqual(version, 19)
+        self.assertEqual(indexes, {"resource_leases_active_lookup_idx", "resource_leases_owner_idx"})
+        self.assertEqual(triggers, {"resource_lease_conflict_insert", "resource_lease_conflict_update"})
 
     def test_migrations_are_idempotent(self):
         self.database.initialize()
         row = self.query_one("SELECT COUNT(*) AS count FROM schema_migrations")
-        self.assertEqual(row["count"], 18)
+        self.assertEqual(row["count"], 19)
 
     def test_domain_state_event_and_outbox_commit_together(self):
         task_id = TaskId.new()
