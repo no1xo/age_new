@@ -44,9 +44,9 @@ class _FixtureHandler(BaseHTTPRequestHandler):
                      "choices": [], "usage": {"prompt_tokens": 7, "completion_tokens": 4, "total_tokens": 11}},
                 ]
                 encoded = b"".join(
-                    b"data: " + json.dumps(event).encode("utf-8") + b"\\n\\n"
+                    b"data: " + json.dumps(event).encode("utf-8") + b"\n\n"
                     for event in events
-                ) + b"data: [DONE]\\n\\n"
+                ) + b"data: [DONE]\n\n"
             else:
                 completed = {
                     "id": "resp-stream-fixture", "object": "response",
@@ -80,7 +80,7 @@ class _FixtureHandler(BaseHTTPRequestHandler):
                     {"type": "response.completed", "response": completed},
                 ]
                 encoded = b"".join(
-                    b"data: " + json.dumps(event).encode("utf-8") + b"\\n\\n"
+                    b"data: " + json.dumps(event).encode("utf-8") + b"\n\n"
                     for event in events
                 )
             self.send_response(200)
