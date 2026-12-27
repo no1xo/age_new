@@ -478,9 +478,20 @@ class SQLitePersistenceTests(unittest.TestCase):
 
     def test_cross_task_causal_reference_does_not_compare_task_sequences(self):
         workspace_id = WorkspaceId.new()
+        parent_task_id = TaskId.new()
+        parent_history = [
+            DomainEvent.now(
+                event_type="task.parent_history",
+                sequence=sequence,
+                payload={"sequence": sequence},
+                task_id=parent_task_id,
+                workspace_id=workspace_id,
+            )
+            for sequence in range(1, 9)
+        ]
         parent = DomainEvent.now(
-            event_type="task.parent", sequence=1, payload={},
-            task_id=TaskId.new(), workspace_id=workspace_id,
+            event_type="task.parent", sequence=9, payload={},
+            task_id=parent_task_id, workspace_id=workspace_id,
         )
         child = DomainEvent.now(
             event_type="task.child", sequence=1, payload={},
@@ -488,7 +499,8 @@ class SQLitePersistenceTests(unittest.TestCase):
             parent_event_id=parent.event_id,
         )
         with self.database.transaction() as unit_of_work:
-            unit_of_work.append_event(parent)
+            for event in (*parent_history, parent):
+                unit_of_work.append_event(event)
             unit_of_work.append_event(child)
         with self.database.transaction() as unit_of_work:
             restored = unit_of_work.events.get(unit_of_work.connection, child.event_id)
