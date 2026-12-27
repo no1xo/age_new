@@ -199,7 +199,7 @@ class MCPClientRuntime:
             return None
         dump = getattr(value, "model_dump", None)
         if callable(dump):
-            result = dump(mode="json", exclude_none=True)
+            result = dump(mode="json", exclude_none=True, by_alias=True)
         elif isinstance(value, Mapping):
             result = dict(value)
         else:
