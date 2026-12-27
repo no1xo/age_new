@@ -93,7 +93,7 @@ class ToolRegistryTests(unittest.TestCase):
         )
         self.assertEqual(
             snapshot.resource_id_for(proposal),
-            ResourceId("workspace-file:reports/result.txt"),
+            ResourceId("workspace-file:" + sha256(b"reports/result.txt").hexdigest()),
         )
         self.provider.provider_version = "2.2.0"
         with self.assertRaises(ToolRegistryError):
