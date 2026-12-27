@@ -150,7 +150,7 @@ class AgeWorkBrowserProviderTests(unittest.TestCase):
         )
         with self.assertRaises(ToolExecutionNotDispatched) as raised:
             link_provider.execute(
-                self._invocation(),
+                replace(self._invocation(), observation_id="event-link"),
                 before_side_effect=lambda: self.fail("must not authorize"),
                 side_effect_guard=lambda: self.fail("must not enter guard"),
             )
