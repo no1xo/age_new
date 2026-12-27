@@ -82,16 +82,6 @@ class LinuxEvdevPhysicalInputMonitor:
         self._enumerate = device_enumerator
         self._open_device = device_factory
 
-    @staticmethod
-    def _is_physical_sysfs_target(target: Path, devices_root: Path) -> bool:
-        try:
-            resolved = target.resolve(strict=True)
-            root = devices_root.resolve(strict=True)
-            relative = resolved.relative_to(root)
-        except (OSError, RuntimeError, ValueError):
-            return False
-        return "virtual" not in relative.parts
-
     def _refresh_devices(self, now: float, idle_window_seconds: float) -> bool:
         """Refresh open descriptors. Return True if any observation was incomplete."""
         if self._enumerate is None or self._open_device is None:
