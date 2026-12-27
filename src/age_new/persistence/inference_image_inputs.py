@@ -7,7 +7,7 @@ from age_new.artifacts import ArtifactIntegrityError, ArtifactTooLargeError
 from age_new.domain.ids import ArtifactReferenceId
 from age_new.model_registry import ImageInput
 from age_new.persistence.artifact_access import ArtifactAccessDenied, ArtifactReadService
-from age_new.persistence.scope import ScopeRef
+from age_new.domain.graph import ScopeRef
 
 
 class UnsupportedImageMediaType(ValueError):
