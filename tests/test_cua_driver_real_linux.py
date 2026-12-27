@@ -230,19 +230,24 @@ class CuaDriverBoundedMcpLinuxTests(unittest.TestCase):
                     side_effect_guard=_guard,
                 )
             except CuaDesktopProviderError as error:
+                # Unknown outcomes may already have crossed the dispatch
+                # boundary. Never retry; only accept the structured outcome.
                 self.assertIn(getattr(error, "dispatch_outcome", "unknown"), {"not_dispatched", "unknown"})
             else:
-                self.assertEqual(key_result["status"], "dispatched")
-                self.assertEqual(key_result["driver_effect"], "confirmed")
+                self.assertEqual(key_result["status"], "dispatched", key_result)
+                self.assertEqual(key_result["driver_effect"], "confirmed", key_result)
+                # The driver confirms X-server event delivery, not completion
+                # of the GTK application's event handler. Allow the event loop
+                # a bounded settling window, then require the application-level
+                # activation evidence before treating this E2E as successful.
+                state = _wait_for_fixture_submission(state_path, timeout_seconds=2.0)
                 self.assertTrue(
-                    json.loads(Path(state_path).read_text(encoding="utf-8"))["submitted"],
-                    "CUA confirmed Enter dispatch but the GTK fixture did not observe activation",
+                    state.get("submitted") is True,
+                    "CUA confirmed Enter dispatch but GTK did not observe activation "
+                    f"within the bounded wait; driver_result={key_result}; "
+                    f"submitted={state.get('submitted')!r}",
                 )
             self.assertEqual(len(press_calls), 1)
-            self.assertTrue(
-                json.loads(Path(state_path).read_text(encoding="utf-8"))["submitted"],
-                "the GTK application did not observe the virtual Enter key",
-            )
 
             other = subprocess.Popen(
                 ["/usr/bin/xmessage", "-title", "Unapproved CUA Target", "must remain out of scope"],
@@ -301,6 +306,19 @@ def _invocation(provider, execution, tool, arguments, observation=None):
         observation_version=observation["revision"] if observation else None,
         observed_at=datetime.fromisoformat(observation["observed_at"]) if observation else None,
     )
+
+
+def _wait_for_fixture_submission(state_path, *, timeout_seconds):
+    deadline = time.monotonic() + timeout_seconds
+    last_state = {}
+    while True:
+        try:
+            last_state = json.loads(Path(state_path).read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            last_state = {}
+        if last_state.get("submitted") is True or time.monotonic() >= deadline:
+            return last_state
+        time.sleep(0.02)
 
 
 @contextmanager
