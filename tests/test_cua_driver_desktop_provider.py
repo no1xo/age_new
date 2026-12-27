@@ -1,3 +1,4 @@
+import json
 """Deterministic tests for the locally constrained Cua Driver MCP adapter."""
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
