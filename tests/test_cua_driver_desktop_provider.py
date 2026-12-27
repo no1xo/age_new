@@ -516,6 +516,46 @@ class CuaDriverDesktopProviderTests(unittest.TestCase):
             self.provider.resource_id({"session_id": second}),
         )
 
+    def test_provider_close_bounds_total_session_cleanup_and_closes_runtime(self):
+        self.provider.discover_windows(1234)
+        first = self.provider.open_session(
+            self.execution, pid=1234, window_id=7, session_id="1" * 32,
+        )
+        second = self.provider.open_session(
+            self.execution, pid=1234, window_id=7, session_id="2" * 32,
+        )
+        sessions = (self.provider._sessions[first], self.provider._sessions[second])
+        cleanup_time = [0.0]
+        end_session_timeouts = []
+
+        def stalled_end_session(name, arguments, *, timeout_seconds=None, cancellation_check=None):
+            if name == "end_session":
+                end_session_timeouts.append(timeout_seconds)
+                cleanup_time[0] += timeout_seconds
+                raise TimeoutError("fixture simulates a stalled remote cleanup")
+            return self.runtime.call_tool(
+                name, arguments, timeout_seconds=timeout_seconds,
+                cancellation_check=cancellation_check,
+            )
+
+        self.runtime.call_tool = stalled_end_session
+        with patch(
+            "age_new.cua_driver_desktop_provider.time.monotonic",
+            side_effect=lambda: cleanup_time[0],
+        ):
+            self.provider.close()
+
+        self.assertEqual(len(end_session_timeouts), 1)
+        self.assertLessEqual(sum(end_session_timeouts), self.provider.action_timeout_seconds)
+        self.assertTrue(self.runtime.closed)
+        self.assertTrue(all(session.closed for session in sessions))
+        self.assertEqual(self.provider._sessions, {})
+
+    def test_closed_provider_rejects_new_desktop_sessions(self):
+        self.provider.close()
+        with self.assertRaisesRegex(CuaDesktopProviderError, "provider is closed"):
+            self.provider.open_session(self.execution, pid=1234, window_id=7)
+
     def test_macos_bundle_id_is_read_from_the_application_info_plist(self):
         with tempfile.TemporaryDirectory(prefix="age-new-cua-bundle-") as root:
             app = Path(root) / "Example.app"
