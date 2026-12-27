@@ -180,6 +180,7 @@ class MCPServerRegistryTests(unittest.TestCase):
                 timeout_seconds=5,
             )
             binding = snapshot.bind_tool(runtime, "local", descriptor, policy)
+            self.assertEqual(binding.provider.server_config_digest, snapshot.resolve_server("local").config_digest)
             tool_registry = ToolRegistry()
             tool_registry.register_provider(binding.provider)
             tool_registry.register_tool(binding.registration)
