@@ -355,11 +355,12 @@ class NativeToolCallPlaywrightE2ETests(unittest.TestCase):
                         lease_now=finished_at,
                     )
 
-                # Releasing the Task lease atomically revokes its resource leases.
+                # The terminal Task transition has already revoked the Task lease
+                # and its resource leases. An explicit release remains idempotent.
                 released = TaskLeaseManager(database).release(
                     task_lease.lease_id, task_lease.fencing_token,
                 )
-                self.assertEqual(released.lease.status.value, "released")
+                self.assertEqual(released.lease.status.value, "revoked")
 
                 # Supervisor consumes the durable terminal event and reconciles
                 # the ACTIVE Agent to DORMANT; duplicate delivery is idempotent.
@@ -381,7 +382,7 @@ class NativeToolCallPlaywrightE2ETests(unittest.TestCase):
                 )
                 self.assertTrue(final_task.task.side_effects_reconciled)
                 self.assertEqual(final_agent.agent.state, AgentState.DORMANT)
-                self.assertEqual(final_task_lease.lease.status.value, "released")
+                self.assertEqual(final_task_lease.lease.status.value, "revoked")
                 self.assertEqual(final_resource.lease.status.value, "revoked")
             finally:
                 browser.close()
