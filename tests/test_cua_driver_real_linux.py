@@ -18,6 +18,7 @@ from age_new.cua_driver_desktop_provider import CuaDriverDesktopProvider
 
 _GTK_FIXTURE = r'''
 import gi
+import os
 gi.require_version("Gtk", "3.0")
 from gi.repository import Gtk
 window = Gtk.Window(title="Age New CUA Fixture")
@@ -27,15 +28,21 @@ box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
 label = Gtk.Label(label="Count: 0")
 button = Gtk.Button(label="Increment")
 state = {"count": 0}
+state_path = os.environ["AGE_NEW_CUA_FIXTURE_STATE"]
+def publish_state():
+    with open(state_path, "w", encoding="utf-8") as stream:
+        stream.write(str(state["count"]))
 def increment(_button):
     state["count"] += 1
     label.set_text("Count: " + str(state["count"]))
+    publish_state()
 button.connect("clicked", increment)
 box.pack_start(label, True, True, 0)
 box.pack_start(button, True, True, 0)
 window.add(box)
 window.connect("destroy", Gtk.main_quit)
 window.show_all()
+publish_state()
 Gtk.main()
 '''
 
@@ -65,15 +72,19 @@ class CuaDriverBoundedMcpLinuxTests(unittest.TestCase):
             )
             existing_data_dirs = os.environ.get("XDG_DATA_DIRS", "/usr/local/share:/usr/share")
             xdg_data_dirs = xdg_data_home + os.pathsep + existing_data_dirs
-            with patch.dict(os.environ, {"XDG_DATA_DIRS": xdg_data_dirs}):
-                self._run_bounded_fixture()
+            state_path = str(Path(xdg_data_home) / "gtk-state.txt")
+            with patch.dict(os.environ, {
+                "XDG_DATA_DIRS": xdg_data_dirs,
+                "AGE_NEW_CUA_FIXTURE_STATE": state_path,
+            }):
+                self._run_bounded_fixture(state_path)
 
-    def _run_bounded_fixture(self):
+    def _run_bounded_fixture(self, state_path):
         app = subprocess.Popen(
             ["/usr/bin/python3", "-c", _GTK_FIXTURE],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
-            env={**os.environ, "GTK_A11Y": "1"},
+            env={**os.environ, "GTK_A11Y": "1", "AGE_NEW_CUA_FIXTURE_STATE": state_path},
         )
         other = None
         provider = CuaDriverDesktopProvider(
@@ -154,11 +165,17 @@ class CuaDriverBoundedMcpLinuxTests(unittest.TestCase):
                 before_side_effect=lambda: None,
                 side_effect_guard=lambda: _guard(),
             )
-            self.assertTrue(result["verified_change"], result)
-            self.assertTrue(
-                any("Count: 1" in item["label"] for item in result["observation"]["elements"]),
-                result["observation"]["elements"],
-            )
+            self.assertEqual(result["action"], "click")
+            self.assertEqual(result["status"], "dispatched")
+            actual_count = Path(state_path).read_text(encoding="utf-8")
+            if result["verified_change"]:
+                self.assertEqual(actual_count, "1", result)
+            else:
+                # GitHub-hosted Xvfb cannot hot-add the uinput pointer that
+                # GTK/XInput2 needs for a true background click. CUA must
+                # report that route as unverifiable, never as a verified click.
+                self.assertEqual(result["driver_effect"], "unverifiable", result)
+                self.assertEqual(actual_count, "0", result)
 
             other = subprocess.Popen(
                 ["/usr/bin/xmessage", "-title", "Unapproved CUA Target", "must remain out of scope"],
