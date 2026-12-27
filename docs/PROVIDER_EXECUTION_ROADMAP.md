@@ -120,6 +120,14 @@ PR #184 completed the provider-neutral `ToolCallResult`/`ToolCallRound` round-tr
 
 ### Phase 4 — Playwright Browser Adapter
 
+**Current implementation slice (PR pending CI)**
+- Adds the exact-pinned optional Python dependency `playwright==1.66.1`; the default installation remains browser-free.
+- Adds an isolated Chromium provider. Every Age New browser session owns a fresh Playwright BrowserContext and one page; the adapter has no CDP attach path and cannot take over the user's Age Work Chrome session.
+- Applies an explicit HTTP(S) origin allowlist to every routed request, blocks service workers and popups, disables downloads, and rejects cross-origin navigation from an established page.
+- Registers bounded `browser_navigate_v1` and `browser_inspect_v1` tools through the existing ToolRegistry/ToolProvider contract. Browser resource identity is stable per session and uses the existing `BROWSER_TAB` resource lease kind.
+- Returns bounded, sanitized interactive-element observations using the existing BrowserObservation/BrowserSessionState freshness contract. The ToolInvocation now carries trusted execution-session and observation metadata so an adapter can verify the Task context against the exact browser session/page revision.
+- This is the isolated session + navigation/inspection slice only. Click/fill/submit, downloads/screenshots as artifacts, durable session recovery/reconciliation, and the complete Task → ToolExecutor → PolicyRuntime → Playwright end-to-end acceptance gate remain open. Browser session state is currently process-local; a lost browser process is not automatically recreated or replayed.
+
 **Scope**
 - Implement Playwright as a first-class Browser/Application execution adapter using the existing execution session, resource lease, operation and policy contracts.
 - Support capability discovery, isolated browser context/session lifecycle, observation, bounded UI operations, cancellation, inspection and cleanup.
@@ -199,6 +207,6 @@ PR #184 completed the provider-neutral `ToolCallResult`/`ToolCallRound` round-tr
 
 - Phase 1 is complete. The bounded HTTP and optional official SDK adapters support non-streaming text generation, native tool-call proposal normalization, streaming, structured output and artifact-backed vision input. Streaming was merged in PR #170 and verified by post-merge CI #810; structured output in PR #172 and post-merge CI #820; vision in PR #176 and post-merge CI #826. Read-only model inventory and optional untrusted capability metadata discovery were merged in PR #178 and verified by post-merge CI #830. Deterministic capability-aware routing was merged in PR #179 and verified by post-merge CI #831. All required validation used GitHub-hosted runners and local/loopback fixtures; no paid/live provider was invoked. Native tool-call proposals are now executed only through Phase 2's shared Tool Registry/Executor and Policy Runtime boundary; MCP transport/provider binding remains Phase 3.
 - The shared Tool Registry/Executor is implemented for native model tool calls and the bounded MCP provider path; remote MCP server qualification and distributed server-side fencing/reconciliation remain outside the proven local-fixture boundary.
-- Production Playwright and Cua Driver adapters are not yet wired to Task Runtime.
+- Playwright Phase 4 has an initial isolated-session/navigation/inspection provider slice; the full ToolExecutor/PolicyRuntime/journal E2E and action/recovery gates remain open. Cua Driver is not yet integrated.
 - Age Work Task-bound command handoff remains unimplemented; existing observation and Context lifecycle integration is preserved.
 - Cua Driver release, license, platform-specific behavior and GitHub-hosted E2E feasibility must be verified in Phase 5 before pinning a dependency.
