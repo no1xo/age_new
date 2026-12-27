@@ -272,6 +272,7 @@ class MCPToolProvider:
             raise TypeError("invocation must be ToolInvocation")
         if (
             invocation.tool_name != self.definition_name
+            or invocation.tool_version != self.policy.tool_version
             or invocation.provider_ref != self.provider_ref
             or invocation.provider_version != self.provider_version
         ):
@@ -280,6 +281,8 @@ class MCPToolProvider:
         if not isinstance(arguments, dict):
             raise TypeError("MCP invocation arguments must be a JSON object")
         arguments_json = _canonical_json(arguments)
+        if len(arguments_json.encode("utf-8")) > self.policy.max_argument_bytes:
+            raise ValueError("MCP invocation arguments exceed the locally registered byte limit")
         if hashlib.sha256(arguments_json.encode("utf-8")).hexdigest() != invocation.arguments_sha256:
             raise ValueError("MCP invocation arguments digest does not match the validated payload")
         expected_resource = self.resource_id(invocation.arguments)
