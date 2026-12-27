@@ -71,7 +71,7 @@ int main(int argc, char **argv) {
                 "expires_after": "1h",
                 "idle_timeout": "5m",
                 "allow": {"tools": [
-                    "start_session", "end_session", "list_apps", "list_windows",
+                    "start_session", "end_session", "list_windows",
                     "get_window_state", "click",
                 ]},
                 "resources": {
