@@ -93,7 +93,7 @@ class OpenAISDKProviderTests(unittest.TestCase):
             '{"result":{"value":9},"result_ref":"' + result_ref + '"}',
             result_ref,
         )
-        history = ToolCallRound("Using lookup.", (proposal,), (result,))
+        history = ToolCallRound("Using lookup.", (proposal,), (result,), "resp-sdk-history")
         return InferenceRequest(
             "sdk-history-request", self.model.model_id, self.context, 128,
             required_capabilities=(ModelCapability.TEXT_GENERATION, ModelCapability.TOOL_CALLING),
@@ -120,17 +120,16 @@ class OpenAISDKProviderTests(unittest.TestCase):
             self.profile(
                 OpenAICompatibleAPI.RESPONSES,
                 capabilities=(ModelCapability.TEXT_GENERATION, ModelCapability.TOOL_CALLING),
+                supports_previous_response_id=True,
             ),
             client=self.client,
         )
         provider._invoke(self.model, self._tool_history_request(), 30.0)
         items = self.responses.kwargs["input"]
-        self.assertEqual(items[1]["role"], "assistant")
-        self.assertEqual(items[2]["type"], "function_call")
-        self.assertEqual(items[2]["call_id"], "call-sdk-history")
-        self.assertEqual(items[3]["type"], "function_call_output")
-        self.assertEqual(items[3]["call_id"], "call-sdk-history")
-        self.assertIn('"result_ref":"sha256:' + "c" * 64, items[3]["output"])
+        self.assertEqual(self.responses.kwargs["previous_response_id"], "resp-sdk-history")
+        self.assertEqual(items[0]["type"], "function_call_output")
+        self.assertEqual(items[0]["call_id"], "call-sdk-history")
+        self.assertIn('"result_ref":"sha256:' + "c" * 64, items[0]["output"])
 
     def test_official_sdk_client_is_used_through_canonical_dispatcher(self):
         provider = OpenAISDKProvider("sdk-provider", self.profile(), client=self.client)
