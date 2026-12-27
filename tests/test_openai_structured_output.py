@@ -280,6 +280,7 @@ class StructuredOutputProviderTests(unittest.TestCase):
     def test_validator_rejects_invalid_schema_and_instance(self):
         invalid = StructuredOutputSpec.from_schema(
             "bad_schema", {"type": "object", "properties": {"x": {"type": "not-a-type"}}},
+            strict=False,
         )
         with self.assertRaises(StructuredOutputValidationError):
             validate_schema(invalid)
