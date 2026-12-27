@@ -288,14 +288,15 @@ class OpenAICompatibleProvider:
         data_lines: list[str] = []
         while True:
             self._check_stream_liveness(request)
-            line = response.readline()
+            remaining = self.profile.max_response_bytes - total_bytes
+            line = response.readline(remaining + 1)
             if not line:
                 if data_lines:
                     yield "\n".join(data_lines)
                 return
-            total_bytes += len(line)
-            if total_bytes > self.profile.max_response_bytes:
+            if len(line) > remaining:
                 raise ProviderProtocolError("provider stream exceeds configured size limit")
+            total_bytes += len(line)
             try:
                 decoded = line.decode("utf-8")
             except UnicodeDecodeError:
