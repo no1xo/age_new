@@ -50,6 +50,7 @@ class ArtifactImageInputResolver:
         # or catalog metadata are returned to the inference caller.
         with self.reader.open_verified(
             connection, reference_id, principal_scope=principal_scope,
+            max_bytes=self.max_image_bytes,
         ) as stream:
             reference = self.reader.catalog.get_reference(connection, reference_id)
             if reference is None:
