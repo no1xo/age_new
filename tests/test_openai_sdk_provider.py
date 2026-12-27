@@ -94,8 +94,15 @@ class OpenAISDKProviderTests(unittest.TestCase):
             result_ref,
         )
         history = ToolCallRound("Using lookup.", (proposal,), (result,), "resp-sdk-history")
+        history_text = history.budget_text()
+        history_context = replace(
+            self.context,
+            input_tokens=self.context.input_tokens + 1,
+            supplemental_input_tokens=1,
+            supplemental_input_sha256=sha256(history_text.encode("utf-8")).hexdigest(),
+        )
         return InferenceRequest(
-            "sdk-history-request", self.model.model_id, self.context, 128,
+            "sdk-history-request", self.model.model_id, history_context, 128,
             required_capabilities=(ModelCapability.TEXT_GENERATION, ModelCapability.TOOL_CALLING),
             tools=(tool,), tool_history=(history,),
         )
