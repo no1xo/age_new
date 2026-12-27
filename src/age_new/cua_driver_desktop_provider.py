@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 from hashlib import sha256
 import json
 import re
-from threading import RLock, Thread
+from threading import Event, RLock, Thread
 from uuid import uuid4
 
 from age_new.domain.ids import ExecutionSessionId, ResourceId
@@ -53,7 +53,7 @@ class _DesktopSession:
     session_id: str
     execution_session_id: ExecutionSessionId
     pid: int
-    window_id: str
+    window_id: object
     driver_session: str
     resource_id: ResourceId
     current: _DesktopObservation | None = None
@@ -64,8 +64,9 @@ class _AsyncDriverRuntime:
     """Own one Cua SDK instance on a dedicated event loop and thread."""
 
     def __init__(self, driver_factory) -> None:
+        self._closed = False
         self._loop = asyncio.new_event_loop()
-        self._ready = __import__("threading").Event()
+        self._ready = Event()
         self._thread = Thread(target=self._serve, name="age-new-cua-driver", daemon=True)
         self._thread.start()
         if not self._ready.wait(timeout=5):
@@ -73,7 +74,6 @@ class _AsyncDriverRuntime:
         async def create():
             return driver_factory()
         self.driver = self.run(create(), timeout=30)
-        self._closed = False
         self._lock = RLock()
 
     def _serve(self) -> None:
@@ -82,7 +82,7 @@ class _AsyncDriverRuntime:
         self._loop.run_forever()
 
     def run(self, awaitable, *, timeout: float):
-        if self._closed if hasattr(self, "_closed") else False:
+        if self._closed:
             raise CuaDriverUnavailable("Cua Driver runtime is closed")
         future = asyncio.run_coroutine_threadsafe(awaitable, self._loop)
         try:
@@ -175,7 +175,7 @@ class CuaDriverDesktopProvider:
             timeout=self.action_timeout_seconds,
         )
         return [
-            {"window_id": str(item.window_id), "title": str(item.title)[:200]}
+            {"window_id": item.window_id, "title": str(item.title)[:200]}
             for item in (result.windows or [])
             if getattr(item, "window_id", None) is not None
         ]
@@ -192,8 +192,11 @@ class CuaDriverDesktopProvider:
             raise TypeError("execution_session_id must be ExecutionSessionId")
         if isinstance(pid, bool) or not isinstance(pid, int) or pid < 1:
             raise ValueError("pid must be a positive process identifier")
-        if not isinstance(window_id, str) or not window_id or len(window_id) > 256:
-            raise ValueError("window_id must be a bounded non-empty string")
+        if not (
+            isinstance(window_id, str) and window_id and len(window_id) <= 256
+            or isinstance(window_id, int) and not isinstance(window_id, bool) and window_id > 0
+        ):
+            raise ValueError("window_id must be a positive integer or bounded non-empty string")
         session_id = session_id or uuid4().hex
         if not isinstance(session_id, str) or not re.fullmatch(r"[a-f0-9]{32}", session_id):
             raise ValueError("session_id must be a 32-character lowercase hex identifier")
@@ -264,8 +267,6 @@ class CuaDriverDesktopProvider:
         if session.closed:
             raise DesktopSessionError("desktop session is closed")
         if invocation.tool_name == "desktop_inspect_v1":
-            self._validate_binding(invocation, session)
-            self._check_expected(invocation, session)
             return self._observe(session)
         if invocation.tool_name == "desktop_click_v1":
             return self._click(invocation, session, side_effect_guard)
@@ -273,20 +274,23 @@ class CuaDriverDesktopProvider:
 
     def register_tools(self, registry: ToolRegistry) -> None:
         registry.register_provider(self)
-        common = {
+        inspect = {
+            "type": "object",
+            "properties": {"session_id": {"type": "string", "minLength": 32, "maxLength": 32}},
+            "required": ["session_id"],
+            "additionalProperties": False,
+        }
+        click = {
             "type": "object",
             "properties": {
                 "session_id": {"type": "string", "minLength": 32, "maxLength": 32},
                 "expected_revision": {"type": "integer", "minimum": 1},
                 "expected_snapshot_hash": {"type": "string", "minLength": 64, "maxLength": 64},
+                "target_ref": {"type": "string", "minLength": 6, "maxLength": 16},
             },
-            "required": ["session_id", "expected_revision", "expected_snapshot_hash"],
+            "required": ["session_id", "expected_revision", "expected_snapshot_hash", "target_ref"],
             "additionalProperties": False,
         }
-        inspect = json.loads(json.dumps(common))
-        click = json.loads(json.dumps(common))
-        click["properties"]["target_ref"] = {"type": "string", "minLength": 6, "maxLength": 16}
-        click["required"].append("target_ref")
         for name, schema, capability, action, side_effect, approval in (
             ("desktop_inspect_v1", inspect, "desktop.inspect", "inspect", False, False),
             ("desktop_click_v1", click, "desktop.click", "click", True, True),
@@ -325,7 +329,7 @@ class CuaDriverDesktopProvider:
         with side_effect_guard():
             if invocation.is_cancelled():
                 raise TimeoutError("desktop operation was cancelled before input delivery")
-            self._runtime.run(
+            action_result = self._runtime.run(
                 self._runtime.driver.click(sdk["ClickInput"](
                     target=sdk["ActionTarget"].WINDOW(pid=session.pid, window_id=session.window_id),
                     position=sdk["ClickPosition"].ELEMENT(element_token=token),
@@ -336,12 +340,16 @@ class CuaDriverDesktopProvider:
                 )),
                 timeout=self._remaining(invocation),
             )
+        effect = getattr(action_result, "effect", None)
+        if str(effect).lower().endswith("refused"):
+            raise PermissionError("Cua Driver refused the desktop action")
         if invocation.is_cancelled():
             raise TimeoutError("desktop operation was cancelled after input delivery")
         observed = self._observe(session)
         return {
             "action": "click",
             "status": "delivered",
+            "driver_effect": str(effect) if effect is not None else "unreported",
             "verified_change": observed["snapshot_hash"] != current.snapshot_hash,
             "observation": observed,
             "evidence_ref": "cua-observation:" + observed["observation_id"],
