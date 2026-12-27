@@ -321,7 +321,7 @@ class OpenAICompatibleProviderTests(unittest.TestCase):
         self.server.response_body = json.dumps({
             "id": "resp-tool-1", "status": "completed",
             "output": [{
-                "type": "function_call", "call_id": "call_resp_1",
+                "id": "fc_resp_item_1", "type": "function_call", "call_id": "call_resp_1",
                 "name": "lookup", "arguments": "{\"item\":\"book\"}",
             }],
             "usage": {"input_tokens": 10, "output_tokens": 3},
@@ -342,6 +342,7 @@ class OpenAICompatibleProviderTests(unittest.TestCase):
         self.assertEqual(sent["tools"][0]["name"], "lookup")
         self.assertEqual(result.tool_calls[0].call_id, "call_resp_1")
         self.assertEqual(result.tool_calls[0].arguments_json, '{"item":"book"}')
+        self.assertEqual(result.tool_calls[0].provider_item_ref, "fc_resp_item_1")
 
     def _streaming_model(self):
         return ModelDescriptor(
