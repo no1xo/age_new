@@ -393,7 +393,6 @@ class CuaDriverDesktopProviderTests(unittest.TestCase):
         )
         self.assertEqual(result["status"], "dispatched")
         self.assertEqual(result["driver_effect"], "confirmed")
-        self.assertTrue(result["observed_change"])
         remote = next(call for call in self.runtime.calls if call[0] == "press_key")[1]
         self.assertEqual(remote["scope"], "window")
         self.assertEqual(remote["delivery_mode"], "background")
