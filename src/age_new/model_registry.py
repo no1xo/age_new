@@ -528,6 +528,21 @@ class InferenceDispatcher:
         if request.deadline_at is not None and now >= request.deadline_at:
             raise InferenceCancelled("inference deadline has expired")
 
+    @staticmethod
+    def _validate_usage_budget(
+        descriptor: ModelDescriptor,
+        request: InferenceRequest,
+        usage: TokenUsageRecord,
+    ) -> None:
+        input_budget = request.context.available_input_tokens + request.image_token_budget
+        if usage.input_tokens > input_budget:
+            raise ValueError("provider-reported input usage exceeds the reserved text and image budget")
+        if (
+            usage.input_tokens + usage.output_tokens + request.context.safety_margin_tokens
+            > descriptor.context_window_tokens
+        ):
+            raise ValueError("provider-reported token usage exceeds the model context window")
+
     def dispatch(self, request: InferenceRequest) -> InferenceResponse:
         if not isinstance(request, InferenceRequest):
             raise TypeError("request must be InferenceRequest")
@@ -576,6 +591,7 @@ class InferenceDispatcher:
             raise ValueError("provider usage identity does not match the submitted request")
         if response.usage.output_tokens > request.max_output_tokens:
             raise ValueError("provider-reported output usage exceeds the requested output limit")
+        self._validate_usage_budget(descriptor, request, response.usage)
         if request.structured_output is not None:
             if response.structured_output is None:
                 raise ValueError("provider omitted the requested structured output")
@@ -646,6 +662,7 @@ class InferenceDispatcher:
                         raise ValueError("provider stream usage identity does not match the submitted request")
                     if event.usage.output_tokens > request.max_output_tokens:
                         raise ValueError("provider-reported output usage exceeds the requested output limit")
+                    self._validate_usage_budget(descriptor, request, event.usage)
                     completed = True
                 yield event
             if not completed:
