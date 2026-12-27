@@ -872,9 +872,14 @@ class CuaDriverDesktopProvider:
         key = invocation.arguments.get("key")
         if not isinstance(key, str) or not _KEY_NAME_PATTERN.fullmatch(key):
             raise ValueError("desktop key is outside the bounded key vocabulary")
-        modifiers = invocation.arguments.get("modifiers", [])
-        if not isinstance(modifiers, list) or len(modifiers) > 2 or len(set(modifiers)) != len(modifiers):
-            raise ValueError("desktop key modifiers must be a unique bounded list")
+        raw_modifiers = invocation.arguments.get("modifiers", ())
+        if (
+            not isinstance(raw_modifiers, (list, tuple))
+            or len(raw_modifiers) > 2
+            or len(set(raw_modifiers)) != len(raw_modifiers)
+        ):
+            raise ValueError("desktop key modifiers must be a unique bounded sequence")
+        modifiers = tuple(raw_modifiers)
         if any(modifier not in {"primary", "shift"} for modifier in modifiers):
             raise ValueError("only primary and shift modifiers are allowed")
         lowered_key = key.lower()
@@ -944,7 +949,7 @@ class CuaDriverDesktopProvider:
             "status": "dispatched",
             "driver_effect": "confirmed",
             "key": key,
-            "modifiers": modifiers,
+            "modifiers": list(modifiers),
             "observation": observed,
             "evidence_ref": "cua-observation:" + observed["observation_id"],
         }
