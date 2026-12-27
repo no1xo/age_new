@@ -12,6 +12,7 @@ from age_new.domain import (
     ExecutionSessionId, ResourceAccessMode, ResourceId, ResourceKind,
     Task, TaskContract, TaskId, TaskState, TabId, WorkspaceId,
 )
+from age_new.domain.resource_leases import CHROMIUM_BROWSER_RESOURCE_ID
 from age_new.persistence import SQLiteDatabase
 from age_new.local_file_adapter import LocalWorkspaceFileAdapter
 from age_new.resource_lease_manager import (
@@ -103,6 +104,18 @@ class ResourceLeaseManagerTests(unittest.TestCase):
             request,
             ttl_seconds=ttl,
         )
+
+    def test_chromium_browser_resource_is_exclusive_across_age_work_and_cua(self):
+        age_work_task = self.assigned_task("age-work-chromium")
+        cua_task = self.assigned_task("cua-chromium")
+        shared_request = self.request(
+            CHROMIUM_BROWSER_RESOURCE_ID.value,
+            ResourceAccessMode.EXCLUSIVE,
+            ResourceKind.DESKTOP,
+        )
+        self.acquire(age_work_task, shared_request)
+        with self.assertRaises(ResourceLeaseConflict):
+            self.acquire(cua_task, shared_request)
 
     def test_publication_guard_orders_file_publish_before_concurrent_lease_release(self):
         assignment = self.assigned_task("publication-fence")
