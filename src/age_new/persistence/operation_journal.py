@@ -104,7 +104,6 @@ class OperationExecutionEnvelope:
         payload = self.prepared_event.payload
         expected = {
             "operation_id": str(self.operation.operation_id),
-            "attempt_id": str(self.operation.attempt_id),
             "idempotency_key": self.operation.idempotency_key,
             "arguments_sha256": self.operation.request_hash,
             "policy_decision_ref": self.operation.policy_decision_ref,
@@ -114,6 +113,9 @@ class OperationExecutionEnvelope:
                 raise OperationEnvelopeIntegrityError(
                     "operation envelope does not match journal field: " + field_name
                 )
+        payload_attempt_id = payload.get("attempt_id")
+        if payload_attempt_id is not None and payload_attempt_id != str(self.operation.attempt_id):
+            raise OperationEnvelopeIntegrityError("operation envelope attempt binding does not match journal")
         tool_name = payload.get("tool_name")
         tool_version = payload.get("tool_version")
         if not isinstance(tool_name, str) or not isinstance(tool_version, str):

@@ -278,7 +278,7 @@ class CuaDriverToolExecutionE2ETests(unittest.TestCase):
                 self.assertTrue(all(item.status is OperationStatus.SUCCEEDED for item in operations))
                 self.assertIsNotNone(execution_envelope)
                 self.assertEqual(execution_envelope.operation, click_operation)
-                self.assertEqual(execution_envelope.event_sequence, click_operation.last_event_sequence)
+                self.assertLessEqual(execution_envelope.event_sequence, click_operation.last_event_sequence)
                 envelope = execution_envelope.payload
                 click_registration = snapshot.resolve_tool("desktop_click_v1")
                 self.assertEqual(envelope["arguments_sha256"], click_operation.request_hash)

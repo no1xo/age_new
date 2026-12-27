@@ -1153,15 +1153,13 @@ class SQLiteUnitOfWork:
         operation = self.operations.get(self.connection, operation_id)
         if operation is None:
             return None
-        if operation.last_event_sequence is None:
-            raise OperationEnvelopeIntegrityError("operation journal row has no prepared-event sequence")
-        events = self.events.list_for_task(
-            self.connection, operation.task_id,
-            after_sequence=operation.last_event_sequence - 1,
-            limit=1,
+        events = self.events.list_tool_operation_prepared(
+            self.connection, operation.task_id, str(operation_id),
         )
-        if len(events) != 1 or events[0].sequence != operation.last_event_sequence:
-            raise OperationEnvelopeIntegrityError("operation prepared event is missing from the Event Store")
+        if len(events) != 1:
+            raise OperationEnvelopeIntegrityError(
+                "operation must have exactly one matching tool.operation_prepared event"
+            )
         envelope = OperationExecutionEnvelope(operation, events[0])
         task_record = self.get_task(operation.task_id)
         if task_record is None or envelope.prepared_event.workspace_id != task_record.task.contract.workspace_id:
