@@ -8,7 +8,7 @@ from age_new.domain.ids import ModelId
 from age_new.model_registry import (
     InferenceDispatcher, InferenceRequest, InferenceStreamEventType, ModelCapability, ModelDescriptor,
     ModelModality, ModelRegistry, ProviderRegistry,
-    ToolCallProposal, ToolCallResult, ToolCallRound, ToolDefinition,
+    ToolCallProposal, ToolCallResult, ToolCallRound, ToolDefinition, inference_context_sha256,
 )
 from age_new.openai_compatible_provider import (
     OpenAICompatibleAPI, OpenAICompatibleEndpointProfile,
@@ -96,7 +96,10 @@ class OpenAISDKProviderTests(unittest.TestCase):
             '{"result":{"value":9},"result_ref":"' + result_ref + '"}',
             result_ref,
         )
-        history = ToolCallRound("Using lookup.", (proposal,), (result,), "resp-sdk-history")
+        history = ToolCallRound(
+            "Using lookup.", (proposal,), (result,), "resp-sdk-history",
+            inference_context_sha256(self.context),
+        )
         history_text = history.budget_text()
         history_context = replace(
             self.context,
