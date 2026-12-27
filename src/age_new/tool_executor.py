@@ -42,9 +42,15 @@ from age_new.tool_registry import ToolRegistrySnapshot
 class ToolExecutionError(RuntimeError):
     """A tool call failed or could not be safely finalized."""
 
-    def __init__(self, operation_id: OperationId, status: OperationStatus) -> None:
+    def __init__(
+        self,
+        operation_id: OperationId,
+        status: OperationStatus,
+        error_code: str | None = None,
+    ) -> None:
         self.operation_id = operation_id
         self.status = status
+        self.error_code = error_code
         super().__init__(f"tool operation {operation_id} ended in state {status.value}")
 
 
@@ -495,7 +501,7 @@ class ToolExecutor:
                 # Leave the durable operation prepared for reconciliation if
                 # completion itself cannot be committed.
                 pass
-            raise ToolExecutionError(operation.operation_id, status) from None
+            raise ToolExecutionError(operation.operation_id, status, type(error).__name__) from None
 
     @staticmethod
     def _validate_existing_identity(
