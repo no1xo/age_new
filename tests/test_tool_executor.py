@@ -1,4 +1,5 @@
 """End-to-end policy-bound tool execution against local durable primitives."""
+from dataclasses import replace
 from datetime import datetime, timezone
 from hashlib import sha256
 import tempfile
@@ -256,6 +257,30 @@ class ToolExecutorTests(unittest.TestCase):
             self.assertEqual(replay.operation_id, result.operation_id)
             self.assertEqual(provider.calls, 1)
             self.assertEqual(provider.effects, 1)
+
+    def test_cancellation_before_provider_invocation_is_recorded_as_failed(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            provider = _WorkspaceWriter()
+            executor, provider, context, database = self._runtime(
+                Path(temporary), provider,
+            )
+            cancelled_context = replace(
+                context, cancellation_check=lambda: True,
+            )
+            proposal = ToolCallProposal(
+                "call-tool-cancelled", "workspace_write_v1",
+                '{"path":"result.txt","content":"cancelled"}',
+            )
+            with self.assertRaises(ToolExecutionError) as raised:
+                executor.execute(
+                    proposal, cancelled_context,
+                    idempotency_key="task-tool-call-cancelled",
+                )
+            self.assertEqual(raised.exception.status.value, "failed")
+            self.assertEqual(provider.calls, 0)
+            with database.transaction() as unit:
+                operation = unit.get_operation(raised.exception.operation_id)
+            self.assertEqual(operation.status.value, "failed")
 
     def test_side_effect_provider_must_enter_the_policy_resource_guard(self):
         with tempfile.TemporaryDirectory() as temporary:
