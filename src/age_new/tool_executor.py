@@ -314,6 +314,7 @@ class ToolExecutor:
             deadline_at=deadline_at,
         )
         authorized = False
+        guard_entered = False
 
         def before_side_effect() -> None:
             nonlocal authorized
@@ -338,9 +339,11 @@ class ToolExecutor:
 
         @contextmanager
         def side_effect_guard():
+            nonlocal guard_entered
             if resource_record is None:
                 with nullcontext():
                     before_side_effect()
+                    guard_entered = True
                     yield
                 return
             with self.resource_lease_manager.publication_guard(
@@ -350,6 +353,7 @@ class ToolExecutor:
                 task_lease.fencing_token,
             ):
                 before_side_effect()
+                guard_entered = True
                 yield
 
         try:
@@ -359,10 +363,12 @@ class ToolExecutor:
                 before_side_effect=before_side_effect,
                 side_effect_guard=side_effect_guard,
             )
-            if registration.resource_scope_required and not authorized:
-                raise RuntimeError("provider returned without policy revalidation")
-            if registration.side_effect and not authorized:
-                raise RuntimeError("provider returned without side-effect authorization")
+            if registration.resource_scope_required and not guard_entered:
+                raise RuntimeError("provider returned without entering the registered resource guard")
+            if registration.side_effect and not (authorized and guard_entered):
+                raise RuntimeError("provider returned without policy authorization inside the resource guard")
+            if self._now() >= deadline_at:
+                raise TimeoutError("tool execution deadline expired before result acceptance")
             result_bytes = json.dumps(
                 result, sort_keys=True, separators=(",", ":"),
                 ensure_ascii=False, allow_nan=False,
