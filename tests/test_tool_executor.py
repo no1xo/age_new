@@ -297,23 +297,25 @@ class ToolExecutorTests(unittest.TestCase):
             )
             now = datetime.now(timezone.utc)
             model_id = ModelId("native-tool-model")
-            compiled = CompiledContext(
-                text="compiled user request",
-                included_segment_ids=("user-request",),
-                omitted_segment_ids=(),
-                included_evidence_ids=(),
-                omitted_evidence_ids=(),
-                included_source_refs=(),
-                omitted_source_refs=(),
-                input_tokens=5,
-                available_input_tokens=75,
-                reserved_output_tokens=20,
-                safety_margin_tokens=5,
-                tokenizer_id="tool-round-tokenizer",
-                token_count_exact=True,
+            scope = ScopeRef(ScopeType.WORKSPACE, WorkspaceId("workspace-tool-executor"))
+            assembly = ContextAssembly(
+                assembly_id=ContextAssemblyId("tool-round-assembly"),
+                query_id=ContextQueryId("tool-round-query"),
+                scopes=(scope,),
+                facts=(),
+                snapshot_version="tool-round-snapshot",
+                assembled_at=now,
                 complete=True,
-                incomplete_reason=None,
             )
+            compilation_request = ContextCompilationRequest(
+                assembly,
+                ContextBudget(100, 20, 5),
+                (ContextSegment(
+                    "user-request", ContextLayer.TASK,
+                    "Write the requested file.", required=True,
+                ),),
+            )
+            compiled = ContextCompiler().compile(compilation_request, WordCounter())
             request = InferenceRequest(
                 "inference-tool-round-1",
                 model_id,
@@ -389,24 +391,6 @@ class ToolExecutorTests(unittest.TestCase):
             providers = ProviderRegistry()
             providers.register(_ModelProvider())
             dispatcher = InferenceDispatcher(models, providers)
-            scope = ScopeRef(ScopeType.WORKSPACE, WorkspaceId("workspace-tool-executor"))
-            assembly = ContextAssembly(
-                assembly_id=ContextAssemblyId("tool-round-assembly"),
-                query_id=ContextQueryId("tool-round-query"),
-                scopes=(scope,),
-                facts=(),
-                snapshot_version="tool-round-snapshot",
-                assembled_at=now,
-                complete=True,
-            )
-            compilation_request = ContextCompilationRequest(
-                assembly,
-                ContextBudget(100, 20, 5),
-                (ContextSegment(
-                    "user-request", ContextLayer.TASK,
-                    "Write the requested file.", required=True,
-                ),),
-            )
             coordinator = NativeToolCallCoordinator(executor, ContextCompiler())
             run_result = coordinator.run(
                 dispatcher,
