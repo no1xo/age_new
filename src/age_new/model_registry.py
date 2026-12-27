@@ -496,6 +496,15 @@ class InferenceRequest:
         if tool_history:
             if ModelCapability.TOOL_CALLING not in required or not tools:
                 raise ValueError("tool history requires tool_calling capability and current tool declarations")
+            expected_history_text = "\n\n".join(item.budget_text() for item in tool_history)
+            expected_history_digest = hashlib.sha256(
+                expected_history_text.encode("utf-8")
+            ).hexdigest()
+            if (
+                self.context.supplemental_input_tokens < 1
+                or self.context.supplemental_input_sha256 != expected_history_digest
+            ):
+                raise ValueError("tool history does not match the compiled supplemental input budget")
             declared_tools = {item.name for item in tools}
             seen_call_ids: set[str] = set()
             for round_item in tool_history:
