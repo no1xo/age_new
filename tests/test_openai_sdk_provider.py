@@ -241,6 +241,28 @@ class OpenAISDKProviderTests(unittest.TestCase):
         with self.assertRaises(ProviderProtocolError):
             list(provider.stream(self._streaming_model(), self.request))
 
+    def test_dispatcher_validates_stream_completion_and_provider_usage(self):
+        self.chat.response = [
+            SimpleNamespace(id="chat-dispatch-stream", choices=[
+                SimpleNamespace(delta=SimpleNamespace(content="validated"), finish_reason="stop"),
+            ], usage=None),
+            SimpleNamespace(id="chat-dispatch-stream", choices=[], usage=SimpleNamespace(
+                prompt_tokens=5, completion_tokens=1,
+            )),
+        ]
+        model = self._streaming_model()
+        provider = OpenAISDKProvider("sdk-provider", self._streaming_profile(), client=self.client)
+        models = ModelRegistry()
+        models.register(model)
+        providers = ProviderRegistry()
+        providers.register(provider)
+        dispatcher = InferenceDispatcher(models, providers)
+        events = list(dispatcher.stream(self.request))
+        self.assertEqual(events[0].text_delta, "validated")
+        self.assertIs(events[-1].event_type, InferenceStreamEventType.COMPLETED)
+        self.assertEqual(events[-1].usage.provider_ref, "sdk-provider")
+
+
 
 if __name__ == "__main__":
     unittest.main()
