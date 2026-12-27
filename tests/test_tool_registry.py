@@ -25,7 +25,7 @@ class _Provider:
         self.execute_calls = 0
 
     def resource_id(self, arguments):
-        return ResourceId("workspace-file:" + str(arguments["path"]))
+        return ResourceId("workspace-file:" + __import__("hashlib").sha256(str(arguments["path"]).encode()).hexdigest())
 
     def execute(self, invocation, *, before_side_effect, side_effect_guard):
         self.execute_calls += 1
@@ -172,11 +172,10 @@ class ToolRegistryTests(unittest.TestCase):
             '{"path":"safe.txt","overwrite":false,"extra":Infinity}',
         ):
             with self.subTest(arguments=arguments):
-                malformed = ToolCallProposal(
-                    "call-malformed", "workspace_write_v1", arguments,
-                )
-                with self.assertRaises(ToolArgumentValidationError):
-                    snapshot.validate_arguments(malformed)
+                with self.assertRaises(ValueError):
+                    ToolCallProposal(
+                        "call-malformed", "workspace_write_v1", arguments,
+                    )
 
     def test_missing_required_extra_property_and_wrong_type_fail_closed(self):
         self.registry.register_tool(_registration())
