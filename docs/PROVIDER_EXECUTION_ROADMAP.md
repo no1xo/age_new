@@ -120,13 +120,14 @@ PR #184 completed the provider-neutral `ToolCallResult`/`ToolCallRound` round-tr
 
 ### Phase 4 — Playwright Browser Adapter
 
-**Current implementation slice (PR pending CI)**
+**Current implementation (PRs #189 and #190 merged; GitHub-hosted CI passed)**
 - Adds the exact-pinned optional Python dependency `playwright==1.66.1`; the default installation remains browser-free.
 - Adds an isolated Chromium provider. Every Age New browser session owns a fresh Playwright BrowserContext and one page; the adapter has no CDP attach path and cannot take over the user's Age Work Chrome session.
 - Applies an explicit HTTP(S) origin allowlist to every routed request, blocks service workers and popups, disables downloads, and rejects cross-origin navigation from an established page.
-- Registers bounded `browser_navigate_v1` and `browser_inspect_v1` tools through the existing ToolRegistry/ToolProvider contract. Browser resource identity is stable per session and uses the existing `BROWSER_TAB` resource lease kind.
-- Returns bounded, sanitized interactive-element observations using the existing BrowserObservation/BrowserSessionState freshness contract. The ToolInvocation now carries trusted execution-session and observation metadata so an adapter can verify the Task context against the exact browser session/page revision.
-- This is the isolated session + navigation/inspection slice only. Click/fill/submit, downloads/screenshots as artifacts, durable session recovery/reconciliation, and the complete Task → ToolExecutor → PolicyRuntime → Playwright end-to-end acceptance gate remain open. Browser session state is currently process-local; a lost browser process is not automatically recreated or replayed.
+- Registers `browser_navigate_v1`, `browser_inspect_v1`, `browser_click_v1`, `browser_fill_v1` and `browser_submit_v1` through the existing ToolRegistry/ToolProvider contract. Browser resource identity is stable per session and uses the existing `BROWSER_TAB` resource lease kind.
+- Returns bounded, sanitized interactive-element observations using the existing BrowserObservation/BrowserSessionState freshness contract. ToolInvocation carries trusted execution-session and observation metadata; each state-changing action requires the exact current revision and snapshot hash, a unique visible/enabled accessible target, and the existing ToolExecutor policy/resource guard. Arbitrary CSS/XPath and raw JavaScript are not accepted. Sensitive fields are redacted and cannot be filled through model-proposed actions; form submission is approval-required.
+- The deterministic loopback E2E in `tests/test_playwright_tool_execution_e2e.py` exercises navigation, fill, click and approval-bound submit through the actual ToolExecutor, PolicyRuntime, exclusive BROWSER_TAB lease/fencing guard and durable OperationJournal. It verifies post-action observations, result artifacts and four succeeded journal operations. PR #189 and #190 are merged; post-merge GitHub-hosted CI run #52094598062 passed all 13 jobs, including `playwright-browser-validation`.
+- The bounded Task → ToolExecutor → PolicyRuntime → Playwright → OperationJournal exit gate is now demonstrated. Browser session state remains process-local; a lost browser process is not automatically recreated or replayed. Durable recovery/reconciliation, timeout/crash/unknown-outcome fault tests, and screenshot/download artifact support remain open.
 
 **Scope**
 - Implement Playwright as a first-class Browser/Application execution adapter using the existing execution session, resource lease, operation and policy contracts.
@@ -141,7 +142,7 @@ PR #184 completed the provider-neutral `ToolCallResult`/`ToolCallRound` round-tr
 - Downloads and screenshots are stored as bounded artifacts with provenance.
 - A Playwright context cannot attach to or silently take over an Age Work user Chrome session.
 
-**Exit gate:** a Task can perform and verify a bounded browser operation through Policy Runtime and the journal.
+**Exit gate:** a Task can perform and verify a bounded browser interaction through PolicyRuntime and the journal. **Status: demonstrated by the loopback E2E; broader recovery and artifact gates remain open.**
 
 ### Phase 5 — Cua Driver desktop/computer-use adapter
 
@@ -207,13 +208,15 @@ PR #184 completed the provider-neutral `ToolCallResult`/`ToolCallRound` round-tr
 
 - Phase 1 is complete. The bounded HTTP and optional official SDK adapters support non-streaming text generation, native tool-call proposal normalization, streaming, structured output and artifact-backed vision input. Streaming was merged in PR #170 and verified by post-merge CI #810; structured output in PR #172 and post-merge CI #820; vision in PR #176 and post-merge CI #826. Read-only model inventory and optional untrusted capability metadata discovery were merged in PR #178 and verified by post-merge CI #830. Deterministic capability-aware routing was merged in PR #179 and verified by post-merge CI #831. All required validation used GitHub-hosted runners and local/loopback fixtures; no paid/live provider was invoked. Native tool-call proposals are now executed only through Phase 2's shared Tool Registry/Executor and Policy Runtime boundary; MCP transport/provider binding remains Phase 3.
 - The shared Tool Registry/Executor is implemented for native model tool calls and the bounded MCP provider path; remote MCP server qualification and distributed server-side fencing/reconciliation remain outside the proven local-fixture boundary.
-- Playwright Phase 4 has an initial isolated-session/navigation/inspection provider slice; the full ToolExecutor/PolicyRuntime/journal E2E and action/recovery gates remain open. Cua Driver is not yet integrated.
+- Playwright Phase 4 now has isolated sessions, bounded navigation/inspection/click/fill/submit actions, and a successful Task → ToolExecutor → PolicyRuntime → BROWSER_TAB lease → OperationJournal loopback E2E (PRs #189/#190; post-merge CI #52094598062). Remaining gates are durable browser-process recovery/reconciliation, timeout/crash/unknown-outcome fault coverage, and screenshot/download artifact provenance. Cua Driver is not yet integrated.
 - Age Work Task-bound command handoff remains unimplemented; existing observation and Context lifecycle integration is preserved.
 - Cua Driver release, license, platform-specific behavior and GitHub-hosted E2E feasibility must be verified in Phase 5 before pinning a dependency.
 
 
-#### Playwright action slice (PR in progress, 2026-12-27)
+#### Playwright implementation evidence (2026-12-27)
 
-The first isolated Playwright provider slice is merged in PR #189 at `ac23fc3`; its GitHub-hosted CI run #52093382287 passed. It provides isolated Chromium contexts, explicit origin allowlisting, initial navigation and freshness-bound inspection.
+PR #189 introduced the isolated Chromium provider and freshness-bound navigation/inspection. PR #190 added `browser_click_v1`, `browser_fill_v1` and approval-required `browser_submit_v1`. Both are merged. The provider restricts main-frame navigation, including redirects and link clicks, to the current origin; actions use observation slot references and exact accessible-name resolution, reject ambiguous/hidden/disabled targets, and refresh the observation after execution.
 
-The next bounded slice adds `browser_click_v1`, `browser_fill_v1` and `browser_submit_v1`. Actions address only current observation slot references and accessible names; arbitrary CSS/XPath and raw JavaScript are not accepted. Each action requires the exact current revision and snapshot hash plus trusted Task observation binding, resolves to exactly one visible/enabled target, enters ToolExecutor's policy/resource guard, and returns a newer observation with an evidence reference. Sensitive slots and password/email/telephone-like targets are rejected for fill. Form submission is registered as approval-required. Main-frame navigation is restricted to the current origin, including navigation caused by clicking links. Action results that cannot be verified remain subject to ToolExecutor's existing OUTCOME_UNKNOWN handling; they are never automatically replayed. Focused adapter tests do not by themselves claim the separate full ToolExecutor-to-OperationJournal E2E acceptance gate.
+The separate `tests/test_playwright_tool_execution_e2e.py` suite proves the complete bounded action path through ToolExecutor, PolicyRuntime, the exact exclusive BROWSER_TAB resource lease/fencing guard and OperationJournal. The test uses a loopback-only fixture, exercises navigation → fill → click → approval-bound submit, and verifies durable succeeded operations and result artifacts. Post-merge GitHub-hosted CI run #52094598062 passed all 13 jobs, including the Playwright validation job.
+
+This proves the bounded browser-action exit gate, not the whole Phase 4. Browser sessions remain process-local. Durable recovery/reconciliation after browser loss, explicit timeout/crash/unknown-outcome fault injection, and screenshot/download artifact support are still pending. No non-idempotent action is automatically replayed.
