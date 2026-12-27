@@ -78,12 +78,14 @@ PR #184 completed the provider-neutral `ToolCallResult`/`ToolCallRound` round-tr
 
 ### Phase 3 — MCP client/provider integration
 
+**Status: complete.** PRs #185, #186 and #187 are merged. The bounded MCP client runtime, local-policy-bound MCP tool provider, immutable server allowlist and just-in-time secret resolution are integrated with the existing Tool Registry/Executor/Policy Runtime path. Dedicated GitHub-hosted PR validation and post-merge `main` CI passed for all three slices. Validation used local/in-process fixtures; no production MCP server, external credentials or remote side effects were used. Distributed server-side fencing is not claimed.
+
 **Scope**
 - Add MCP server configuration/identity, transport lifecycle, tool discovery and invocation as a protocol adapter into the Phase 2 Tool Registry/Executor.
 - Treat discovered server descriptions, schemas and returned content as untrusted external data.
 - Keep MCP protocol concerns outside the canonical Tool/Policy contract.
 
-**Current implementation slice (PR pending CI)**
+**Merged implementation — PR #185**
 - Adds the optional, exact-pinned official MCP Python SDK `mcp==2.4.1`; it is not a default runtime dependency.
 - Adds a persistent synchronous lifecycle bridge over the SDK's async `Client`, supporting Streamable HTTP URLs, validated stdio subprocess parameters and in-process test servers.
 - Discovery follows all pagination pages under fixed page/tool/schema limits, rejects duplicate names and malformed schemas, and preserves tool annotations as untrusted metadata only.
@@ -91,7 +93,7 @@ PR #184 completed the provider-neutral `ToolCallResult`/`ToolCallRound` round-tr
 - HTTP policy rejects non-loopback plaintext HTTP, userinfo, query strings and fragments; stdio requires an absolute existing executable and validates arguments/environment entries.
 - This slice is client lifecycle/discovery only; it does not yet register MCP tools or invoke them through ToolExecutor. Server allowlisting/auth-secret binding, tool identity/schema provenance and policy-bound execution remain open.
 
-**Current provider-binding slice (PR pending CI)**
+**Merged provider-binding slice — PR #186**
 - Adds one `MCPToolProvider` per discovered tool and a binding factory that creates a namespaced `ToolDefinition`, version/config-pinned provider identity and `ToolRegistration`.
 - Binding requires a local `MCPToolPolicy`; server annotations such as read-only/destructive/idempotency hints are retained as metadata but never grant permissions or determine side-effect classification.
 - Provider identity includes a non-secret `auth_context_ref`, server identity/version, exact input/output schema digests and local policy manifest; credentials themselves are excluded.
@@ -100,7 +102,7 @@ PR #184 completed the provider-neutral `ToolCallResult`/`ToolCallRound` round-tr
 - Tool calls revalidate policy through the supplied `before_side_effect` callback and run inside the supplied resource guard; MCP timeout/cancellation is never retried and remains an unknown outcome for side-effecting tools.
 - The adapter is not a remote fencing protocol. Side-effecting calls are bounded to 30 seconds and still use the existing local publication guard; distributed server-side fencing/reconciliation remains a separate requirement.
 
-**Current server-registry slice (PR pending CI)**
+**Merged server-registry slice — PR #187**
 - Adds a mutable startup registry that freezes to an immutable SHA-256 snapshot. Only explicitly registered server IDs can be opened through the production registry path.
 - Supports Streamable HTTP (HTTPS required except loopback) and stdio subprocess configurations. URLs with userinfo/query/fragment and non-absolute or non-executable stdio commands are rejected.
 - HTTP authentication is resolved just-in-time from a non-secret `auth_context_ref`; stdio environment secrets are resolved from named secret references only when launching the process. Secret values are not stored in registry config, manifests, digests or representations. Stdio arguments are hidden from representations/manifests and represented in the digest only by their SHA-256; secrets must be supplied through environment secret references, not command-line arguments.
@@ -196,7 +198,7 @@ PR #184 completed the provider-neutral `ToolCallResult`/`ToolCallRound` round-tr
 ## Known open acceptance gates
 
 - Phase 1 is complete. The bounded HTTP and optional official SDK adapters support non-streaming text generation, native tool-call proposal normalization, streaming, structured output and artifact-backed vision input. Streaming was merged in PR #170 and verified by post-merge CI #810; structured output in PR #172 and post-merge CI #820; vision in PR #176 and post-merge CI #826. Read-only model inventory and optional untrusted capability metadata discovery were merged in PR #178 and verified by post-merge CI #830. Deterministic capability-aware routing was merged in PR #179 and verified by post-merge CI #831. All required validation used GitHub-hosted runners and local/loopback fixtures; no paid/live provider was invoked. Native tool-call proposals are now executed only through Phase 2's shared Tool Registry/Executor and Policy Runtime boundary; MCP transport/provider binding remains Phase 3.
-- A shared Tool Registry/Executor wired to native model tool calls and MCP is not yet implemented.
+- The shared Tool Registry/Executor is implemented for native model tool calls and the bounded MCP provider path; remote MCP server qualification and distributed server-side fencing/reconciliation remain outside the proven local-fixture boundary.
 - Production Playwright and Cua Driver adapters are not yet wired to Task Runtime.
 - Age Work Task-bound command handoff remains unimplemented; existing observation and Context lifecycle integration is preserved.
 - Cua Driver release, license, platform-specific behavior and GitHub-hosted E2E feasibility must be verified in Phase 5 before pinning a dependency.
