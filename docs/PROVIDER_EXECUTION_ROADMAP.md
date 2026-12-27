@@ -50,14 +50,14 @@ These are the baseline boundaries. Implementation must reuse existing Task, Poli
 ### Phase 2 — Shared Tool Registry and native tool-call execution
 
 **Scope**
-- Implement the minimum ToolProvider registration and Tool Executor path using existing Capability Registry and Policy Runtime boundaries.
+- Implement the minimum canonical Tool Registry and Tool Executor. There is no implemented standalone Capability Registry today: Agent capability references are persisted as identifiers, while principal grants and policy allowlists are enforced by `PolicyRuntime`. The Tool Registry becomes the authoritative catalog for tool identity, version, schema and required capability; do not add a second generic capability subsystem.
 - Normalize model-native tool-call proposals into a typed, schema-versioned invocation.
-- Bind each invocation to principal, Task, Agent, provider/tool identity, normalized arguments, resource scope, operation/idempotency identity and policy decision.
+- Bind each invocation to trusted principal, Task, Agent, provider/tool identity and version, normalized arguments, canonical argument digest, exact resource scope, durable lease/fencing facts, operation/idempotency identity and policy decision.
 - Preserve native tool-call correlation IDs and the exact result/error/artifact references when returning the tool result to the model.
 
 **Acceptance**
 - Invalid/unknown tool, schema mismatch, argument tampering, wrong Task scope, stale observation, expired lease, cancellation and policy denial all fail closed.
-- Exact action/argument authorization is revalidated at the side-effect boundary.
+- Exact capability/action/argument authorization is evaluated through `PolicyRuntime` and revalidated at the side-effect boundary against current durable Task/resource lease and fencing facts.
 - Duplicate delivery does not duplicate a side effect; unknown outcomes are reconciled before retry.
 - Evidence and provenance link the proposal, policy decision, operation and result.
 - Tests prove the model cannot bypass the executor or call an adapter directly.
