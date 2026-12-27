@@ -116,7 +116,7 @@ class BrowserCommandIngressTests(unittest.TestCase):
             execution_session_id=ExecutionSessionId("execution-1"),
             task_lease_id=LeaseId("task-lease-1"),
             task_fencing_token=1,
-            resource_id=ResourceId("age-work-browser-tab:" + str(observation.tab_id)),
+            resource_id=ResourceId("chromium-browser"),
             resource_lease_id=ResourceLeaseId("resource-lease-1"),
             resource_fencing_token=1,
             policy_decision_id=PolicyDecisionId("policy-decision-1"),
