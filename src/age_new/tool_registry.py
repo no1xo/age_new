@@ -47,6 +47,7 @@ class ToolProvider(Protocol):
 
     provider_ref: str
     provider_version: str
+    provider_config_digest: str
 
     def execute(self, invocation: object) -> object:
         """Execute a validated invocation; policy and lease guards are supplied by ToolExecutor."""
@@ -59,6 +60,7 @@ class ToolRegistration:
     version: str
     provider_ref: str
     provider_version: str
+    provider_config_digest: str
     capability: str
     action: str
     side_effect: bool
@@ -79,6 +81,10 @@ class ToolRegistration:
         ):
             if not isinstance(value, str) or not value.strip() or len(value) > 128:
                 raise ValueError(f"{name} must be a non-empty string of at most 128 characters")
+        if not isinstance(self.provider_config_digest, str) or not re.fullmatch(
+            r"[0-9a-f]{64}", self.provider_config_digest,
+        ):
+            raise ValueError("provider_config_digest must be a SHA-256 hex digest")
         for name, value in (("capability", self.capability), ("action", self.action)):
             if not isinstance(value, str) or not re.fullmatch(r"[a-z][a-z0-9_.:-]{0,127}", value):
                 raise ValueError(f"{name} must use the canonical lowercase identifier form")
@@ -126,8 +132,14 @@ class ToolRegistrySnapshot:
         if len(providers) != len(set(providers)):
             raise ValueError("snapshot contains duplicate provider references")
         for provider_ref, provider in bindings:
-            if provider.provider_ref != provider_ref or not isinstance(provider.provider_version, str) or not provider.provider_version:
-                raise ValueError("snapshot provider identity/version changed after registration")
+            if (
+                provider.provider_ref != provider_ref
+                or not isinstance(provider.provider_version, str)
+                or not provider.provider_version
+                or not isinstance(provider.provider_config_digest, str)
+                or not re.fullmatch(r"[0-9a-f]{64}", provider.provider_config_digest)
+            ):
+                raise ValueError("snapshot provider identity/version/configuration changed after registration")
         if not re.fullmatch(r"[0-9a-f]{64}", self.revision_digest):
             raise ValueError("revision_digest must be a SHA-256 hex digest")
         object.__setattr__(self, "registrations", registrations)
@@ -152,8 +164,11 @@ class ToolRegistrySnapshot:
     def resolve_tool_provider(self, tool_name: str) -> ToolProvider:
         registration = self.resolve_tool(tool_name)
         provider = self.resolve_provider(registration.provider_ref)
-        if provider.provider_version != registration.provider_version:
-            raise ToolRegistryError("pinned tool provider version no longer matches its registration")
+        if (
+            provider.provider_version != registration.provider_version
+            or provider.provider_config_digest != registration.provider_config_digest
+        ):
+            raise ToolRegistryError("pinned tool provider version/configuration no longer matches its registration")
         return provider
 
     def validate_arguments(self, proposal: ToolCallProposal) -> dict:
@@ -194,6 +209,9 @@ class ToolRegistry:
                 raise ValueError("tool provider must expose a non-empty provider_ref")
             if not isinstance(provider_version, str) or not provider_version.strip():
                 raise ValueError("tool provider must expose a non-empty provider_version")
+            provider_config_digest = getattr(provider, "provider_config_digest", None)
+            if not isinstance(provider_config_digest, str) or not re.fullmatch(r"[0-9a-f]{64}", provider_config_digest):
+                raise ValueError("tool provider must expose a SHA-256 provider_config_digest")
             if not callable(getattr(provider, "execute", None)):
                 raise TypeError("tool provider must expose an execute method")
             if provider_ref in self._providers:
@@ -210,8 +228,11 @@ class ToolRegistry:
             provider = self._providers.get(registration.provider_ref)
             if provider is None:
                 raise ToolRegistryError("tool provider must be registered before its tools")
-            if provider.provider_version != registration.provider_version:
-                raise ToolRegistryError("tool registration provider version does not match registered adapter")
+            if (
+                provider.provider_version != registration.provider_version
+                or provider.provider_config_digest != registration.provider_config_digest
+            ):
+                raise ToolRegistryError("tool registration provider version/configuration does not match registered adapter")
             _validate_schema(registration.definition)
             self._registrations[registration.definition.name] = registration
 
@@ -233,6 +254,7 @@ class ToolRegistry:
                     "version": item.version,
                     "provider_ref": item.provider_ref,
                     "provider_version": item.provider_version,
+                    "provider_config_digest": item.provider_config_digest,
                     "capability": item.capability,
                     "action": item.action,
                     "side_effect": item.side_effect,
@@ -245,7 +267,11 @@ class ToolRegistry:
                 for item in registrations
             ]
             provider_manifest = [
-                {"provider_ref": name, "provider_version": self._providers[name].provider_version}
+                {
+                    "provider_ref": name,
+                    "provider_version": self._providers[name].provider_version,
+                    "provider_config_digest": self._providers[name].provider_config_digest,
+                }
                 for name in sorted(self._providers)
             ]
             canonical = json.dumps(
