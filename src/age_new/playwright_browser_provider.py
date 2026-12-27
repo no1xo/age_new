@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from hashlib import sha256
 import json
+from pathlib import Path
 import re
 from threading import RLock
 from urllib.parse import urlsplit
@@ -56,6 +57,8 @@ class _BrowserSession:
     observed_raw_url: str | None = None
     navigation_origin: str | None = None
     unavailable_reason: str | None = None
+    download_authorized: bool = False
+    download_events: int = 0
 
 
 class PlaywrightBrowserProvider:
@@ -115,7 +118,7 @@ class PlaywrightBrowserProvider:
                 raise ValueError("browser session ID is already registered")
             self._ensure_browser()
             context = self._browser.new_context(
-                accept_downloads=False,
+                accept_downloads=True,
                 service_workers="block",
             )
             context.set_default_timeout(self.action_timeout_ms)
@@ -134,6 +137,7 @@ class PlaywrightBrowserProvider:
             page.on("framenavigated", lambda frame: self._on_navigation(session, frame))
             page.on("close", lambda: self._mark_session_unavailable(session, "page_closed"))
             page.on("crash", lambda: self._mark_session_unavailable(session, "page_crashed"))
+            page.on("download", lambda download: self._on_download(session, download))
             page.on("popup", lambda popup: popup.close())
             self._sessions[str(session_id)] = session
             return session_id
@@ -220,6 +224,10 @@ class PlaywrightBrowserProvider:
             return self._execute_screenshot(
                 invocation, session, side_effect_guard=side_effect_guard,
             )
+        if tool_name == "browser_download_v1":
+            return self._execute_download(
+                invocation, session, side_effect_guard=side_effect_guard,
+            )
         if tool_name == "browser_inspect_v1":
             self._validate_current_binding(invocation, session, required=True)
             current = session.state.current_observation
@@ -275,6 +283,7 @@ class PlaywrightBrowserProvider:
             "target_ref": {"type": "string", "minLength": 6, "maxLength": 16},
         })
         action_common["required"].extend(["expected_revision", "expected_snapshot_hash", "target_ref"])
+        download = json.loads(json.dumps(action_common))
         click = json.loads(json.dumps(action_common))
         fill = json.loads(json.dumps(action_common))
         fill["properties"]["value"] = {"type": "string", "maxLength": 8192}
@@ -284,6 +293,7 @@ class PlaywrightBrowserProvider:
             ("browser_navigate_v1", navigate, "browser.navigate", "navigate", True, False, 30),
             ("browser_inspect_v1", inspect, "browser.inspect", "inspect", False, False, 10),
             ("browser_screenshot_v1", screenshot, "browser.screenshot", "screenshot", True, True, 30),
+            ("browser_download_v1", download, "browser.download", "download", True, True, 30),
             ("browser_click_v1", click, "browser.click", "click", True, False, 20),
             ("browser_fill_v1", fill, "browser.fill", "fill", True, False, 20),
             ("browser_submit_v1", submit, "browser.submit", "submit", True, True, 30),
@@ -354,6 +364,15 @@ class PlaywrightBrowserProvider:
                 "browser session is unavailable after " + session.unavailable_reason
                 + "; create a new isolated session instead of replaying the operation"
             )
+
+    @staticmethod
+    def _on_download(session: _BrowserSession, download) -> None:
+        session.download_events += 1
+        if not session.download_authorized or session.download_events > 1:
+            try:
+                download.cancel()
+            except Exception:
+                pass
 
     def _route_request(self, route, session: _BrowserSession) -> None:
         try:
@@ -530,6 +549,69 @@ class PlaywrightBrowserProvider:
                 for slot in observation.slots
             ],
         }
+
+    def _execute_download(self, invocation, session: _BrowserSession, *, side_effect_guard) -> ToolResultWithArtifacts:
+        self._validate_current_binding(invocation, session, required=True)
+        current = session.state.current_observation
+        if (
+            invocation.arguments.get("expected_revision") != current.revision
+            or invocation.arguments.get("expected_snapshot_hash") != current.snapshot_hash
+        ):
+            raise BrowserObservationMismatch("download request does not match the current page revision")
+        target_ref = invocation.arguments.get("target_ref")
+        slot = next((item for item in current.slots if item.slot_ref == target_ref), None)
+        if slot is None or slot.kind is not BrowserSlotKind.ACTION or slot.role != "link":
+            raise BrowserObservationMismatch("download requires an observed link target")
+        if slot.sensitive:
+            raise PermissionError("sensitive browser targets cannot initiate downloads")
+        with side_effect_guard():
+            self._check_live(invocation)
+            locator = self._resolve_target(session.page, slot)
+            session.download_authorized = True
+            session.download_events = 0
+            try:
+                with session.page.expect_download(timeout=self._remaining_ms(invocation)) as pending:
+                    locator.click(timeout=self._remaining_ms(invocation))
+                download = pending.value
+                self._check_live(invocation)
+                if session.download_events != 1:
+                    raise PlaywrightBrowserError("browser action triggered an unexpected number of downloads")
+                try:
+                    download_origin = BrowserOrigin.from_url(download.url).value
+                except ValueError:
+                    raise PermissionError("download URL is not a valid allowlisted HTTP(S) origin") from None
+                if download_origin not in self.allowed_origins:
+                    raise PermissionError("download origin is not in the adapter allowlist")
+                if download.failure() is not None:
+                    raise PlaywrightBrowserError("browser download failed")
+                download_path = download.path()
+                if download_path is None:
+                    raise PlaywrightBrowserError("browser download has no completed temporary file")
+                with Path(download_path).open("rb") as stream:
+                    data = stream.read(5_242_881)
+                if not data:
+                    raise ValueError("empty browser downloads are not accepted")
+                if len(data) > 5_242_880:
+                    raise ValueError("browser download exceeds the 5 MiB artifact limit")
+                self._check_live(invocation)
+            finally:
+                session.download_authorized = False
+        suggested = Path(download.suggested_filename).name
+        file_name = re.sub(r"[^A-Za-z0-9._-]+", "_", suggested).strip("._-")[:120]
+        if not file_name:
+            file_name = "browser-download.bin"
+        return ToolResultWithArtifacts(
+            result={
+                "session_id": str(session.session_id),
+                "tab_id": str(session.tab_id),
+                "observation_id": f"{session.session_id}:{current.sequence}",
+                "revision": current.revision,
+                "snapshot_hash": current.snapshot_hash,
+                "downloaded": True,
+                "origin": download_origin,
+            },
+            artifacts=(ToolArtifactOutput(data, "application/octet-stream", file_name),),
+        )
 
     def _execute_screenshot(self, invocation, session: _BrowserSession, *, side_effect_guard) -> ToolResultWithArtifacts:
         self._validate_current_binding(invocation, session, required=True)
