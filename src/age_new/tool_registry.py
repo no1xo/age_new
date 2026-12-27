@@ -13,6 +13,7 @@ import re
 from threading import RLock
 from typing import Protocol
 
+from age_new.domain.resource_leases import ResourceKind
 from age_new.model_registry import ToolCallProposal, ToolDefinition
 
 
@@ -63,6 +64,7 @@ class ToolRegistration:
     provider_config_digest: str
     capability: str
     action: str
+    resource_kind: ResourceKind | None
     side_effect: bool
     resource_scope_required: bool
     idempotency_required: bool
@@ -88,6 +90,8 @@ class ToolRegistration:
         for name, value in (("capability", self.capability), ("action", self.action)):
             if not isinstance(value, str) or not re.fullmatch(r"[a-z][a-z0-9_.:-]{0,127}", value):
                 raise ValueError(f"{name} must use the canonical lowercase identifier form")
+        if self.resource_kind is not None and not isinstance(self.resource_kind, ResourceKind):
+            raise TypeError("resource_kind must be ResourceKind or None")
         for name, value in (
             ("side_effect", self.side_effect),
             ("resource_scope_required", self.resource_scope_required),
@@ -97,6 +101,8 @@ class ToolRegistration:
                 raise TypeError(f"{name} must be bool")
         if self.side_effect and not self.resource_scope_required:
             raise ValueError("side-effecting tools must require an exact resource scope")
+        if self.side_effect and self.resource_kind is None:
+            raise ValueError("side-effecting tools must declare an exact ResourceKind")
         if self.side_effect and not self.idempotency_required:
             raise ValueError("side-effecting tools must require an idempotency key")
         for name, value, maximum in (
@@ -257,6 +263,7 @@ class ToolRegistry:
                     "provider_config_digest": item.provider_config_digest,
                     "capability": item.capability,
                     "action": item.action,
+                    "resource_kind": item.resource_kind.value if item.resource_kind is not None else None,
                     "side_effect": item.side_effect,
                     "resource_scope_required": item.resource_scope_required,
                     "idempotency_required": item.idempotency_required,
