@@ -57,7 +57,7 @@ class ModelRoutingRequirements:
         if ModelCapability.VISION in capabilities and ModelModality.IMAGE not in inputs:
             raise ValueError("vision routing requires image input modality")
         for name, value, allow_zero in (
-            ("reserved_input_tokens", self.reserved_input_tokens, True),
+            ("reserved_input_tokens", self.reserved_input_tokens, False),
             ("max_output_tokens", self.max_output_tokens, False),
             ("safety_margin_tokens", self.safety_margin_tokens, True),
         ):
