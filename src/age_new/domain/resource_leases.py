@@ -22,6 +22,7 @@ class ResourceKind(StrEnum):
     WORKTREE = "worktree"
     TERMINAL = "terminal"
     BROWSER_TAB = "browser_tab"
+    DESKTOP = "desktop"
     NOTEBOOK_KERNEL = "notebook_kernel"
     EXECUTION_SESSION = "execution_session"
     OTHER = "other"
