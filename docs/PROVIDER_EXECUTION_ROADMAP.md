@@ -8,9 +8,9 @@ The following repository facts constrain the plan:
 
 - `TaskSupervisor` consumes durable Task events and records deterministic coordination decisions; it explicitly does not execute work or assign Agents.
 - `browser_bridge.py` defines typed, freshness-bound browser observation/action contracts. The contract is not itself a production browser executor.
-- `browser_ingress.py` accepts authenticated observations and Context lifecycle events; it deliberately exposes no browser-action execution endpoint.
+- `browser_ingress.py` accepts authenticated observations and Context lifecycle events, and can expose broker-backed Task-bound command poll/result routes when composed with an injected `BrowserCommandBroker`. The cross-repository loopback E2E proves this composition with the real Task/ToolExecutor/PolicyRuntime/provider path; it does not establish a production application composition root or deployment.
 - `LocalWorkspaceFileAdapter` is a bounded local file adapter with a policy callback. The existing task vertical-slice test composes it with Task, Policy, lease, operation and verification primitives; this is not evidence of a production Playwright/Cua Driver provider.
-- The Age Work integration currently provides authenticated observation ingress and user-controlled Context lifecycle/tab attachment. Its advice-bound extension action path is not yet an Age New Task-bound execution path.
+- Age Work retains its existing Chrome extension/daemon, authenticated observation ingress and user-controlled Context lifecycle/tab attachment. PR #48 adds Task-bound command validation and dispatch through the Age New broker path; the pre-existing advice-bound action flow remains separate.
 
 These are the baseline boundaries. Implementation must reuse existing Task, Policy, operation journal, evidence, artifact, lease and reconciliation contracts rather than creating parallel abstractions.
 
@@ -159,6 +159,10 @@ PR #184 completed the provider-neutral `ToolCallResult`/`ToolCallRound` round-tr
 
 ### Phase 6 — Age Work task-bound execution handoff
 
+**Status: cross-repository E2E acceptance complete (2026-12-27).** Age Work PR #48 is merged at `83967516fc108ed0721b0f2ab7550327dc5b1a17`. The loopback E2E composes the real Age New ingress and BrowserCommandBroker with a real Task, ToolRegistry, ToolExecutor, PolicyRuntime, AgeWorkBrowserProvider, Task/resource leases and fencing. It verifies one successful Chrome click followed by a fresh correlated observation/result, plus trusted physical input causing `not_dispatched` before dispatch. Age Work PR CI #52186078976 passed 3/3; post-merge main CI #52186500244 passed 3/3 and installer CI #52186500252 passed. The provider schema compatibility fix merged in Age New PR #244 at `ff2fff86a7cd19a758c3170222a6e68a994427d4`; PR CI #52184816289 and post-merge main CI #52185059244 both passed 16/16, including the required `macos-15-intel` validation.
+
+**Boundary:** this proves the composable runtime path in a loopback test harness. It does not claim that a production application composition root or deployment has been installed.
+
 **Scope**
 - Preserve the current Chrome extension/daemon and user-controlled Context lifecycle.
 - Add only the missing Age New Task-bound handoff so Age New can issue a typed, policy-authorized operation to the user's explicitly attached tab.
@@ -203,7 +207,7 @@ PR #184 completed the provider-neutral `ToolCallResult`/`ToolCallRound` round-tr
 - Phase 1 is complete. The bounded HTTP and optional official SDK adapters support non-streaming text generation, native tool-call proposal normalization, streaming, structured output and artifact-backed vision input. Streaming was merged in PR #170 and verified by post-merge CI #810; structured output in PR #172 and post-merge CI #820; vision in PR #176 and post-merge CI #826. Read-only model inventory and optional untrusted capability metadata discovery were merged in PR #178 and verified by post-merge CI #830. Deterministic capability-aware routing was merged in PR #179 and verified by post-merge CI #831. All required validation used GitHub-hosted runners and local/loopback fixtures; no paid/live provider was invoked. Native tool-call proposals are now executed only through Phase 2's shared Tool Registry/Executor and Policy Runtime boundary; MCP transport/provider binding remains Phase 3.
 - The shared Tool Registry/Executor is implemented for native model tool calls and the bounded MCP provider path; remote MCP server qualification and distributed server-side fencing/reconciliation remain outside the proven local-fixture boundary.
 - Playwright Phase 4 has isolated Chromium sessions, explicit origin allowlisting, freshness-bound inspection, click/fill/submit actions, approval-required screenshot and download tools, and a real ToolExecutor → PolicyRuntime → resource lease → OperationJournal E2E path. Screenshot and download bytes are immutable workspace-scoped artifacts with verified readback (PRs #189–#197; GitHub-hosted CI passed). PR #195 verifies the no-replay boundary for an uncertain click; PR #196 invalidates closed/crashed sessions and disconnected browsers before any later tool call. Durable browser-session reconstruction and end-to-end unknown-outcome reconciliation remain open.
-- Age Work Task-bound command handoff remains unimplemented; existing observation and Context lifecycle integration is preserved.
+- Phase 6 Age Work Task-bound handoff is complete at the cross-repository E2E acceptance boundary (PR #48; evidence and scope limitation are recorded in the Phase 6 section above). Production application composition/deployment remains unproven; do not infer it from the loopback fixture.
 - Cua Driver's bounded stdio MCP adapter is implemented in PR #207. PRs #208, #212 and #215 subsequently corrected shared desktop resource identity, secret/bundle-ID validation, and added the full ToolExecutor/PolicyRuntime/OperationJournal vertical-slice E2E plus real signed-binary Linux/X11/AT-SPI validation. PR #215 and post-merge main CI both passed all 14 jobs. Remaining gates are durable process/session crash recovery and unknown-outcome reconciliation, plus physical macOS/Windows desktop acceptance; the integration remains experimental and opt-in.
 
 
