@@ -74,6 +74,10 @@ class ToolRegistryTests(unittest.TestCase):
         self.assertEqual(len(snapshot.revision_digest), 64)
         self.assertEqual(snapshot.resolve_tool("workspace_write_v1"), registration)
         self.assertIs(snapshot.resolve_provider("workspace-provider"), self.provider)
+        self.assertIs(snapshot.resolve_tool_provider("workspace_write_v1"), self.provider)
+        self.provider.provider_version = "2.2.0"
+        with self.assertRaises(ToolRegistryError):
+            snapshot.resolve_tool_provider("workspace_write_v1")
         with self.assertRaises(ToolRegistryError):
             self.registry.register_tool(_registration(
                 definition=ToolDefinition.from_schema("another_tool", _schema()),
