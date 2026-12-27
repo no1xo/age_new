@@ -29,7 +29,7 @@ from age_new.domain.resource_leases import ResourceAccessMode, ResourceKind
 from age_new.model_registry import (
     InferenceDispatcher, InferenceRequest, InferenceResponse, ModelCapability,
     ModelDescriptor, ModelModality, ModelRegistry, ProviderRegistry,
-    ToolCallProposal,
+    ToolCallProposal, ToolCallResultStatus,
 )
 from age_new.native_tool_calls import NativeToolCallCoordinator
 from age_new.persistence import SQLiteDatabase
@@ -546,7 +546,11 @@ class NativeToolCallPlaywrightE2ETests(unittest.TestCase):
                 class _DeniedNavigationModel:
                     provider_ref = "deterministic-failure-fixture"
 
+                    def __init__(self):
+                        self.calls = []
+
                     def generate(self, selected_model, request):
+                        self.calls.append(request.request_ref)
                         tool_calls = ()
                         text = "The navigation was rejected by policy."
                         finish_reason = "stop"
@@ -632,7 +636,7 @@ class NativeToolCallPlaywrightE2ETests(unittest.TestCase):
                 self.assertEqual(len(run.tool_rounds), 1)
                 failed_call = run.tool_rounds[0].tool_results[0]
                 self.assertEqual(failed_call.status, ToolCallResultStatus.FAILED)
-                self.assertEqual(len(model_provider_calls := [1]), 1)
+                self.assertEqual(len(model_provider.calls), 2)
                 self.assertEqual(
                     browser._sessions[str(session_id)].page.url, "about:blank",
                 )
