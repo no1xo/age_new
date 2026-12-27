@@ -78,7 +78,26 @@ class CuaDriverBoundedMcpLinuxTests(unittest.TestCase):
                 (item for item in windows if item["title"] == "Age New CUA Fixture"),
                 None,
             )
-            self.assertIsNotNone(window, "bounded CUA Driver did not discover the allowed GTK window")
+            if window is None:
+                try:
+                    app_listing = provider._call("list_apps", {})
+                except Exception as error:
+                    app_listing = {"error": type(error).__name__ + ": " + str(error)}
+                try:
+                    raw_windows = provider._call(
+                        "list_windows", {"pid": app.pid, "on_screen_only": True},
+                    )
+                except Exception as error:
+                    raw_windows = {"error": type(error).__name__ + ": " + str(error)}
+                try:
+                    process_executable = os.readlink(f"/proc/{app.pid}/exe")
+                except OSError as error:
+                    process_executable = type(error).__name__ + ": " + str(error)
+                self.fail(
+                    "bounded CUA Driver did not discover the allowed GTK window; "
+                    f"pid={app.pid}, returncode={app.poll()}, exe={process_executable}, "
+                    f"apps={app_listing}, windows={raw_windows}"
+                )
             provider.open_session(
                 execution, pid=app.pid, window_id=window["window_id"], session_id=session_id,
             )
