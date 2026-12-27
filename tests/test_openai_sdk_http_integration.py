@@ -5,6 +5,7 @@ No external endpoint, API key, or paid service is used.
 import importlib.util
 import hashlib
 import json
+from dataclasses import replace
 import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -376,10 +377,12 @@ class OpenAISDKHTTPIntegrationTests(unittest.TestCase):
             (ModelCapability.TEXT_GENERATION, ModelCapability.VISION),
             (ModelModality.TEXT, ModelModality.IMAGE), self.model.output_modalities,
         )
+        vision_context = replace(self.request.context, available_input_tokens=3500)
         request = InferenceRequest(
-            self.request.request_ref, model.model_id, self.request.context, 128,
+            self.request.request_ref, model.model_id, vision_context, 128,
             required_capabilities=(ModelCapability.TEXT_GENERATION, ModelCapability.VISION),
             images=(image,),
+            image_token_budget=256,
         )
         return model, request
 
