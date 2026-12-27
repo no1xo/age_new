@@ -264,8 +264,10 @@ class OpenAICompatibleProvider:
         structured_output = None
         if request.structured_output is not None:
             try:
+                if len(output_text.encode("utf-8")) > self.profile.max_response_bytes:
+                    raise ProviderProtocolError("provider structured output exceeds configured size limit")
                 structured_output = json.loads(output_text)
-            except (TypeError, json.JSONDecodeError):
+            except (TypeError, json.JSONDecodeError, RecursionError):
                 raise ProviderProtocolError("provider structured output is not valid JSON") from None
             if not isinstance(structured_output, dict):
                 raise ProviderProtocolError("provider structured output must be a JSON object")
