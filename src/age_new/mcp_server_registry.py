@@ -121,6 +121,10 @@ class MCPServerConfig:
         if isinstance(self.max_pages, bool) or not isinstance(self.max_pages, int) or not 1 <= self.max_pages <= 128:
             raise ValueError("max_pages must be between 1 and 128")
 
+        if isinstance(self.stdio_args, str):
+            raise TypeError("stdio_args must be a sequence of argument strings")
+        if not isinstance(self.stdio_env_secret_refs, Mapping):
+            raise TypeError("stdio_env_secret_refs must be a mapping")
         args = tuple(self.stdio_args)
         if any(not isinstance(arg, str) or "\x00" in arg for arg in args):
             raise ValueError("stdio arguments must be NUL-free strings")
@@ -151,7 +155,7 @@ class MCPServerConfig:
             if not executable.is_file() or not os.access(executable, os.X_OK):
                 raise ValueError("stdio_command must be an existing executable")
             if self.stdio_cwd is not None:
-                if not os.path.isabs(self.stdio_cwd) or not Path(self.stdio_cwd).is_dir():
+                if not isinstance(self.stdio_cwd, str) or not os.path.isabs(self.stdio_cwd) or not Path(self.stdio_cwd).is_dir():
                     raise ValueError("stdio_cwd must be an existing absolute directory")
 
     def manifest(self) -> dict:
