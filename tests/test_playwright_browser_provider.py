@@ -22,7 +22,9 @@ class _FixtureHandler(BaseHTTPRequestHandler):
         <label for="query">Query</label><input id="query" aria-label="Query">
         <button type="submit">Submit query</button></form>
         <input type="password" aria-label="Password" value="fixture-secret">
-        <button type="button">Continue</button><p id="status">ready</p></body></html>"""
+        <button type="button">Continue</button>
+        <button type="button" onclick="document.getElementById('status').textContent='unknown-clicked';">Unknown</button>
+        <p id="status">ready</p></body></html>"""
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
