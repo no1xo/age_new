@@ -332,6 +332,15 @@ class CuaDriverToolExecutionE2ETests(unittest.TestCase):
                     observation_version=latest["revision"],
                     observed_at=datetime.fromisoformat(latest["observed_at"]),
                 )
+                original_provider_execute = provider.execute
+                provider_errors = []
+                def traced_provider_execute(invocation, **kwargs):
+                    try:
+                        return original_provider_execute(invocation, **kwargs)
+                    except Exception as error:
+                        provider_errors.append((type(error).__name__, str(error)))
+                        raise
+                provider.execute = traced_provider_execute
                 try:
                     pressed = executor.execute(
                         press_key_proposal, press_key_context, idempotency_key="cua-e2e-press-key",
@@ -340,6 +349,7 @@ class CuaDriverToolExecutionE2ETests(unittest.TestCase):
                     self.fail(
                         "press_key ToolExecutor failure: "
                         + str(getattr(error, "error_code", type(error).__name__))
+                        + "; provider_errors=" + repr(provider_errors)
                     )
                 self.assertEqual(pressed.status, OperationStatus.SUCCEEDED)
                 self.assertEqual(pressed.result["driver_effect"], "confirmed")
