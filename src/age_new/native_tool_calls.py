@@ -20,6 +20,7 @@ from age_new.model_registry import (
     ToolCallResult,
     ToolCallResultStatus,
     ToolCallRound,
+    inference_context_sha256,
 )
 from age_new.persistence.operation_journal import OperationStatus
 from age_new.tool_executor import (
@@ -208,6 +209,7 @@ class NativeToolCallCoordinator:
             tool_calls=response.tool_calls,
             tool_results=tuple(results),
             provider_request_ref=response.provider_request_ref,
+            base_context_sha256=inference_context_sha256(request.context, request.images),
         )
 
     def prepare_followup_request(
