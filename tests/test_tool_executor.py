@@ -35,8 +35,9 @@ from age_new.tool_executor import (
     ToolExecutor,
 )
 from age_new.model_registry import (
-    InferenceRequest, InferenceResponse, ModelCapability, ToolCallProposal,
-    ToolDefinition,
+    InferenceDispatcher, InferenceRequest, InferenceResponse, ModelCapability,
+    ModelDescriptor, ModelModality, ModelRegistry, ProviderRegistry,
+    ToolCallProposal, ToolDefinition,
 )
 from age_new.native_tool_calls import NativeToolCallCoordinator
 from age_new.token_usage import TokenUsageRecord, TokenUsageSource
@@ -335,8 +336,8 @@ class ToolExecutorTests(unittest.TestCase):
                 output_text="I will write the requested file.",
                 finish_reason="tool_calls",
                 usage=TokenUsageRecord(
-                    provider_ref="test-workspace-writer",
-                    model_ref="native-tool-model",
+                    provider_ref="model-provider",
+                    model_ref="model-tool-model",
                     request_ref=request.request_ref,
                     input_tokens=5,
                     output_tokens=8,
@@ -347,10 +348,33 @@ class ToolExecutorTests(unittest.TestCase):
                 received_at=now,
                 tool_calls=(proposal,),
             )
+
+            class _ModelProvider:
+                provider_ref = "model-provider"
+
+                def generate(self, descriptor, inference_request):
+                    return response
+
+            models = ModelRegistry()
+            models.register(ModelDescriptor(
+                model_id=model_id,
+                provider_ref="model-provider",
+                provider_model_ref="model-tool-model",
+                context_window_tokens=100,
+                max_output_tokens=20,
+                tokenizer_id="tool-round-tokenizer",
+                capabilities=(ModelCapability.TEXT_GENERATION, ModelCapability.TOOL_CALLING),
+                input_modalities=(ModelModality.TEXT,),
+                output_modalities=(ModelModality.TEXT,),
+            ))
+            providers = ProviderRegistry()
+            providers.register(_ModelProvider())
+            dispatcher = InferenceDispatcher(models, providers)
             coordinator = NativeToolCallCoordinator(executor, ContextCompiler())
-            completed_round = coordinator.execute_response(
-                request, response, lambda _: context,
+            dispatched, completed_round = coordinator.dispatch_and_execute(
+                dispatcher, request, lambda _: context,
             )
+            self.assertIs(dispatched, response)
             self.assertIsNotNone(completed_round)
             self.assertEqual(completed_round.tool_results[0].call_id, proposal.call_id)
             self.assertIn("sha256:", completed_round.tool_results[0].output_json)
