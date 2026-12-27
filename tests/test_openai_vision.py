@@ -225,6 +225,26 @@ class VisionProviderTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             InferenceDispatcher(models, providers).dispatch(self.request)
 
+    def test_model_and_request_vision_contracts_require_image_modality_and_inputs(self):
+        with self.assertRaises(ValueError):
+            ModelDescriptor(
+                ModelId("invalid-vision-model"), "vision-provider", "invalid-model",
+                4096, 512, "vision-tokenizer",
+                (ModelCapability.TEXT_GENERATION, ModelCapability.VISION),
+                (ModelModality.TEXT,), (ModelModality.TEXT,),
+            )
+        with self.assertRaises(ValueError):
+            InferenceRequest(
+                "vision-without-image", self.model.model_id, self.context, 128,
+                required_capabilities=(ModelCapability.TEXT_GENERATION, ModelCapability.VISION),
+            )
+        with self.assertRaises(ValueError):
+            InferenceRequest(
+                "image-without-vision", self.model.model_id, self.context, 128,
+                required_capabilities=(ModelCapability.TEXT_GENERATION,),
+                images=(self.image,), image_token_budget=256,
+            )
+
     def test_vision_profile_requires_explicit_resource_limits(self):
         with self.assertRaises(ValueError):
             OpenAICompatibleEndpointProfile.from_base_url(
