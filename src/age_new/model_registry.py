@@ -534,7 +534,11 @@ class InferenceDispatcher:
         request: InferenceRequest,
         usage: TokenUsageRecord,
     ) -> None:
-        input_budget = request.context.available_input_tokens + request.image_token_budget
+        input_budget = (
+            request.context.available_input_tokens
+            + request.image_token_budget
+            + request.context.safety_margin_tokens
+        )
         if usage.input_tokens > input_budget:
             raise ValueError("provider-reported input usage exceeds the reserved text and image budget")
         if (
