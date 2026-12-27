@@ -111,6 +111,15 @@ class InferenceRouterTests(unittest.TestCase):
             ))
         self.assertEqual(dict(raised.exception.rejection_counts), {"model_input_modality_missing": 1})
 
+    def test_output_modality_is_a_hard_constraint(self):
+        self.models.register(self._descriptor(
+            "image-output-only", 8192, 1024,
+            outputs=(ModelModality.IMAGE,),
+        ))
+        with self.assertRaises(NoCompatibleModelError) as raised:
+            self.router.route(self._requirements())
+        self.assertEqual(dict(raised.exception.rejection_counts), {"model_output_modality_missing": 1})
+
     def test_output_limit_and_context_window_are_both_enforced(self):
         self.models.register(self._descriptor("limited-output", 8192, 256))
         with self.assertRaises(NoCompatibleModelError) as raised:
