@@ -1,0 +1,145 @@
+import hashlib
+import json
+import threading
+import unittest
+from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
+
+from age_new.browser_bridge import (
+    BrowserObservation, BrowserObservationReason, BrowserOrigin, BrowserSessionId,
+    BrowserSlot, BrowserSlotKind,
+)
+from age_new.browser_command_broker import AcceptedBrowserObservation, BrowserCommandBroker
+from age_new.age_work_browser_provider import AgeWorkBrowserProvider
+from age_new.domain import (
+    ContextId, ConversationId, ExecutionSessionId, LeaseId, ModelId,
+    PageId, ResourceLeaseId, TabId,
+)
+from age_new.domain.ids import OperationId
+from age_new.tool_executor import ToolExecutionNotDispatched, ToolInvocation
+
+
+class AgeWorkBrowserProviderTests(unittest.TestCase):
+    def setUp(self):
+        self.now = datetime.now(timezone.utc)
+        self.source_id = "c" * 64
+        self.observation = BrowserObservation(
+            browser_session_id=BrowserSessionId("d" * 32),
+            tab_id=TabId("chrome-tab-21"), page_id=PageId("document-21"),
+            origin=BrowserOrigin("https://example.test"), page_url="https://example.test/app",
+            sequence=1, revision=1, reason=BrowserObservationReason.OUTPUT_CHANGE,
+            observed_at=self.now,
+            slots=(
+                BrowserSlot("slot-1", BrowserSlotKind.ACTION, "button", "Continue", "Continue"),
+                BrowserSlot("slot-2", BrowserSlotKind.OUTPUT, "output", "Result", "Before"),
+            ),
+            conversation_id=ConversationId("conversation-21"),
+            context_id=ContextId("context-21"), model_id=ModelId("model-21"),
+        )
+        self.accepted = AcceptedBrowserObservation(self.observation, "event-before", self.source_id, self.now)
+        self.broker = BrowserCommandBroker(clock=lambda: self.now)
+        self.broker.sync_context(self.source_id, "context-21", active=True)
+        self.broker.record_observation(self.accepted)
+        self.provider = AgeWorkBrowserProvider(
+            self.broker, allowed_origins=("https://example.test",), clock=lambda: self.now,
+        )
+
+    def _invocation(self):
+        arguments = {
+            "browser_session_id": str(self.observation.browser_session_id),
+            "target_ref": "slot-1",
+        }
+        return ToolInvocation(
+            call_id="call-age-work-1", tool_name="age_work_browser_click_v1",
+            tool_version="1.0.0", provider_ref=self.provider.provider_ref,
+            provider_version=self.provider.provider_version, arguments=arguments,
+            arguments_sha256=hashlib.sha256(json.dumps(arguments, sort_keys=True).encode()).hexdigest(),
+            operation_id=OperationId("operation-age-work-1"),
+            task_id="task-21", agent_id="agent-21",
+            resource_id=f"age-work-browser:{self.observation.browser_session_id}",
+            deadline_at=self.now + timedelta(seconds=20), is_cancelled=lambda: False,
+            execution_session_id="execution-21", tab_id=str(self.observation.tab_id),
+            origin=self.observation.origin.value, observation_id="event-before",
+            observation_version=1, observed_at=self.now,
+            task_lease_id=LeaseId("task-lease-21"), task_fencing_token=3,
+            resource_lease_id=ResourceLeaseId("resource-lease-21"), resource_fencing_token=4,
+            policy_decision_id="policy-decision-21", idempotency_key="idempotency-age-work-21",
+            approval_reference="approval-age-work-21",
+        )
+
+    def test_provider_dispatches_only_after_authority_guard_and_verifies_new_observation(self):
+        calls = []
+        @contextmanager
+        def guard():
+            calls.append("guard_enter")
+            yield
+            calls.append("guard_exit")
+
+        outcome = {}
+        def run_provider():
+            try:
+                outcome["result"] = self.provider.execute(
+                    self._invocation(),
+                    before_side_effect=lambda: calls.append("policy_and_lease_revalidated"),
+                    side_effect_guard=guard,
+                )
+            except Exception as error:
+                outcome["error"] = error
+
+        worker = threading.Thread(target=run_provider)
+        worker.start()
+        command = self.broker.poll(
+            tab_id=str(self.observation.tab_id),
+            browser_session_id=str(self.observation.browser_session_id),
+            page_id=str(self.observation.page_id), sequence=1, revision=1,
+            snapshot_hash=self.observation.snapshot_hash,
+            observation_event_id="event-before", observation_source_id=self.source_id,
+            wait_seconds=1,
+        )
+        self.assertEqual(command["operation_id"], "operation-age-work-1")
+        self.assertIn("task_lease_id", command)
+        self.assertIn("policy_decision_id", command)
+
+        after = BrowserObservation(
+            browser_session_id=self.observation.browser_session_id,
+            tab_id=self.observation.tab_id, page_id=self.observation.page_id,
+            origin=self.observation.origin, page_url=self.observation.page_url,
+            sequence=2, revision=2, reason=BrowserObservationReason.OUTPUT_CHANGE,
+            observed_at=self.now + timedelta(milliseconds=10),
+            slots=(
+                BrowserSlot("slot-1", BrowserSlotKind.ACTION, "button", "Continue", "Continue"),
+                BrowserSlot("slot-2", BrowserSlotKind.OUTPUT, "output", "Result", "After"),
+            ),
+            conversation_id=self.observation.conversation_id,
+            context_id=self.observation.context_id, model_id=self.observation.model_id,
+        )
+        accepted_after = AcceptedBrowserObservation(after, "event-after", self.source_id, after.observed_at)
+        self.broker.record_observation(accepted_after)
+        self.broker.complete(
+            operation_id="operation-age-work-1", action_id=command["action_id"],
+            tab_id=str(self.observation.tab_id),
+            browser_session_id=str(self.observation.browser_session_id),
+            page_id=str(self.observation.page_id), dispatch_state="succeeded",
+            observation_event_id="event-after",
+        )
+        worker.join(timeout=2)
+        self.assertFalse(worker.is_alive())
+        self.assertNotIn("error", outcome)
+        self.assertTrue(outcome["result"]["verified"])
+        self.assertEqual(outcome["result"]["evidence_ref"], "event:event-after")
+        self.assertEqual(calls.count("policy_and_lease_revalidated"), 2)
+
+    def test_missing_attachment_is_proven_not_dispatched(self):
+        self.broker.detach_tab(
+            self.source_id, str(self.observation.tab_id), str(self.observation.browser_session_id),
+        )
+        with self.assertRaises(ToolExecutionNotDispatched):
+            self.provider.execute(
+                self._invocation(),
+                before_side_effect=lambda: self.fail("must not authorize"),
+                side_effect_guard=lambda: self.fail("must not enter guard"),
+            )
+
+
+if __name__ == "__main__":
+    unittest.main()
