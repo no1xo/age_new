@@ -393,7 +393,7 @@ class CuaDriverDesktopProvider:
                 pid=session.pid, window_id=session.window_id, session=session.driver_session,
                 query=None, include_accessibility_tree=True, include_screenshot=False,
                 screenshot_out_file=None, max_elements=self.max_elements, max_depth=8,
-                max_dimension=None,
+                max_dimension=None, max_image_dimension=None,
             )),
             timeout=self.action_timeout_seconds,
         )

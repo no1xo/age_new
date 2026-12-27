@@ -127,6 +127,7 @@ class CuaDriverDesktopProviderTests(unittest.TestCase):
         self.assertEqual(password["value"], "[REDACTED]")
         self.assertEqual(initial["revision"], 1)
         self.assertIsNone(_CuaDriver.instance.last_window_input.max_dimension)
+        self.assertIsNone(_CuaDriver.instance.last_window_input.max_image_dimension)
 
         args = {
             "session_id": self.session_id,
