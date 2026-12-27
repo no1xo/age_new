@@ -1,5 +1,6 @@
 import hashlib
 import json
+from importlib.util import find_spec
 from dataclasses import replace
 import threading
 import unittest
@@ -70,6 +71,7 @@ class AgeWorkBrowserProviderTests(unittest.TestCase):
             approval_reference="approval-age-work-21",
         )
 
+    @unittest.skipUnless(find_spec("jsonschema"), "install the optional tools extra")
     def test_provider_schema_freezes_under_strict_registry_and_keeps_runtime_tab_validation(self):
         registry = ToolRegistry()
         self.provider.register_tools(registry)
