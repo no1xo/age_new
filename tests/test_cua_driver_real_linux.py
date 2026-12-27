@@ -5,8 +5,11 @@ from importlib.util import find_spec
 import os
 import platform
 import subprocess
+import tempfile
 import time
 import unittest
+from pathlib import Path
+from unittest.mock import patch
 from types import SimpleNamespace
 
 from age_new.domain.ids import ExecutionSessionId
@@ -18,6 +21,7 @@ import gi
 gi.require_version("Gtk", "3.0")
 from gi.repository import Gtk
 window = Gtk.Window(title="Age New CUA Fixture")
+window.set_wmclass("AgeNewCuaFixture", "AgeNewCuaFixture")
 window.set_default_size(360, 160)
 box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
 label = Gtk.Label(label="Count: 0")
@@ -48,6 +52,23 @@ Gtk.main()
 )
 class CuaDriverBoundedMcpLinuxTests(unittest.TestCase):
     def test_bounded_mcp_inspects_and_clicks_only_the_approved_window(self):
+        with tempfile.TemporaryDirectory(prefix="age-new-cua-xdg-") as xdg_data_home:
+            applications = Path(xdg_data_home) / "applications"
+            applications.mkdir()
+            (applications / "age-new-cua-fixture.desktop").write_text(
+                "[Desktop Entry]\n"
+                "Type=Application\n"
+                "Name=Age New CUA Fixture\n"
+                "Exec=/usr/bin/python3\n"
+                "StartupWMClass=AgeNewCuaFixture\n",
+                encoding="utf-8",
+            )
+            existing_data_dirs = os.environ.get("XDG_DATA_DIRS", "/usr/local/share:/usr/share")
+            xdg_data_dirs = xdg_data_home + os.pathsep + existing_data_dirs
+            with patch.dict(os.environ, {"XDG_DATA_DIRS": xdg_data_dirs}):
+                self._run_bounded_fixture()
+
+    def _run_bounded_fixture(self):
         app = subprocess.Popen(
             ["/usr/bin/python3", "-c", _GTK_FIXTURE],
             stdout=subprocess.DEVNULL,
@@ -129,8 +150,6 @@ class CuaDriverBoundedMcpLinuxTests(unittest.TestCase):
                 result["observation"]["elements"],
             )
 
-            # The CUA manifest itself must refuse an otherwise valid window
-            # belonging to an executable that Age New did not authorize.
             other = subprocess.Popen(
                 ["/usr/bin/xmessage", "-title", "Unapproved CUA Target", "must remain out of scope"],
                 stdout=subprocess.DEVNULL,
