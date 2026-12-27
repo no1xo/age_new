@@ -2,7 +2,7 @@
 
 This optional adapter supports bounded text generation, JSON Schema structured
 output, SSE streaming and inert native tool-call proposals. It never executes
-tools; vision remains unsupported.
+tools; streaming image input remains unsupported.
 """
 from __future__ import annotations
 
@@ -24,6 +24,7 @@ from age_new.openai_compatible_provider import (
     OpenAICompatibleAPI,
     OpenAICompatibleEndpointProfile,
     ProviderHTTPError,
+    validate_vision_request,
     ProviderProtocolError,
     ProviderTransportError,
     UnsupportedProviderCapability,
@@ -114,7 +115,18 @@ class OpenAISDKProvider:
             return self.client.chat.completions.create(**kwargs)
         kwargs = {
             "model": descriptor.provider_model_ref,
-            "input": request.context.text,
+            "input": (
+                [{
+                    "role": "user",
+                    "content": (
+                        [{"type": "input_text", "text": request.context.text}]
+                        + [{
+                            "type": "input_image", "image_url": image.data_url, "detail": image.detail,
+                        } for image in request.images]
+                    ),
+                }]
+                if request.images else request.context.text
+            ),
             "max_output_tokens": request.max_output_tokens,
             "stream": False,
             "timeout": timeout,
@@ -263,6 +275,8 @@ class OpenAISDKProvider:
             raise UnsupportedProviderCapability("streaming tool-call proposals are not supported")
         if request.structured_output is not None:
             raise UnsupportedProviderCapability("structured output streaming is not supported")
+        if request.images:
+            raise UnsupportedProviderCapability("vision streaming is not supported")
         if request.max_output_tokens > descriptor.max_output_tokens:
             raise ValueError("requested output exceeds the model descriptor limit")
         self._check_stream_liveness(request)
@@ -277,7 +291,17 @@ class OpenAISDKProvider:
             if self.profile.api is OpenAICompatibleAPI.CHAT_COMPLETIONS:
                 kwargs: dict[str, Any] = {
                     "model": descriptor.provider_model_ref,
-                    "messages": [{"role": "user", "content": request.context.text}],
+                    "messages": [{
+                        "role": "user",
+                        "content": (
+                            [{"type": "text", "text": request.context.text}]
+                            + [{
+                                "type": "image_url",
+                                "image_url": {"url": image.data_url, "detail": image.detail},
+                            } for image in request.images]
+                            if request.images else request.context.text
+                        ),
+                    }],
                     "max_tokens": request.max_output_tokens,
                     "stream": True,
                     "stream_options": {"include_usage": True},
@@ -405,6 +429,7 @@ class OpenAISDKProvider:
                 raise UnsupportedProviderCapability("model descriptor does not advertise structured output")
             from age_new.structured_output import validate_schema
             validate_schema(request.structured_output)
+        validate_vision_request(self.profile, descriptor, request)
         if request.cancellation_token is not None:
             request.cancellation_token.raise_if_cancelled()
         timeout = self.profile.timeout_seconds
