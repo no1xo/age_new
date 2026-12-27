@@ -12,6 +12,11 @@ from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener, urlopen
 import ipaddress
 
+from age_new.provider_discovery import (
+    ProviderDiscoveryProtocolError,
+    ProviderModelInventory,
+    parse_provider_model_inventory,
+)
 from age_new.model_registry import (
     InferenceRequest,
     InferenceResponse,
@@ -588,7 +593,7 @@ class OpenAICompatibleProvider:
         except OSError:
             raise ProviderTransportError("provider endpoint could not be reached") from None
 
-    def discover_models(self, *, max_models: int):
+    def discover_models(self, *, max_models: int) -> ProviderModelInventory:
         """Read the endpoint's model inventory; never probes inference capabilities or registers models."""
         if isinstance(max_models, bool) or not isinstance(max_models, int) or max_models < 1:
             raise ValueError("max_models must be a positive integer")
@@ -606,8 +611,9 @@ class OpenAICompatibleProvider:
                 content_length = response.headers.get("Content-Length")
                 if content_length is not None:
                     try:
-                        if int(content_length) > self.profile.max_response_bytes:
-                            raise ProviderProtocolError("provider model inventory exceeds configured size limit")
+                        declared_length = int(content_length)
+                        if declared_length < 0 or declared_length > self.profile.max_response_bytes:
+                            raise ProviderProtocolError("provider model inventory has invalid or excessive Content-Length")
                     except ValueError:
                         raise ProviderProtocolError("provider model inventory has invalid Content-Length") from None
                 raw = response.read(self.profile.max_response_bytes + 1)
@@ -623,10 +629,6 @@ class OpenAICompatibleProvider:
         except OSError:
             raise ProviderTransportError("provider model discovery transport failed") from None
 
-        from age_new.provider_discovery import (
-            ProviderDiscoveryProtocolError,
-            parse_provider_model_inventory,
-        )
         try:
             return parse_provider_model_inventory(
                 raw,
