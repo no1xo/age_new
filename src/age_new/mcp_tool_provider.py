@@ -149,7 +149,7 @@ def _normalize_closed_schema(schema: Mapping[str, object]) -> dict:
                 if not isinstance(properties, Mapping):
                     raise MCPToolPolicyError("MCP object schema properties must be an object")
                 additional = node.get("additionalProperties")
-                if additional not in (None, False):
+                if additional is not None and additional is not False:
                     raise MCPToolPolicyError(
                         "MCP schemas with explicit additionalProperties are not accepted"
                     )
