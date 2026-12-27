@@ -3,6 +3,7 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
+dependencies = ["jsonschema>=4.23,<5"]
 name = "age-new"
 version = "0.1.0"
 description = "Model-independent, event-driven agent operating system core"
