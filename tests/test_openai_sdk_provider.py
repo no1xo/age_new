@@ -79,6 +79,59 @@ class OpenAISDKProviderTests(unittest.TestCase):
             "https://sdk-fixture.invalid/v1", api, **kwargs,
         )
 
+    def _tool_history_request(self):
+        tool = ToolDefinition.from_schema(
+            "lookup", {
+                "type": "object", "properties": {"key": {"type": "string"}},
+                "required": ["key"], "additionalProperties": False,
+            },
+        )
+        proposal = ToolCallProposal("call-sdk-history", "lookup", '{"key":"beta"}')
+        result_ref = "sha256:" + "c" * 64
+        result = ToolCallResult(
+            proposal.call_id, proposal.name,
+            '{"result":{"value":9},"result_ref":"' + result_ref + '"}',
+            result_ref,
+        )
+        history = ToolCallRound("Using lookup.", (proposal,), (result,))
+        return InferenceRequest(
+            "sdk-history-request", self.model.model_id, self.context, 128,
+            required_capabilities=(ModelCapability.TEXT_GENERATION, ModelCapability.TOOL_CALLING),
+            tools=(tool,), tool_history=(history,),
+        )
+
+    def test_sdk_chat_completion_receives_assistant_tool_calls_and_tool_results(self):
+        provider = OpenAISDKProvider(
+            "sdk-provider",
+            self.profile(capabilities=(ModelCapability.TEXT_GENERATION, ModelCapability.TOOL_CALLING)),
+            client=self.client,
+        )
+        provider._invoke(self.model, self._tool_history_request(), 30.0)
+        messages = self.chat.kwargs["messages"]
+        self.assertEqual(messages[1]["role"], "assistant")
+        self.assertEqual(messages[1]["tool_calls"][0]["id"], "call-sdk-history")
+        self.assertEqual(messages[2]["role"], "tool")
+        self.assertEqual(messages[2]["tool_call_id"], "call-sdk-history")
+        self.assertIn('"result_ref":"sha256:' + "c" * 64, messages[2]["content"])
+
+    def test_sdk_responses_receives_function_call_and_output_items(self):
+        provider = OpenAISDKProvider(
+            "sdk-provider",
+            self.profile(
+                OpenAICompatibleAPI.RESPONSES,
+                capabilities=(ModelCapability.TEXT_GENERATION, ModelCapability.TOOL_CALLING),
+            ),
+            client=self.client,
+        )
+        provider._invoke(self.model, self._tool_history_request(), 30.0)
+        items = self.responses.kwargs["input"]
+        self.assertEqual(items[1]["type"], "assistant")
+        self.assertEqual(items[2]["type"], "function_call")
+        self.assertEqual(items[2]["call_id"], "call-sdk-history")
+        self.assertEqual(items[3]["type"], "function_call_output")
+        self.assertEqual(items[3]["call_id"], "call-sdk-history")
+        self.assertIn('"result_ref":"sha256:' + "c" * 64, items[3]["output"])
+
     def test_official_sdk_client_is_used_through_canonical_dispatcher(self):
         provider = OpenAISDKProvider("sdk-provider", self.profile(), client=self.client)
         models = ModelRegistry()
