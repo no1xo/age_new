@@ -106,7 +106,7 @@ jobs:
       - name: Validate artifact-backed vision inputs and provider payloads
         env:
           PYTHONPATH: src
-        run: python -m unittest tests.test_inference_image_inputs tests.test_openai_vision -v
+        run: python -m unittest tests.test_artifact_access tests.test_inference_image_inputs tests.test_openai_vision -v
 
   age-work-bridge-integration:
     runs-on: ubuntu-latest
