@@ -52,6 +52,19 @@ class CuaDesktopProviderError(RuntimeError):
     """The bounded Cua Driver MCP server or its local desktop contract failed."""
 
 
+class CuaDriverRefusal(CuaDesktopProviderError):
+    """A structured Cua refusal; it is not inferred from diagnostic text."""
+
+    def __init__(self, tool_name: str, refusal_code: str, effect: str | None) -> None:
+        self.tool_name = tool_name
+        self.refusal_code = refusal_code
+        self.effect = effect
+        self.dispatch_outcome = "not_dispatched" if effect == "refused" else "unknown"
+        super().__init__(
+            f"Cua Driver refused {tool_name} with code {refusal_code}"
+        )
+
+
 @dataclass(slots=True)
 class _DesktopObservation:
     sequence: int
@@ -284,9 +297,22 @@ class CuaDriverDesktopProvider:
             timeout_seconds=min(self.action_timeout_seconds, timeout or self.action_timeout_seconds),
             cancellation_check=cancelled,
         )
-        if getattr(result, "is_error", False):
-            raise CuaDesktopProviderError("Cua Driver MCP tool returned isError=true: " + name)
         structured = getattr(result, "structured_content", None)
+        if getattr(result, "is_error", False):
+            if isinstance(structured, Mapping):
+                refusal = structured.get("refusal")
+                nested = refusal if isinstance(refusal, Mapping) else {}
+                code = structured.get("code")
+                if not isinstance(code, str):
+                    code = nested.get("code")
+                effect = structured.get("effect")
+                if not isinstance(effect, str):
+                    effect = nested.get("effect")
+                if isinstance(code, str) and code:
+                    raise CuaDriverRefusal(
+                        name, code, effect if isinstance(effect, str) else None,
+                    )
+            raise CuaDesktopProviderError("Cua Driver MCP tool returned isError=true: " + name)
         if not isinstance(structured, Mapping):
             raise CuaDesktopProviderError("Cua Driver MCP tool did not return structured JSON: " + name)
         return dict(structured)
