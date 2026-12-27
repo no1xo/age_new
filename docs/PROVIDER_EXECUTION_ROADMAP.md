@@ -120,28 +120,23 @@ PR #184 completed the provider-neutral `ToolCallResult`/`ToolCallRound` round-tr
 
 ### Phase 4 — Playwright Browser Adapter
 
-**Current implementation slice (PR pending CI)**
-- Adds the exact-pinned optional Python dependency `playwright==1.66.1`; the default installation remains browser-free.
-- Adds an isolated Chromium provider. Every Age New browser session owns a fresh Playwright BrowserContext and one page; the adapter has no CDP attach path and cannot take over the user's Age Work Chrome session.
-- Applies an explicit HTTP(S) origin allowlist to every routed request, blocks service workers and popups, disables downloads, and rejects cross-origin navigation from an established page.
-- Registers bounded `browser_navigate_v1` and `browser_inspect_v1` tools through the existing ToolRegistry/ToolProvider contract. Browser resource identity is stable per session and uses the existing `BROWSER_TAB` resource lease kind.
-- Returns bounded, sanitized interactive-element observations using the existing BrowserObservation/BrowserSessionState freshness contract. The ToolInvocation now carries trusted execution-session and observation metadata so an adapter can verify the Task context against the exact browser session/page revision.
-- This is the isolated session + navigation/inspection slice only. Click/fill/submit, downloads/screenshots as artifacts, durable session recovery/reconciliation, and the complete Task → ToolExecutor → PolicyRuntime → Playwright end-to-end acceptance gate remain open. Browser session state is currently process-local; a lost browser process is not automatically recreated or replayed.
+**Core execution gate: implemented and GitHub-hosted CI verified (2026-12-27).**
 
-**Scope**
-- Implement Playwright as a first-class Browser/Application execution adapter using the existing execution session, resource lease, operation and policy contracts.
-- Support capability discovery, isolated browser context/session lifecycle, observation, bounded UI operations, cancellation, inspection and cleanup.
-- Keep the existing Age Work user-owned Chrome session as a separate provider/session type.
+- PR #189 adds isolated Chromium BrowserContexts, explicit HTTP(S) origin allowlisting, bounded navigation and freshness-bound inspection. It has no CDP attach path and cannot take over an Age Work user-owned Chrome session.
+- PR #190 adds `browser_click_v1`, `browser_fill_v1` and approval-required `browser_submit_v1`. Actions use only observed slot references and accessible names; arbitrary CSS/XPath and raw JavaScript are not accepted. Exact observation revision/hash and trusted Task binding are required; targets must resolve uniquely and be visible/enabled. Sensitive targets are rejected.
+- PR #191 verifies the Task → ToolExecutor → PolicyRuntime → resource lease/fencing → Playwright action → post-action observation path against a deterministic loopback fixture.
+- PR #194 adds approval-required screenshot artifacts with immutable workspace-scoped storage and verified readback.
+- PR #195 proves that loss of the post-click observation records `OUTCOME_UNKNOWN` and that duplicate delivery is blocked rather than replaying the side effect.
+- PR #196 makes closed/crashed pages and disconnected Chromium sessions terminal; later calls fail closed. It does not silently recreate a page or replay an operation.
+- PR #197 adds approval-required, origin-checked, size-bounded download artifacts with verified readback.
+- The current provider registers navigation, inspection, click, fill, submit, screenshot and download tools through the shared ToolRegistry/ToolExecutor path. The integrated browser E2E covers all seven tool types, policy decisions, leases, operation journaling, artifact provenance and an unknown-click no-replay case.
 
-**Acceptance**
-- Deterministic local fixture E2E on GitHub-hosted runners; no dependence on third-party websites or user credentials.
-- Session ownership and browser-context isolation are tested.
-- Navigation/origin scope, observation freshness, exact action arguments, lease/fencing and cancellation are enforced before side effects.
-- Timeout, browser crash, disconnect and unknown outcome are reconciled; non-idempotent actions are not blindly replayed.
-- Downloads and screenshots are stored as bounded artifacts with provenance.
-- A Playwright context cannot attach to or silently take over an Age Work user Chrome session.
+**Remaining Phase 4 acceptance gaps**
+- Browser session state remains process-local. Durable session reconstruction is not implemented; after process loss, a new isolated session is required.
+- End-to-end reconciliation after a browser process crash during a side effect is not yet demonstrated beyond the conservative unknown-outcome/no-replay boundary.
+- Cross-process recovery and physical browser acceptance remain separate validation work.
 
-**Exit gate:** a Task can perform and verify a bounded browser operation through Policy Runtime and the journal.
+**Exit-gate status:** the bounded browser operation through Policy Runtime and the operation journal is demonstrated by the GitHub-hosted Playwright E2E. This does not imply durable session recovery or completion of the full Phase 7 model-to-adapter vertical slice.
 
 ### Phase 5 — Cua Driver desktop/computer-use adapter
 
