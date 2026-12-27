@@ -5,7 +5,7 @@ from dataclasses import dataclass
 import json
 from datetime import datetime, timezone
 from enum import StrEnum
-from typing import Protocol
+from typing import Iterator, Protocol
 import re
 
 from .cancellation import CancellationToken, InferenceCancelled
@@ -19,6 +19,7 @@ from age_new.token_usage import TokenUsageRecord, TokenUsageSource
 class ModelCapability(StrEnum):
     TEXT_GENERATION = "text_generation"
     TOOL_CALLING = "tool_calling"
+    STREAMING = "streaming"
     STRUCTURED_OUTPUT = "structured_output"
     VISION = "vision"
     AUDIO_INPUT = "audio_input"
@@ -275,6 +276,54 @@ class InferenceResponse:
         object.__setattr__(self, "received_at", self.received_at.astimezone(timezone.utc))
 
 
+class InferenceStreamEventType(StrEnum):
+    TEXT_DELTA = "text_delta"
+    COMPLETED = "completed"
+
+
+@dataclass(frozen=True, slots=True)
+class InferenceStreamEvent:
+    """One bounded text delta or the terminal provider-usage event."""
+
+    request_ref: str
+    model_id: ModelId
+    event_type: InferenceStreamEventType
+    received_at: datetime
+    provider_request_ref: str | None = None
+    text_delta: str = ""
+    finish_reason: str | None = None
+    usage: TokenUsageRecord | None = None
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.request_ref, str) or not self.request_ref.strip():
+            raise ValueError("request_ref must be non-empty")
+        if not isinstance(self.model_id, ModelId):
+            raise TypeError("model_id must be ModelId")
+        if not isinstance(self.event_type, InferenceStreamEventType):
+            raise TypeError("event_type must be InferenceStreamEventType")
+        if not isinstance(self.text_delta, str):
+            raise TypeError("text_delta must be str")
+        if self.provider_request_ref is not None and (
+            not isinstance(self.provider_request_ref, str) or not self.provider_request_ref.strip()
+        ):
+            raise ValueError("provider_request_ref must be non-empty when supplied")
+        if self.event_type is InferenceStreamEventType.TEXT_DELTA:
+            if not self.text_delta or self.finish_reason is not None or self.usage is not None:
+                raise ValueError("text delta events require text and cannot carry terminal metadata")
+        else:
+            if self.text_delta or not isinstance(self.finish_reason, str) or not self.finish_reason.strip():
+                raise ValueError("completion events require a finish reason and no text delta")
+            if not isinstance(self.provider_request_ref, str) or not self.provider_request_ref.strip():
+                raise ValueError("completion events require a provider request identifier")
+            if not isinstance(self.usage, TokenUsageRecord):
+                raise TypeError("completion events require provider-reported usage")
+            if self.usage.source is not TokenUsageSource.PROVIDER_REPORTED:
+                raise ValueError("stream completion must carry provider-reported usage")
+        if self.received_at.tzinfo is None or self.received_at.utcoffset() is None:
+            raise ValueError("received_at must be timezone-aware")
+        object.__setattr__(self, "received_at", self.received_at.astimezone(timezone.utc))
+
+
 class ModelProvider(Protocol):
     provider_ref: str
 
@@ -380,3 +429,63 @@ class InferenceDispatcher:
         if request.tool_choice == "required" and not response.tool_calls:
             raise ValueError("provider did not satisfy tool_choice=required")
         return response
+
+    def stream(self, request: InferenceRequest) -> Iterator[InferenceStreamEvent]:
+        """Yield text deltas followed by exactly one provider-usage completion event."""
+        if not isinstance(request, InferenceRequest):
+            raise TypeError("request must be InferenceRequest")
+        self._check_request_liveness(request, self.clock())
+        descriptor = self.models.get(request.model_id)
+        if descriptor.status is not ModelStatus.ACTIVE:
+            raise RuntimeError("selected model is not active")
+        if not set(request.required_capabilities).issubset(descriptor.capabilities):
+            raise ValueError("selected model does not satisfy required capabilities")
+        if ModelCapability.STREAMING not in descriptor.capabilities:
+            raise ValueError("selected model does not advertise streaming")
+        if request.max_output_tokens > descriptor.max_output_tokens:
+            raise ValueError("requested output exceeds the model's configured output limit")
+        budgeted_window = (
+            request.context.available_input_tokens
+            + request.context.reserved_output_tokens
+            + request.context.safety_margin_tokens
+        )
+        if budgeted_window > descriptor.context_window_tokens:
+            raise ValueError("compiled context budget exceeds the selected model context window")
+        if request.context.tokenizer_id != descriptor.tokenizer_id:
+            raise ValueError("compiled context tokenizer does not match the selected model configuration")
+        provider = self.providers.resolve(descriptor.provider_ref)
+        stream_method = getattr(provider, "stream", None)
+        if not callable(stream_method):
+            raise ValueError("selected provider does not implement streaming")
+        if self.circuit_breaker is not None:
+            self.circuit_breaker.before_call(descriptor.provider_ref)
+        completed = False
+        try:
+            for event in stream_method(descriptor, request):
+                self._check_request_liveness(request, self.clock())
+                if completed:
+                    raise ValueError("provider emitted an event after stream completion")
+                if not isinstance(event, InferenceStreamEvent):
+                    raise TypeError("provider stream must yield InferenceStreamEvent values")
+                if event.request_ref != request.request_ref or event.model_id != request.model_id:
+                    raise ValueError("provider stream event does not match the submitted request")
+                if event.event_type is InferenceStreamEventType.COMPLETED:
+                    if (
+                        event.usage.provider_ref != descriptor.provider_ref
+                        or event.usage.model_ref != descriptor.provider_model_ref
+                        or event.usage.request_ref != request.request_ref
+                    ):
+                        raise ValueError("provider stream usage identity does not match the submitted request")
+                    if event.usage.output_tokens > request.max_output_tokens:
+                        raise ValueError("provider-reported output usage exceeds the requested output limit")
+                    completed = True
+                yield event
+            if not completed:
+                raise ValueError("provider stream ended without a completion event")
+        except Exception as error:
+            if self.circuit_breaker is not None:
+                self.circuit_breaker.record_failure(descriptor.provider_ref, error)
+            raise
+        else:
+            if self.circuit_breaker is not None:
+                self.circuit_breaker.record_success(descriptor.provider_ref)
