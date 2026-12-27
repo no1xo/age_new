@@ -11,7 +11,7 @@ from age_new.context_compiler import CompiledContext
 from age_new.domain.ids import ModelId
 from age_new.model_registry import (
     InferenceRequest, InferenceStreamEventType, ModelCapability, ModelDescriptor, ModelModality,
-    ToolCallProposal, ToolCallResult, ToolCallRound, ToolDefinition,
+    ToolCallProposal, ToolCallResult, ToolCallRound, ToolDefinition, inference_context_sha256,
 )
 from age_new.openai_compatible_provider import (
     OpenAICompatibleAPI, OpenAICompatibleEndpointProfile,
@@ -104,7 +104,10 @@ class OpenAICompatibleProviderTests(unittest.TestCase):
             json.dumps({"result": {"value": 7}, "result_ref": result_ref}),
             result_ref,
         )
-        history = ToolCallRound("Calling lookup.", (proposal,), (result,), "resp-history-1")
+        history = ToolCallRound(
+            "Calling lookup.", (proposal,), (result,), "resp-history-1",
+            inference_context_sha256(self.context),
+        )
         history_text = history.budget_text()
         history_context = replace(
             self.context,
