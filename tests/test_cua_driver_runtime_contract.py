@@ -103,7 +103,8 @@ int main(int argc, char **argv) {
                 runtime = MCPClientRuntime(server, read_timeout_seconds=20.0, max_tools=128)
                 self.assertEqual(runtime.server_info.get("version"), "0.79.3")
                 names = {tool.name for tool in runtime.list_tools()}
-                self.assertTrue({"start_session", "end_session", "list_apps", "list_windows", "get_window_state", "click"}.issubset(names))
+                required_tools = {"start_session", "end_session", "list_apps", "list_windows", "get_window_state", "click"}
+                self.assertTrue(required_tools.issubset(names), f"missing={sorted(required_tools - names)} available={sorted(names)}")
                 self.assertNotIn("type_text", names, "bounded capability manifest must hide unlisted input tools")
 
                 started = runtime.call_tool("start_session", {"session": "age-new-ci"}, timeout_seconds=10)
