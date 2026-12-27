@@ -5,9 +5,12 @@ from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from hashlib import sha256
+import ctypes
 import json
 import os
 from pathlib import Path
+import plistlib
+import sys
 import re
 import subprocess
 import tempfile
@@ -41,7 +44,7 @@ _CHILD_ENV_ALLOWLIST = {
     "GTK_A11Y", "NO_AT_BRIDGE", "QT_ACCESSIBILITY",
 }
 _REQUIRED_REMOTE_TOOLS = {
-    "start_session", "end_session", "list_apps", "list_windows", "get_window_state", "click",
+    "start_session", "end_session", "list_windows", "get_window_state", "click",
 }
 
 
@@ -88,6 +91,7 @@ class CuaDriverDesktopProvider:
         max_elements: int = 40,
         runtime_factory: Callable | None = None,
         binary_path: str,
+        process_identity_resolver: Callable[[int], tuple[str | None, str | None]] | None = None,
     ) -> None:
         if isinstance(action_timeout_seconds, bool) or not isinstance(action_timeout_seconds, (int, float)) or not 1 <= action_timeout_seconds <= 30:
             raise ValueError("action_timeout_seconds must be between 1 and 30")
@@ -105,6 +109,7 @@ class CuaDriverDesktopProvider:
         self.max_elements = max_elements
         self._runtime_factory = runtime_factory
         self._binary_path = Path(binary_path)
+        self._process_identity_resolver = process_identity_resolver or self._resolve_process_identity
         self._sessions: dict[str, _DesktopSession] = {}
         self._approved_processes: dict[int, tuple[str | None, str | None]] = {}
         self._closed = False
@@ -238,7 +243,6 @@ class CuaDriverDesktopProvider:
     @staticmethod
     def _validate_remote_contract(discovered: Mapping[str, object]) -> None:
         required_properties = {
-            "list_apps": set(),
             "list_windows": {"pid", "on_screen_only"},
             "get_window_state": {
                 "pid", "window_id", "session", "include_accessibility_tree",
@@ -277,14 +281,10 @@ class CuaDriverDesktopProvider:
         """Trusted host-side discovery; the model cannot choose a process or window."""
         if isinstance(pid, bool) or not isinstance(pid, int) or not 1 <= pid <= 4_294_967_295:
             raise ValueError("pid must be a positive 32-bit process identifier")
-        apps = self._call("list_apps", {}).get("apps", [])
-        app = next((item for item in apps if item.get("pid") == pid and item.get("running") is True), None)
-        if app is None or not self._app_is_allowed(app):
+        identity = self._process_identity_resolver(pid)
+        if not self._process_is_allowed(identity):
             raise PermissionError("process is not an explicitly allowed CUA application")
-        self._approved_processes[pid] = (
-            app.get("launch_path"),
-            app.get("bundle_id"),
-        )
+        self._approved_processes[pid] = identity
         windows = self._call("list_windows", {"pid": pid, "on_screen_only": True}).get("windows", [])
         return [
             {
@@ -293,21 +293,60 @@ class CuaDriverDesktopProvider:
                 "app_name": str(item.get("app_name", ""))[:120],
             }
             for item in windows
-            if item.get("pid") == pid and isinstance(item.get("window_id"), int)
+            if item.get("pid") in (None, pid) and isinstance(item.get("window_id"), int)
             and item["window_id"] > 0 and item.get("is_on_screen") is True
         ]
 
-    def _app_is_allowed(self, app: Mapping[str, object]) -> bool:
-        launch_path = app.get("launch_path")
-        if isinstance(launch_path, str) and launch_path:
+    @staticmethod
+    def _resolve_process_identity(pid: int) -> tuple[str | None, str | None]:
+        if sys.platform.startswith("linux"):
+            raw_path = os.readlink(f"/proc/{pid}/exe")
+            if raw_path.endswith(" (deleted)"):
+                raise PermissionError("target process executable has been deleted")
+            return str(Path(raw_path).resolve(strict=True)), None
+        if sys.platform == "darwin":
+            libproc = ctypes.CDLL("/usr/lib/libproc.dylib", use_errno=True)
+            buffer = ctypes.create_string_buffer(4096)
+            proc_pidpath = libproc.proc_pidpath
+            proc_pidpath.argtypes = [ctypes.c_int, ctypes.c_void_p, ctypes.c_uint32]
+            proc_pidpath.restype = ctypes.c_int
+            length = proc_pidpath(pid, buffer, len(buffer))
+            if length <= 0:
+                raise PermissionError("could not resolve target process executable")
+            executable = Path(buffer.value.decode("utf-8")).resolve(strict=True)
+            bundle_id = None
+            for parent in executable.parents:
+                if parent.suffix == ".app":
+                    info = parent / "Contents" / "Info.plist"
+                    if info.is_file():
+                        with info.open("rb") as stream:
+                            bundle_id = plistlib.load(stream).get("CFBundleIdentifier")
+                    break
+            return str(executable), bundle_id if isinstance(bundle_id, str) else None
+        if os.name == "nt":
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            handle = kernel32.OpenProcess(0x1000, False, pid)
+            if not handle:
+                raise PermissionError("could not open target process for identity verification")
             try:
-                resolved = str(Path(launch_path).resolve(strict=True))
-            except (OSError, RuntimeError):
-                resolved = os.path.realpath(launch_path)
-            if resolved in self.allowed_executables:
-                return True
-        bundle_id = app.get("bundle_id")
-        return isinstance(bundle_id, str) and bundle_id in self.allowed_bundle_ids
+                buffer = ctypes.create_unicode_buffer(32768)
+                size = ctypes.c_uint32(len(buffer))
+                ok = kernel32.QueryFullProcessImageNameW(handle, 0, buffer, ctypes.byref(size))
+                if not ok:
+                    raise PermissionError("could not resolve target process executable")
+                return str(Path(buffer.value).resolve(strict=True)), None
+            finally:
+                kernel32.CloseHandle(handle)
+        raise CuaDesktopProviderError("host process identity verification is unsupported on this platform")
+
+    def _process_is_allowed(self, identity: tuple[str | None, str | None]) -> bool:
+        if not isinstance(identity, tuple) or len(identity) != 2:
+            return False
+        executable, bundle_id = identity
+        return (
+            isinstance(executable, str) and executable in self.allowed_executables
+            or isinstance(bundle_id, str) and bundle_id in self.allowed_bundle_ids
+        )
 
     def open_session(
         self,
@@ -328,16 +367,14 @@ class CuaDriverDesktopProvider:
             raise ValueError("session_id must be a 32-character lowercase hex identifier")
         if pid not in self._approved_processes:
             raise PermissionError("process must be discovered and approved by the trusted host first")
-        apps = self._call("list_apps", {}).get("apps", [])
-        app = next((item for item in apps if item.get("pid") == pid and item.get("running") is True), None)
-        if app is None or not self._app_is_allowed(app):
+        current_identity = self._process_identity_resolver(pid)
+        if not self._process_is_allowed(current_identity):
             raise PermissionError("desktop process identity changed or is no longer allowed")
-        current_identity = (app.get("launch_path"), app.get("bundle_id"))
         if current_identity != self._approved_processes[pid]:
             raise PermissionError("desktop PID was reused for a different application identity")
         windows = self._call("list_windows", {"pid": pid, "on_screen_only": True}).get("windows", [])
         if not any(
-            item.get("pid") == pid and item.get("window_id") == window_id
+            item.get("pid") in (None, pid) and item.get("window_id") == window_id
             and item.get("is_on_screen") is True for item in windows
         ):
             raise PermissionError("window is not a visible window of the approved process")
@@ -392,8 +429,7 @@ class CuaDriverDesktopProvider:
         if session.closed:
             raise CuaDesktopProviderError("desktop session is closed")
         if invocation.tool_name == "desktop_inspect_v1":
-            # Resource-scoped reads must enter the same fenced guard as actions;
-            # ToolExecutor validates the lease and policy decision at this boundary.
+            # Resource-scoped reads enter the same fenced guard as actions.
             with side_effect_guard():
                 if invocation.is_cancelled():
                     raise InterruptedError("desktop inspection cancelled before read")
