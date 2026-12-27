@@ -150,6 +150,15 @@ class OpenAICompatibleProviderTests(unittest.TestCase):
         self.assertEqual(payload["input"][0]["call_id"], "call-history-1")
         self.assertIn('"result_ref":"sha256:' + "a" * 64, payload["input"][0]["output"])
 
+    def test_responses_tool_history_requires_explicit_previous_response_support(self):
+        provider = self.provider(
+            api=OpenAICompatibleAPI.RESPONSES,
+            endpoint_url=self.url.replace("/chat/completions", "/responses"),
+            capabilities=(ModelCapability.TEXT_GENERATION, ModelCapability.TOOL_CALLING),
+        )
+        with self.assertRaises(UnsupportedProviderCapability):
+            provider._request_payload(self.model, self._tool_history_request())
+
     def test_chat_completions_maps_request_and_normalizes_provider_usage(self):
         self.server.response_body = json.dumps({
             "id": "chatcmpl-123",
