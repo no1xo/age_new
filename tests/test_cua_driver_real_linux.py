@@ -58,6 +58,7 @@ box.pack_start(button, True, True, 0)
 window.add(box)
 window.connect("destroy", Gtk.main_quit)
 window.show_all()
+input_entry.grab_focus()
 publish_state()
 Gtk.main()
 '''
@@ -233,6 +234,10 @@ class CuaDriverBoundedMcpLinuxTests(unittest.TestCase):
             else:
                 self.assertEqual(key_result["status"], "dispatched")
                 self.assertEqual(key_result["driver_effect"], "confirmed")
+                self.assertTrue(
+                    json.loads(Path(state_path).read_text(encoding="utf-8"))["submitted"],
+                    "CUA confirmed Enter dispatch but the GTK fixture did not observe activation",
+                )
             self.assertEqual(len(press_calls), 1)
 
             other = subprocess.Popen(
