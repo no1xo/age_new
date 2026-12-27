@@ -91,6 +91,15 @@ The next bounded slice is in PR review/CI: provider-neutral `ToolCallResult`/`To
 - HTTP policy rejects non-loopback plaintext HTTP, userinfo, query strings and fragments; stdio requires an absolute existing executable and validates arguments/environment entries.
 - This slice is client lifecycle/discovery only; it does not yet register MCP tools or invoke them through ToolExecutor. Server allowlisting/auth-secret binding, tool identity/schema provenance and policy-bound execution remain open.
 
+**Current provider-binding slice (PR pending CI)**
+- Adds one `MCPToolProvider` per discovered tool and a binding factory that creates a namespaced `ToolDefinition`, version/config-pinned provider identity and `ToolRegistration`.
+- Binding requires a local `MCPToolPolicy`; server annotations such as read-only/destructive/idempotency hints are retained as metadata but never grant permissions or determine side-effect classification.
+- Provider identity includes a non-secret `auth_context_ref`, server identity/version, exact input/output schema digests and local policy manifest; credentials themselves are excluded.
+- MCP input schemas are locally closed at every object boundary, preserve optional declared fields, and reject explicit open-ended additional-properties contracts. The registry continues to reject remote references and regex constraints.
+- Resource-scoped tools require explicit local `ResourceKind` and JSON Pointer identity selectors. The provider derives a stable opaque `ResourceId` from the selected values and tenant/server identity.
+- Tool calls revalidate policy through the supplied `before_side_effect` callback and run inside the supplied resource guard; MCP timeout/cancellation is never retried and remains an unknown outcome for side-effecting tools.
+- The adapter is not a remote fencing protocol. Side-effecting calls are bounded to 30 seconds and still use the existing local publication guard; distributed server-side fencing/reconciliation remains a separate requirement.
+
 **Acceptance**
 - Explicit server allowlist and authentication/secret isolation.
 - Schema validation, bounded payloads, timeouts, cancellation and connection/session cleanup.
