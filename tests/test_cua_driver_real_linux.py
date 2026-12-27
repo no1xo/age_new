@@ -239,6 +239,10 @@ class CuaDriverBoundedMcpLinuxTests(unittest.TestCase):
                     "CUA confirmed Enter dispatch but the GTK fixture did not observe activation",
                 )
             self.assertEqual(len(press_calls), 1)
+            self.assertTrue(
+                json.loads(Path(state_path).read_text(encoding="utf-8"))["submitted"],
+                "the GTK application did not observe the virtual Enter key",
+            )
 
             other = subprocess.Popen(
                 ["/usr/bin/xmessage", "-title", "Unapproved CUA Target", "must remain out of scope"],
