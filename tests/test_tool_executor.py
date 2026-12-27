@@ -1,6 +1,7 @@
 """End-to-end policy-bound tool execution against local durable primitives."""
 from dataclasses import replace
 from datetime import datetime, timezone
+import importlib.util
 from hashlib import sha256
 import tempfile
 import unittest
@@ -95,6 +96,7 @@ def _registry(provider):
     return registry.freeze()
 
 
+@unittest.skipUnless(importlib.util.find_spec("jsonschema"), "install the optional tools extra")
 class ToolExecutorTests(unittest.TestCase):
     def _runtime(self, root, provider):
         database = SQLiteDatabase(root / "tool-executor.sqlite3")
