@@ -7,7 +7,7 @@ from age_new.domain.ids import ModelId
 from age_new.model_registry import (
     InferenceDispatcher, InferenceRequest, InferenceResponse,
     ModelCapability, ModelDescriptor, ModelModality, ModelRegistry,
-    ModelStatus, ProviderRegistry, ToolCallProposal, ToolCallResult, ToolCallResultStatus, ToolCallRound, ToolDefinition,
+    ModelStatus, ProviderRegistry, ToolCallProposal, ToolCallResult, ToolCallResultStatus, ToolCallRound, ToolDefinition, inference_context_sha256,
 )
 from age_new.token_usage import TokenUsageRecord, TokenUsageSource
 
@@ -270,7 +270,10 @@ class ModelRegistryTests(unittest.TestCase):
             '{"result":{"ok":true},"result_ref":"sha256:' + "b" * 64 + '"}',
             "sha256:" + "b" * 64,
         )
-        history = ToolCallRound("", (proposal,), (result,))
+        history = ToolCallRound(
+            "", (proposal,), (result,),
+            base_context_sha256=inference_context_sha256(self.context()),
+        )
         history_text = history.budget_text()
         compiled_history_context = self.context(
             input_tokens=11,
