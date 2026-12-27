@@ -60,6 +60,7 @@ class PlaywrightBrowserProviderTests(unittest.TestCase):
         return SimpleNamespace(
             tool_name=tool_name,
             arguments=arguments,
+            resource_id=str(self.provider.resource_id(arguments)),
             execution_session_id=str(execution_session_id),
             deadline_at=datetime.now(timezone.utc).replace(microsecond=0) + __import__("datetime").timedelta(seconds=15),
             is_cancelled=lambda: False,
