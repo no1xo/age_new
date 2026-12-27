@@ -169,15 +169,19 @@ class WindowsRawInputMonitor:
 
 
 def _helper_main() -> int:
-    """Win32 message-only window receiving Raw Input without payload inspection."""
+    """Win32 message-only window receiving activity-only Raw Input notifications."""
     if sys.platform != "win32":
         return 2
+
     user32 = ctypes.WinDLL("user32", use_last_error=True)
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.GetModuleHandleW.argtypes = [wintypes.LPCWSTR]
+    kernel32.GetModuleHandleW.restype = wintypes.HINSTANCE
     instance = kernel32.GetModuleHandleW(None)
+
     WM_INPUT, WM_INPUT_DEVICE_CHANGE = 0x00FF, 0x00FE
     WM_CLOSE, WM_DESTROY = 0x0010, 0x0002
-    RID_INPUT, RIDEV_INPUTSINK, RIDEV_DEVNOTIFY = 0x10000003, 0x100, 0x2000
+    RIDEV_INPUTSINK, RIDEV_DEVNOTIFY = 0x00000100, 0x00002000
     RIM_TYPEMOUSE, RIM_TYPEKEYBOARD = 0, 1
     HWND_MESSAGE = wintypes.HWND(-3)
 
@@ -188,47 +192,9 @@ def _helper_main() -> int:
     class RAWINPUTDEVICELIST(ctypes.Structure):
         _fields_ = [("hDevice", wintypes.HANDLE), ("dwType", wintypes.DWORD)]
 
-    class RAWINPUTHEADER(ctypes.Structure):
-        _fields_ = [("dwType", wintypes.DWORD), ("dwSize", wintypes.DWORD),
-                    ("hDevice", wintypes.HANDLE), ("wParam", wintypes.WPARAM)]
-
-    def count_devices():
-        count = wintypes.UINT(0)
-        user32.GetRawInputDeviceList(None, ctypes.byref(count), ctypes.sizeof(RAWINPUTDEVICELIST))
-        if not count.value:
-            return 0
-        items = (RAWINPUTDEVICELIST * count.value)()
-        result = user32.GetRawInputDeviceList(items, ctypes.byref(count), ctypes.sizeof(RAWINPUTDEVICELIST))
-        if result == 0xFFFFFFFF:
-            raise OSError("GetRawInputDeviceList failed")
-        return sum(x.dwType in (RIM_TYPEMOUSE, RIM_TYPEKEYBOARD) for x in items[:count.value])
-
-    WNDPROC = ctypes.WINFUNCTYPE(ctypes.c_ssize_t, wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)
-
-    def emit(kind):
-        print(json.dumps({"type": kind, "device_count": count_devices()}), flush=True)
-
-    @WNDPROC
-    def wndproc(hwnd, msg, wparam, lparam):
-        if msg == WM_INPUT:
-            size = wintypes.UINT(0)
-            result = user32.GetRawInputData(wintypes.HANDLE(lparam), RID_INPUT, None,
-                                            ctypes.byref(size), ctypes.sizeof(RAWINPUTHEADER))
-            if result == 0xFFFFFFFF or size.value < ctypes.sizeof(RAWINPUTHEADER):
-                emit("error")
-            else:
-                emit("activity")
-            return user32.DefWindowProcW(hwnd, msg, wparam, lparam)
-        if msg == WM_INPUT_DEVICE_CHANGE:
-            emit("devices_changed")
-            return 0
-        if msg == WM_CLOSE:
-            user32.DestroyWindow(hwnd)
-            return 0
-        if msg == WM_DESTROY:
-            user32.PostQuitMessage(0)
-            return 0
-        return user32.DefWindowProcW(hwnd, msg, wparam, lparam)
+    WNDPROC = ctypes.WINFUNCTYPE(
+        ctypes.c_ssize_t, wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM
+    )
 
     class WNDCLASSW(ctypes.Structure):
         _fields_ = [("style", wintypes.UINT), ("lpfnWndProc", WNDPROC),
@@ -237,31 +203,123 @@ def _helper_main() -> int:
                     ("hCursor", wintypes.HANDLE), ("hbrBackground", wintypes.HANDLE),
                     ("lpszMenuName", wintypes.LPCWSTR), ("lpszClassName", wintypes.LPCWSTR)]
 
-    name = "AgeNewRawInputWindow"
-    wc = WNDCLASSW()
-    wc.lpfnWndProc, wc.hInstance, wc.lpszClassName = wndproc, instance, name
-    if not user32.RegisterClassW(ctypes.byref(wc)) and ctypes.get_last_error() != 1410:
-        emit("error")
-        return 3
-    hwnd = user32.CreateWindowExW(0, name, name, 0, 0, 0, 0, 0, HWND_MESSAGE, None, instance, None)
-    if not hwnd:
-        emit("error")
-        return 4
-    devices = (RAWINPUTDEVICE * 2)(
-        RAWINPUTDEVICE(1, 2, RIDEV_INPUTSINK | RIDEV_DEVNOTIFY, hwnd),
-        RAWINPUTDEVICE(1, 6, RIDEV_INPUTSINK | RIDEV_DEVNOTIFY, hwnd),
+    user32.GetRawInputDeviceList.argtypes = [
+        ctypes.POINTER(RAWINPUTDEVICELIST), ctypes.POINTER(wintypes.UINT), wintypes.UINT
+    ]
+    user32.GetRawInputDeviceList.restype = wintypes.UINT
+    user32.RegisterClassW.argtypes = [ctypes.POINTER(WNDCLASSW)]
+    user32.RegisterClassW.restype = wintypes.ATOM
+    user32.CreateWindowExW.argtypes = [
+        wintypes.DWORD, wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.DWORD,
+        ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+        wintypes.HWND, wintypes.HMENU, wintypes.HINSTANCE, wintypes.LPVOID,
+    ]
+    user32.CreateWindowExW.restype = wintypes.HWND
+    user32.RegisterRawInputDevices.argtypes = [
+        ctypes.POINTER(RAWINPUTDEVICE), wintypes.UINT, wintypes.UINT
+    ]
+    user32.RegisterRawInputDevices.restype = wintypes.BOOL
+    user32.DefWindowProcW.argtypes = [
+        wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM
+    ]
+    user32.DefWindowProcW.restype = ctypes.c_ssize_t
+    user32.DestroyWindow.argtypes = [wintypes.HWND]
+    user32.DestroyWindow.restype = wintypes.BOOL
+    user32.PostQuitMessage.argtypes = [ctypes.c_int]
+    user32.GetMessageW.argtypes = [
+        ctypes.POINTER(wintypes.MSG), wintypes.HWND, wintypes.UINT, wintypes.UINT
+    ]
+    user32.GetMessageW.restype = ctypes.c_int
+    user32.TranslateMessage.argtypes = [ctypes.POINTER(wintypes.MSG)]
+    user32.TranslateMessage.restype = wintypes.BOOL
+    user32.DispatchMessageW.argtypes = [ctypes.POINTER(wintypes.MSG)]
+    user32.DispatchMessageW.restype = ctypes.c_ssize_t
+
+    def count_devices() -> int:
+        count = wintypes.UINT(0)
+        result = user32.GetRawInputDeviceList(
+            None, ctypes.byref(count), ctypes.sizeof(RAWINPUTDEVICELIST)
+        )
+        if result == 0xFFFFFFFF:
+            raise ctypes.WinError(ctypes.get_last_error())
+        if count.value == 0:
+            return 0
+        entries = (RAWINPUTDEVICELIST * count.value)()
+        result = user32.GetRawInputDeviceList(
+            entries, ctypes.byref(count), ctypes.sizeof(RAWINPUTDEVICELIST)
+        )
+        if result == 0xFFFFFFFF:
+            raise ctypes.WinError(ctypes.get_last_error())
+        return sum(
+            1 for item in entries[:count.value]
+            if item.dwType in (RIM_TYPEMOUSE, RIM_TYPEKEYBOARD)
+        )
+
+    def emit(kind: str) -> None:
+        try:
+            count = count_devices()
+        except OSError:
+            count = 0
+            kind = "error"
+        sys.stdout.write(json.dumps({"type": kind, "device_count": count}) + "\n")
+        sys.stdout.flush()
+
+    @WNDPROC
+    def wndproc(hwnd, message, wparam, lparam):
+        if message == WM_INPUT:
+            # The message itself proves input activity. Do not read RAWINPUT payload.
+            emit("activity")
+            # Required cleanup for foreground WM_INPUT; does not inject or suppress input.
+            return user32.DefWindowProcW(hwnd, message, wparam, lparam)
+        if message == WM_INPUT_DEVICE_CHANGE:
+            emit("devices_changed")
+            return 0
+        if message == WM_CLOSE:
+            user32.DestroyWindow(hwnd)
+            return 0
+        if message == WM_DESTROY:
+            user32.PostQuitMessage(0)
+            return 0
+        return user32.DefWindowProcW(hwnd, message, wparam, lparam)
+
+    class_name = f"AgeNewRawInputWindow_{os.getpid()}"
+    window_class = WNDCLASSW()
+    window_class.lpfnWndProc = wndproc
+    window_class.hInstance = instance
+    window_class.lpszClassName = class_name
+    if not user32.RegisterClassW(ctypes.byref(window_class)):
+        raise ctypes.WinError(ctypes.get_last_error())
+
+    hwnd = user32.CreateWindowExW(
+        0, class_name, class_name, 0, 0, 0, 0, 0,
+        HWND_MESSAGE, None, instance, None,
     )
-    if not user32.RegisterRawInputDevices(devices, 2, ctypes.sizeof(RAWINPUTDEVICE)):
+    if not hwnd:
+        raise ctypes.WinError(ctypes.get_last_error())
+
+    registrations = (RAWINPUTDEVICE * 2)(
+        RAWINPUTDEVICE(0x01, 0x02, RIDEV_INPUTSINK | RIDEV_DEVNOTIFY, hwnd),
+        RAWINPUTDEVICE(0x01, 0x06, RIDEV_INPUTSINK | RIDEV_DEVNOTIFY, hwnd),
+    )
+    if not user32.RegisterRawInputDevices(
+        registrations, 2, ctypes.sizeof(RAWINPUTDEVICE)
+    ):
+        error = ctypes.WinError(ctypes.get_last_error())
         user32.DestroyWindow(hwnd)
         emit("error")
-        return 5
-    emit("ready")
-    msg = wintypes.MSG()
-    while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
-        user32.TranslateMessage(ctypes.byref(msg))
-        user32.DispatchMessageW(ctypes.byref(msg))
-    return 0
+        raise error
 
+    emit("ready")
+    message = wintypes.MSG()
+    while True:
+        result = user32.GetMessageW(ctypes.byref(message), None, 0, 0)
+        if result == -1:
+            raise ctypes.WinError(ctypes.get_last_error())
+        if result == 0:
+            break
+        user32.TranslateMessage(ctypes.byref(message))
+        user32.DispatchMessageW(ctypes.byref(message))
+    return 0
 
 if __name__ == "__main__" and "--helper" in sys.argv:
     raise SystemExit(_helper_main())
