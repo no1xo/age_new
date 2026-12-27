@@ -810,7 +810,7 @@ class NativeToolCallPlaywrightE2ETests(unittest.TestCase):
                     task_fencing_token=task_lease.fencing_token,
                     resource_lease_id=resource.lease.lease_id,
                     resource_fencing_token=resource.lease.fencing_token,
-                    cancellation_check=cancellation_token.is_cancelled,
+                    cancellation_check=lambda: cancellation_token.is_cancelled,
                 )
                 executor = ToolExecutor(
                     snapshot, policy, TaskLeaseManager(database), resource_manager,
@@ -1099,7 +1099,7 @@ class NativeToolCallPlaywrightE2ETests(unittest.TestCase):
                     task_fencing_token=task_lease.fencing_token,
                     resource_lease_id=resource.lease.lease_id,
                     resource_fencing_token=resource.lease.fencing_token,
-                    cancellation_check=cancellation_token.is_cancelled,
+                    cancellation_check=lambda: cancellation_token.is_cancelled,
                 )
                 executor = ToolExecutor(
                     snapshot, policy, TaskLeaseManager(database), resource_manager,
