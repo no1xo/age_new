@@ -9,6 +9,7 @@ import json
 import os
 import hmac
 import platform
+import plistlib
 from pathlib import Path
 import re
 import subprocess
@@ -43,7 +44,7 @@ _CHILD_ENV_ALLOWLIST = {
     "GTK_A11Y", "NO_AT_BRIDGE", "QT_ACCESSIBILITY",
 }
 _REQUIRED_REMOTE_TOOLS = {
-    "start_session", "end_session", "list_apps", "list_windows", "get_window_state", "click",
+    "start_session", "end_session", "list_windows", "get_window_state", "click",
 }
 
 
@@ -256,7 +257,6 @@ class CuaDriverDesktopProvider:
     @staticmethod
     def _validate_remote_contract(discovered: Mapping[str, object]) -> None:
         required_properties = {
-            "list_apps": set(),
             "list_windows": {"pid", "on_screen_only"},
             "get_window_state": {
                 "pid", "window_id", "session", "include_accessibility_tree",
@@ -291,33 +291,51 @@ class CuaDriverDesktopProvider:
             raise CuaDesktopProviderError("Cua Driver MCP tool did not return structured JSON: " + name)
         return dict(structured)
 
-    def _resolve_process_identity(self, pid: int) -> tuple[str | None, str | None]:
-        """Resolve the host process identity independently of the model and window list."""
-        if platform.system() == "Linux":
+    @staticmethod
+    def _bundle_id_for_executable(executable: str) -> str | None:
+        if platform.system() != "Darwin":
+            return None
+        path = Path(executable)
+        for parent in (path, *path.parents):
+            if parent.suffix.lower() != ".app":
+                continue
+            info = parent / "Contents" / "Info.plist"
             try:
-                executable = os.readlink(f"/proc/{pid}/exe")
-                if executable.endswith(" (deleted)"):
-                    raise PermissionError("desktop process executable has been deleted")
-                resolved = str(Path(executable).resolve(strict=True))
-            except (OSError, RuntimeError) as error:
-                raise PermissionError("could not verify the Linux desktop process executable") from error
-            if resolved not in self.allowed_executables:
-                raise PermissionError("process executable is not in the host allowlist")
-            return resolved, None
-        apps = self._call("list_apps", {}).get("apps", [])
-        app = next((item for item in apps if item.get("pid") == pid and item.get("running") is True), None)
-        if app is None or not self._app_is_allowed(app):
-            raise PermissionError("process is not an explicitly allowed CUA application")
-        launch_path = app.get("launch_path")
-        if isinstance(launch_path, str) and launch_path:
-            try:
-                launch_path = str(Path(launch_path).resolve(strict=True))
-            except (OSError, RuntimeError):
-                launch_path = os.path.realpath(launch_path)
-        else:
-            launch_path = None
-        bundle_id = app.get("bundle_id") if isinstance(app.get("bundle_id"), str) else None
-        return launch_path, bundle_id
+                with info.open("rb") as stream:
+                    value = plistlib.load(stream).get("CFBundleIdentifier")
+            except (OSError, ValueError, plistlib.InvalidFileException):
+                return None
+            return value if isinstance(value, str) and value else None
+        return None
+
+    def _resolve_process_identity(self, pid: int) -> tuple[str, str | None, float]:
+        """Resolve executable, bundle identity and process creation time on the host."""
+        try:
+            import psutil
+        except ImportError as error:
+            raise CuaDesktopProviderError(
+                "install the optional CUA extra to enable trusted process identity"
+            ) from error
+        try:
+            process = psutil.Process(pid)
+            created_before = process.create_time()
+            executable = process.exe()
+            created_after = process.create_time()
+        except (psutil.Error, OSError, ValueError) as error:
+            raise PermissionError("could not verify the desktop process identity") from error
+        if not executable or executable.endswith(" (deleted)") or created_before != created_after:
+            raise PermissionError("desktop process identity is unavailable or changed during inspection")
+        try:
+            resolved = os.path.normcase(str(Path(executable).resolve(strict=True)))
+        except (OSError, RuntimeError) as error:
+            raise PermissionError("could not resolve the desktop process executable") from error
+        bundle_id = self._bundle_id_for_executable(resolved)
+        if (
+            resolved not in self.allowed_executables
+            and (bundle_id is None or bundle_id not in self.allowed_bundle_ids)
+        ):
+            raise PermissionError("process executable or bundle ID is not in the host allowlist")
+        return resolved, bundle_id, float(created_after)
 
     def discover_windows(self, pid: int) -> list[dict[str, object]]:
         """Trusted host-side discovery; the model cannot choose a process or window."""
@@ -336,18 +354,6 @@ class CuaDriverDesktopProvider:
             if item.get("pid") == pid and isinstance(item.get("window_id"), int)
             and item["window_id"] > 0 and item.get("is_on_screen") is True
         ]
-
-    def _app_is_allowed(self, app: Mapping[str, object]) -> bool:
-        launch_path = app.get("launch_path")
-        if isinstance(launch_path, str) and launch_path:
-            try:
-                resolved = str(Path(launch_path).resolve(strict=True))
-            except (OSError, RuntimeError):
-                resolved = os.path.realpath(launch_path)
-            if resolved in self.allowed_executables:
-                return True
-        bundle_id = app.get("bundle_id")
-        return isinstance(bundle_id, str) and bundle_id in self.allowed_bundle_ids
 
     def open_session(
         self,
@@ -386,7 +392,11 @@ class CuaDriverDesktopProvider:
         # contend for one exclusive desktop resource.
         self._sessions[session_id] = _DesktopSession(
             session_id, execution_session_id, pid, window_id, driver_session,
-            ResourceId(f"cua-desktop-window:{pid}:{window_id}"),
+            ResourceId(
+                "cua-desktop-window:"
+                f"{pid}:{window_id}:"
+                + sha256(json.dumps(current_identity, separators=(",", ":")).encode()).hexdigest()[:16]
+            ),
         )
         return session_id
 
