@@ -144,8 +144,8 @@ class OpenAICompatibleEndpointProfile:
 class OpenAICompatibleProvider:
     """Bounded OpenAI-compatible inference provider for text and SSE streaming.
 
-    Native tool calls remain inert proposals; streaming tool calls, vision and
-    structured output are deliberately unsupported in this adapter version.
+    Native tool calls remain inert proposals; streaming tool calls and vision
+    are deliberately unsupported. Structured output is non-streaming only.
     """
 
     def __init__(self, provider_ref: str, profile: OpenAICompatibleEndpointProfile) -> None:
