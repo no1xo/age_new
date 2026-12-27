@@ -1,0 +1,210 @@
+"""Focused Playwright adapter tests against a deterministic loopback fixture."""
+from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from importlib.util import find_spec
+from threading import Thread
+from types import SimpleNamespace
+import unittest
+
+from age_new.domain.ids import ExecutionSessionId, TabId
+from age_new.playwright_browser_provider import (
+    BrowserObservationMismatch,
+    PlaywrightBrowserProvider,
+)
+from age_new.tool_registry import ToolRegistry
+
+
+class _FixtureHandler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        body = b"""<!doctype html><html><head><title>Age New Fixture</title></head>
+        <body><label for="query">Query</label><input id="query" aria-label="Query">
+        <input type="password" aria-label="Password" value="fixture-secret">
+        <button type="button">Continue</button><p id="status">ready</p></body></html>"""
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *_args):
+        pass
+
+
+@unittest.skipUnless(find_spec("playwright"), "install the optional browser extra")
+class PlaywrightBrowserProviderTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.server = ThreadingHTTPServer(("127.0.0.1", 0), _FixtureHandler)
+        cls.server_thread = Thread(target=cls.server.serve_forever, daemon=True)
+        cls.server_thread.start()
+        cls.url = f"http://127.0.0.1:{cls.server.server_address[1]}/"
+        cls.origin = f"http://127.0.0.1:{cls.server.server_address[1]}"
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.server.server_close()
+        cls.server_thread.join(timeout=2)
+
+    def setUp(self):
+        self.provider = PlaywrightBrowserProvider(
+            allowed_origins=(self.origin,),
+            headless=True,
+        )
+
+    def tearDown(self):
+        self.provider.close()
+
+    def _invocation(self, session_id, execution_session_id, *, tool_name, arguments, **context):
+        return SimpleNamespace(
+            tool_name=tool_name,
+            arguments=arguments,
+            resource_id=str(self.provider.resource_id(arguments)),
+            execution_session_id=str(execution_session_id),
+            deadline_at=datetime.now(timezone.utc) + timedelta(seconds=15),
+            is_cancelled=lambda: False,
+            tab_id=context.get("tab_id"),
+            origin=context.get("origin"),
+            observation_id=context.get("observation_id"),
+            observation_version=context.get("observation_version"),
+            observed_at=context.get("observed_at"),
+        )
+
+    @contextmanager
+    def _guard(self, before_side_effect, entered):
+        before_side_effect()
+        entered.append(True)
+        yield
+
+    def test_navigation_and_inspection_are_bounded_and_observation_bound(self):
+        tab_id = TabId("playwright-test-tab")
+        execution_session_id = ExecutionSessionId("playwright-test-execution")
+        session_id = self.provider.open_session(tab_id, execution_session_id)
+        entered = []
+        initial = self._invocation(
+            session_id, execution_session_id,
+            tool_name="browser_navigate_v1",
+            arguments={"session_id": str(session_id), "url": self.url + "?token=fixture-secret"},
+        )
+        result = self.provider.execute(
+            initial,
+            before_side_effect=lambda: None,
+            side_effect_guard=lambda: self._guard(lambda: None, entered),
+        )
+        self.assertEqual(result["origin"], self.origin)
+        self.assertNotIn("token", result["page_url"])
+        self.assertNotIn("fixture-secret", str(result))
+        self.assertEqual(result["revision"], 1)
+        self.assertTrue(any(slot["label"] == "Continue" for slot in result["slots"]))
+        password = next(slot for slot in result["slots"] if slot["label"] == "Password")
+        self.assertTrue(password["sensitive"])
+        self.assertEqual(password["text"], "[REDACTED]")
+        self.assertNotIn("fixture-secret", str(result))
+        self.assertTrue(entered)
+
+        observed_at = datetime.fromisoformat(result["observed_at"])
+        inspect = self._invocation(
+            session_id, execution_session_id,
+            tool_name="browser_inspect_v1",
+            arguments={
+                "session_id": str(session_id),
+                "expected_revision": result["revision"],
+                "expected_snapshot_hash": result["snapshot_hash"],
+            },
+            tab_id=str(tab_id),
+            origin=result["origin"],
+            observation_id=result["observation_id"],
+            observation_version=result["revision"],
+            observed_at=observed_at,
+        )
+        next_result = self.provider.execute(
+            inspect,
+            before_side_effect=lambda: None,
+            side_effect_guard=lambda: self._guard(lambda: None, entered),
+        )
+        self.assertEqual(next_result["revision"], 2)
+        self.assertEqual(next_result["sequence"], 2)
+
+    def test_inspection_rejects_mismatched_trusted_task_observation(self):
+        tab_id = TabId("playwright-mismatch-tab")
+        execution_session_id = ExecutionSessionId("playwright-mismatch-execution")
+        session_id = self.provider.open_session(tab_id, execution_session_id)
+        self.provider.execute(
+            self._invocation(
+                session_id, execution_session_id,
+                tool_name="browser_navigate_v1",
+                arguments={"session_id": str(session_id), "url": self.url},
+            ),
+            before_side_effect=lambda: None,
+            side_effect_guard=lambda: self._guard(lambda: None, []),
+        )
+        current = self.provider._sessions[str(session_id)].state.current_observation
+        invocation = self._invocation(
+            session_id, execution_session_id,
+            tool_name="browser_inspect_v1",
+            arguments={
+                "session_id": str(session_id),
+                "expected_revision": current.revision,
+                "expected_snapshot_hash": current.snapshot_hash,
+            },
+            tab_id=str(tab_id),
+            origin=current.origin.value,
+            observation_id="wrong-session:1",
+            observation_version=current.revision,
+            observed_at=current.observed_at,
+        )
+        with self.assertRaises(BrowserObservationMismatch):
+            self.provider.execute(
+                invocation,
+                before_side_effect=lambda: None,
+                side_effect_guard=lambda: self._guard(lambda: None, []),
+            )
+
+    def test_contexts_are_isolated_and_navigation_is_allowlisted(self):
+        first = self.provider.open_session(
+            TabId("playwright-isolated-tab-1"),
+            ExecutionSessionId("playwright-isolated-exec-1"),
+        )
+        second = self.provider.open_session(
+            TabId("playwright-isolated-tab-2"),
+            ExecutionSessionId("playwright-isolated-exec-2"),
+        )
+        self.provider.execute(
+            self._invocation(
+                first, ExecutionSessionId("playwright-isolated-exec-1"),
+                tool_name="browser_navigate_v1",
+                arguments={"session_id": str(first), "url": self.url},
+            ),
+            before_side_effect=lambda: None,
+            side_effect_guard=lambda: self._guard(lambda: None, []),
+        )
+        self.assertNotEqual(
+            self.provider._sessions[str(first)].page.url,
+            self.provider._sessions[str(second)].page.url,
+        )
+        denied = self._invocation(
+            second, ExecutionSessionId("playwright-isolated-exec-2"),
+            tool_name="browser_navigate_v1",
+            arguments={"session_id": str(second), "url": "https://example.com/"},
+        )
+        with self.assertRaises(PermissionError):
+            self.provider.execute(
+                denied,
+                before_side_effect=lambda: None,
+                side_effect_guard=lambda: self._guard(lambda: None, []),
+            )
+
+    def test_registers_closed_policy_bound_browser_tools(self):
+        registry = ToolRegistry()
+        self.provider.register_tools(registry)
+        snapshot = registry.freeze()
+        self.assertEqual(
+            {item.definition.name for item in snapshot.registrations},
+            {"browser_navigate_v1", "browser_inspect_v1"},
+        )
+        self.assertTrue(all(item.resource_scope_required for item in snapshot.registrations))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -214,6 +214,23 @@ jobs:
           AGE_WORK_BRIDGE_MODULE: ${{ github.workspace }}/age_work/extension/src/age-new-bridge.js
         run: python -m unittest tests.test_age_work_bridge_integration -v
 
+  playwright-browser-validation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install the pinned Playwright adapter and schema validation extras
+        run: python -m pip install -e ".[browser,tools]"
+      - name: Install Chromium and required system libraries
+        run: python -m playwright install --with-deps chromium
+      - name: Validate isolated browser sessions and bounded observation contracts
+        env:
+          PYTHONPATH: src
+        run: python -m unittest tests.test_playwright_browser_provider -v
+
   docker-compose-validation:
     runs-on: ubuntu-latest
     steps:
