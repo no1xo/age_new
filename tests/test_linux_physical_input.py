@@ -145,6 +145,55 @@ class LinuxPhysicalInputMonitorTests(unittest.TestCase):
         finally:
             monitor.close()
 
+    def test_reused_event_path_reopens_replugged_device(self):
+        path = self._add_device()
+        monitor = self._monitor()
+        old_device = self.opened[path]
+        try:
+            monitor.poll(1.0)
+            self.clock.advance(1.1)
+            self.assertEqual(monitor.poll(1.0).state, InputActivityState.IDLE)
+
+            replacement_root = self.devices_root / "usb" / "input" / "event0"
+            replacement_root.mkdir(parents=True)
+            link = self.sysfs / "event0" / "device"
+            link.unlink()
+            link.symlink_to(replacement_root, target_is_directory=True)
+            replacement_device = _Device()
+            self.opened[path] = replacement_device
+
+            result = monitor.poll(1.0)
+            self.assertEqual(result.state, InputActivityState.UNKNOWN)
+            self.assertEqual(result.reason, "warmup_or_hotplug_window")
+            self.assertTrue(old_device.closed)
+            self.assertFalse(replacement_device.closed)
+            self.clock.advance(1.1)
+            self.assertEqual(monitor.poll(1.0).state, InputActivityState.IDLE)
+        finally:
+            monitor.close()
+
+    def test_capability_failure_closes_newly_opened_descriptor(self):
+        self._add_device()
+
+        class BrokenCapabilitiesDevice(_Device):
+            def capabilities(self):
+                raise OSError("capability query failed")
+
+        broken = BrokenCapabilitiesDevice()
+        monitor = LinuxEvdevPhysicalInputMonitor(
+            device_enumerator=lambda: list(self.paths),
+            device_factory=lambda _path: broken,
+            sysfs_input_root=self.sysfs,
+            monotonic=self.clock,
+        )
+        try:
+            result = monitor.poll()
+            self.assertEqual(result.state, InputActivityState.UNKNOWN)
+            self.assertTrue(broken.closed)
+            self.assertEqual(result.device_count, 0)
+        finally:
+            monitor.close()
+
     def test_read_error_fails_closed_unless_activity_was_observed(self):
         self._add_device()
         monitor = self._monitor()
