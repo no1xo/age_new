@@ -44,7 +44,9 @@ def validate_instance(value: Any, spec: StructuredOutputSpec) -> None:
     validate_schema(spec)
     jsonschema = _jsonschema()
     try:
-        jsonschema.Draft202012Validator(spec.schema()).validate(value)
+        jsonschema.Draft202012Validator(
+            spec.schema(), format_checker=jsonschema.FormatChecker(),
+        ).validate(value)
     except jsonschema.exceptions.ValidationError:
         raise StructuredOutputValidationError(
             "provider output does not satisfy the declared JSON Schema"
