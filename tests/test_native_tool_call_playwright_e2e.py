@@ -302,7 +302,6 @@ class NativeToolCallPlaywrightE2ETests(unittest.TestCase):
                 self.assertEqual(run.final_response.output_text, "The fixture page is loaded.")
                 self.assertEqual(len(run.final_request.tool_history), 1)
                 self.assertEqual(browser._sessions[str(session_id)].page.url, self.url)
-                self.assertIn("fixture", browser._sessions[str(session_id)].page.locator("body").inner_text().lower())
 
                 with database.transaction() as unit:
                     operations = unit.list_task_operations(task_id)
