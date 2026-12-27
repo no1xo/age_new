@@ -320,7 +320,7 @@ class CuaDriverDesktopProvider:
             process = psutil.Process(pid)
             created_before = process.create_time()
             executable = process.exe()
-            created_after = process.create_time()
+            created_after = psutil.Process(pid).create_time()
         except (psutil.Error, OSError, ValueError) as error:
             raise PermissionError("could not verify the desktop process identity") from error
         if not executable or executable.endswith(" (deleted)") or created_before != created_after:
