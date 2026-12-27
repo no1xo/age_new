@@ -313,6 +313,8 @@ class PlaywrightBrowserProvider:
             return
         expected_id = f"{session.session_id}:{current.sequence}"
         observed_at = invocation.observed_at
+        if self._safe_page_url(session.page.url) != current.page_url:
+            raise BrowserObservationMismatch("page URL changed after the accepted observation")
         if (
             invocation.tab_id != str(session.tab_id)
             or invocation.origin != current.origin.value
@@ -324,10 +326,10 @@ class PlaywrightBrowserProvider:
             raise BrowserObservationMismatch("trusted Task context is not bound to the current browser observation")
 
     def _observe(self, session: _BrowserSession) -> dict:
-        page_url = session.page.url
-        origin = BrowserOrigin.from_url(page_url)
+        origin = BrowserOrigin.from_url(session.page.url)
         if origin.value not in self.allowed_origins:
             raise PermissionError("final page origin is not in the adapter allowlist")
+        page_url = self._safe_page_url(session.page.url)
         raw_slots = session.page.evaluate("""() => {
           const nodes = Array.from(document.querySelectorAll(
             'button,a[href],input:not([type=hidden]),textarea,select,[role=button]'
@@ -426,6 +428,23 @@ class PlaywrightBrowserProvider:
                 for slot in observation.slots
             ],
         }
+
+    @staticmethod
+    def _safe_page_url(value: str) -> str:
+        """Keep useful path provenance while removing query, fragment and token-like segments."""
+        parsed = urlsplit(value)
+        safe_segments = []
+        for segment in parsed.path.split("/"):
+            if (
+                len(segment) > 48
+                or re.search(r"(token|secret|session|auth|key|code)", segment, re.IGNORECASE)
+                or re.fullmatch(r"[A-Za-z0-9_-]{32,}", segment)
+            ):
+                safe_segments.append("[REDACTED]")
+            else:
+                safe_segments.append(segment[:128])
+        path = "/".join(safe_segments)[:512] or "/"
+        return f"{parsed.scheme}://{parsed.netloc}{path}"
 
     @staticmethod
     def _validate_url(value: object) -> str:
