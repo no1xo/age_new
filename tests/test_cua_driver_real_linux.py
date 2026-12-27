@@ -2,6 +2,7 @@
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from importlib.util import find_spec
+import json
 import os
 import platform
 import re
@@ -19,28 +20,36 @@ from age_new.cua_driver_desktop_provider import CuaDriverDesktopProvider, CuaDes
 
 _GTK_FIXTURE = r'''
 import gi
+import json
 import os
 gi.require_version("Gtk", "3.0")
 from gi.repository import Gtk
 window = Gtk.Window(title="Age New CUA Fixture")
 window.set_wmclass("AgeNewCuaFixture", "AgeNewCuaFixture")
-window.set_default_size(360, 160)
+window.set_default_size(360, 180)
 box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
 label = Gtk.Entry()
 label.set_text("Count: 0")
 label.set_editable(False)
-button = Gtk.Button(label="Increment")
-state = {"count": 0}
+input_entry = Gtk.Entry()
+input_entry.set_placeholder_text("Search")
+state = {"count": 0, "input": ""}
 state_path = os.environ["AGE_NEW_CUA_FIXTURE_STATE"]
 def publish_state():
     with open(state_path, "w", encoding="utf-8") as stream:
-        stream.write(str(state["count"]))
+        json.dump(state, stream)
 def increment(_button):
     state["count"] += 1
     label.set_text("Count: " + str(state["count"]))
     publish_state()
+def input_changed(entry):
+    state["input"] = entry.get_text()
+    publish_state()
+input_entry.connect("changed", input_changed)
+button = Gtk.Button(label="Increment")
 button.connect("clicked", increment)
 box.pack_start(label, True, True, 0)
+box.pack_start(input_entry, True, True, 0)
 box.pack_start(button, True, True, 0)
 window.add(box)
 window.connect("destroy", Gtk.main_quit)
@@ -139,22 +148,46 @@ class CuaDriverBoundedMcpLinuxTests(unittest.TestCase):
                 "expected_snapshot_hash": before["snapshot_hash"],
                 "target_ref": button["target_ref"],
             }
-            try:
-                result = provider.execute(
-                    _invocation(provider, execution, "desktop_click_v1", click_args, before),
-                    before_side_effect=lambda: None,
-                    side_effect_guard=lambda: _guard(),
-                )
-            except CuaDesktopProviderError as error:
-                # An unconfirmed background route is an unknown operation,
-                # never a successful click. Xvfb may not provide uinput.
-                self.assertIn("outcome is unknown", str(error))
-                self.assertIn(Path(state_path).read_text(encoding="utf-8"), {"0", "1"})
-            else:
-                self.assertEqual(result["action"], "click")
-                self.assertEqual(result["status"], "verified")
-                self.assertTrue(result["verified_change"], result)
-                self.assertEqual(Path(state_path).read_text(encoding="utf-8"), "1")
+            result = provider.execute(
+                _invocation(provider, execution, "desktop_click_v1", click_args, before),
+                before_side_effect=lambda: None,
+                side_effect_guard=lambda: _guard(),
+            )
+            self.assertEqual(result["action"], "click")
+            self.assertEqual(result["status"], "verified")
+            self.assertTrue(result["verified_change"], result)
+            actual_state = json.loads(Path(state_path).read_text(encoding="utf-8"))
+            self.assertEqual(actual_state["count"], 1)
+
+            editable = [
+                item for item in result["observation"]["elements"]
+                if item["editable"] and item["target_ref"] is not None
+            ]
+            self.assertTrue(editable, result["observation"]["elements"])
+            typed_value = "cua-virtual-input-42"
+            set_arguments = {
+                "session_id": session_id,
+                "expected_revision": result["observation"]["revision"],
+                "expected_snapshot_hash": result["observation"]["snapshot_hash"],
+                "target_ref": editable[0]["target_ref"],
+                "value": typed_value,
+            }
+            set_result = provider.execute(
+                _invocation(provider, execution, "desktop_set_value_v1", set_arguments, result["observation"]),
+                before_side_effect=lambda: None,
+                side_effect_guard=lambda: _guard(),
+            )
+            self.assertTrue(set_result["verified_value"], set_result)
+            self.assertNotIn(typed_value, json.dumps(set_result))
+            self.assertEqual(
+                json.loads(Path(state_path).read_text(encoding="utf-8"))["input"],
+                typed_value,
+            )
+            redacted = next(
+                item for item in set_result["observation"]["elements"]
+                if item["target_ref"] == editable[0]["target_ref"]
+            )
+            self.assertEqual(redacted["value"], "[REDACTED]")
 
             other = subprocess.Popen(
                 ["/usr/bin/xmessage", "-title", "Unapproved CUA Target", "must remain out of scope"],
