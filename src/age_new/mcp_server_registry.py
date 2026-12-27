@@ -90,7 +90,7 @@ class MCPServerConfig:
     configuration_version: str = "1"
     endpoint_url: str | None = None
     stdio_command: str | None = None
-    stdio_args: tuple[str, ...] = ()
+    stdio_args: tuple[str, ...] = field(default=(), repr=False)
     stdio_cwd: str | None = None
     stdio_env_secret_refs: Mapping[str, str] = field(default_factory=dict, repr=True)
     read_timeout_seconds: float = 30.0
@@ -170,7 +170,9 @@ class MCPServerConfig:
             "configuration_version": self.configuration_version,
             "endpoint_url": self.endpoint_url,
             "stdio_command": self.stdio_command,
-            "stdio_args": list(self.stdio_args),
+            "stdio_args_sha256": hashlib.sha256(
+                _canonical_json(list(self.stdio_args)).encode("utf-8")
+            ).hexdigest(),
             "stdio_cwd": self.stdio_cwd,
             "stdio_env_secret_refs": dict(self.stdio_env_secret_refs),
             "read_timeout_seconds": float(self.read_timeout_seconds),
