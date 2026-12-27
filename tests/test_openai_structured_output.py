@@ -250,6 +250,18 @@ class StructuredOutputProviderTests(unittest.TestCase):
         self.assertEqual(result.structured_output["confidence"], 0.95)
         self.assertEqual(responses.kwargs["text"]["format"]["schema"], _SCHEMA)
 
+    def test_strict_schema_requires_all_fields_and_forbids_extra_properties(self):
+        with self.assertRaises(ValueError):
+            StructuredOutputSpec.from_schema("bad_strict", {
+                "type": "object",
+                "properties": {"answer": {"type": "string"}},
+            })
+        permissive = StructuredOutputSpec.from_schema(
+            "permissive", {"type": "object", "properties": {"answer": {"type": "string"}}},
+            strict=False,
+        )
+        self.assertFalse(permissive.strict)
+
     def test_validator_rejects_invalid_schema_and_instance(self):
         invalid = StructuredOutputSpec.from_schema(
             "bad_schema", {"type": "object", "properties": {"x": {"type": "not-a-type"}}},
