@@ -149,7 +149,7 @@ class ToolRegistrySnapshot:
     def validate_arguments(self, proposal: ToolCallProposal) -> dict:
         if not isinstance(proposal, ToolCallProposal):
             raise TypeError("proposal must be ToolCallProposal")
-        registration = self.resolve_tool(proposal.tool_name)
+        registration = self.resolve_tool(proposal.name)
         encoded = proposal.arguments_json.encode("utf-8")
         if len(encoded) > registration.max_argument_bytes:
             raise ToolArgumentValidationError(())
