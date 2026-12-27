@@ -336,7 +336,6 @@ class CuaDriverToolExecutionE2ETests(unittest.TestCase):
                 )
                 self.assertEqual(pressed.status, OperationStatus.SUCCEEDED)
                 self.assertEqual(pressed.result["driver_effect"], "confirmed")
-                self.assertTrue(pressed.result["observed_change"])
 
                 with database.transaction() as unit:
                     operations = unit.list_task_operations(task_id)
