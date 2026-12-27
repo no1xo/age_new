@@ -121,6 +121,12 @@ class ToolInvocation:
     resource_id: str | None
     deadline_at: datetime
     is_cancelled: Callable[[], bool]
+    execution_session_id: str | None = None
+    tab_id: str | None = None
+    origin: str | None = None
+    observation_id: str | None = None
+    observation_version: int | None = None
+    observed_at: datetime | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -366,6 +372,12 @@ class ToolExecutor:
             resource_id=str(resource_id) if resource_id is not None else None,
             deadline_at=deadline_at,
             is_cancelled=context.cancellation_check,
+            execution_session_id=str(task_lease.execution_session_id),
+            tab_id=context.tab_id,
+            origin=context.origin,
+            observation_id=context.observation_id,
+            observation_version=context.observation_version,
+            observed_at=context.observed_at,
         )
         authorized = False
         provider_invoked = False
