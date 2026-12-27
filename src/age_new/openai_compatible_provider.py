@@ -345,7 +345,7 @@ class OpenAICompatibleProvider:
                     if not isinstance(item, dict):
                         raise ProviderProtocolError("Responses output item must be an object")
                     if item.get("type") == "function_call":
-                        tool_calls.append(ToolCallProposal(item.get("call_id"), item.get("name"), item.get("arguments")))
+                        tool_calls.append(ToolCallProposal(item.get("call_id"), item.get("name"), item.get("arguments"), item.get("id")))
                     for part in item.get("content", []):
                         if isinstance(part, dict) and part.get("type") == "output_text" and isinstance(part.get("text"), str):
                             chunks.append(part["text"])
