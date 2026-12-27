@@ -260,7 +260,7 @@ class PlaywrightToolExecutionE2ETests(unittest.TestCase):
                         max_bytes=5_242_880,
                     ) as stream:
                         screenshot_bytes = stream.read()
-                self.assertTrue(screenshot_bytes.startswith(b"\\x89PNG\\r\\n\\x1a\\n"))
+                self.assertTrue(screenshot_bytes.startswith(b"\x89PNG\r\n\x1a\n"))
 
                 fill_args = {
                     "session_id": str(session_id),

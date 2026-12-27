@@ -510,7 +510,7 @@ class PlaywrightBrowserProvider:
                 timeout=self._remaining_ms(invocation),
             )
             self._check_live(invocation)
-        if not png.startswith(b"\\x89PNG\\r\\n\\x1a\\n"):
+        if not png.startswith(b"\x89PNG\r\n\x1a\n"):
             raise PlaywrightBrowserError("Chromium returned an invalid PNG screenshot")
         if len(png) > 5_242_880:
             raise ValueError("browser screenshot exceeds the 5 MiB artifact limit")
