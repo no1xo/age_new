@@ -650,10 +650,6 @@ class CuaDriverDesktopProvider:
             )
             value_redacted = sensitive or session_redacted
             value = "[REDACTED]" if value_redacted else raw_value
-            actions = element.get("actions") if isinstance(element.get("actions"), list) else []
-            action_names = {
-                str(action).strip().lower().replace(" ", "_") for action in actions
-            }
             role_key = role.strip().lower()
             clickable = role_key in _CLICKABLE_ROLES
             # Linux AT-SPI reports editable GTK entries as role "text" but
