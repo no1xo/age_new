@@ -9,7 +9,7 @@ import math
 import re
 import threading
 import time
-from typing import Callable
+from typing import Callable, Mapping
 
 from age_new.browser_bridge import BrowserActionRequest, BrowserObservation
 
