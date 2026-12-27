@@ -172,6 +172,8 @@ class PlaywrightBrowserProvider:
         session = self._get_session(invocation.arguments)
         if invocation.execution_session_id != str(session.execution_session_id):
             raise PermissionError("browser session belongs to another execution session")
+        if invocation.resource_id != str(session.resource_id):
+            raise PermissionError("browser invocation resource does not match the registered session")
         tool_name = invocation.tool_name
         if tool_name == "browser_navigate_v1":
             self._validate_current_binding(invocation, session, required=False)
