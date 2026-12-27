@@ -328,11 +328,15 @@ class ToolCallResult:
                 raise ValueError("successful tool result_ref must be a content-addressed SHA-256 reference")
             if self.error_code is not None:
                 raise ValueError("successful tool results cannot carry an error_code")
+            if output.get("result_ref") != self.result_ref or "result" not in output:
+                raise ValueError("successful tool output must carry the exact result and artifact reference")
         else:
             if self.result_ref is not None:
                 raise ValueError("failed tool results cannot carry a result_ref")
             if not isinstance(self.error_code, str) or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,63}", self.error_code):
                 raise ValueError("failed tool results require a safe error_code")
+            if output.get("status") != "failed" or output.get("error_code") != self.error_code:
+                raise ValueError("failed tool output must preserve its exact status and error code")
 
 
 @dataclass(frozen=True, slots=True)
