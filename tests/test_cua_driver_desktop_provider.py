@@ -20,6 +20,7 @@ class _FakeDriver:
         self.count = 0
         self.started = set()
         self.clicked_tokens = []
+        self.last_window_input = None
 
     async def start_session(self, value):
         self.started.add(value.session)
@@ -34,6 +35,7 @@ class _FakeDriver:
         return SimpleNamespace(windows=[SimpleNamespace(window_id="window-7", title="Fixture")])
 
     async def get_window_state(self, value):
+        self.last_window_input = value
         elements = [
             SimpleNamespace(element_token="token-increment", label="Increment", role="button", value=""),
             SimpleNamespace(element_token="token-count", label="Count", role="text", value=str(self.count)),
@@ -124,6 +126,7 @@ class CuaDriverDesktopProviderTests(unittest.TestCase):
         self.assertTrue(password["sensitive"])
         self.assertEqual(password["value"], "[REDACTED]")
         self.assertEqual(initial["revision"], 1)
+        self.assertIsNone(_CuaDriver.instance.last_window_input.max_dimension)
 
         args = {
             "session_id": self.session_id,
