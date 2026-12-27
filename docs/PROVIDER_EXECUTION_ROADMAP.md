@@ -83,6 +83,14 @@ The next bounded slice is in PR review/CI: provider-neutral `ToolCallResult`/`To
 - Treat discovered server descriptions, schemas and returned content as untrusted external data.
 - Keep MCP protocol concerns outside the canonical Tool/Policy contract.
 
+**Current implementation slice (PR pending CI)**
+- Adds the optional, exact-pinned official MCP Python SDK `mcp==2.4.1`; it is not a default runtime dependency.
+- Adds a persistent synchronous lifecycle bridge over the SDK's async `Client`, supporting Streamable HTTP URLs, validated stdio subprocess parameters and in-process test servers.
+- Discovery follows all pagination pages under fixed page/tool/schema limits, rejects duplicate names and malformed schemas, and preserves tool annotations as untrusted metadata only.
+- Calls require prior discovery, bound argument size and timeout, poll cancellation, close the client session explicitly, and never retry after timeout/cancellation. A timeout is documented as potentially unknown remote outcome.
+- HTTP policy rejects non-loopback plaintext HTTP, userinfo, query strings and fragments; stdio requires an absolute existing executable and validates arguments/environment entries.
+- This slice is client lifecycle/discovery only; it does not yet register MCP tools or invoke them through ToolExecutor. Server allowlisting/auth-secret binding, tool identity/schema provenance and policy-bound execution remain open.
+
 **Acceptance**
 - Explicit server allowlist and authentication/secret isolation.
 - Schema validation, bounded payloads, timeouts, cancellation and connection/session cleanup.
