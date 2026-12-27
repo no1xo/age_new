@@ -66,6 +66,7 @@ class InferenceRouterTests(unittest.TestCase):
             "required_output_modalities": (ModelModality.TEXT,),
             "reserved_input_tokens": 3000,
             "max_output_tokens": 512,
+            "tokenizer_id": "fixture-tokenizer",
             "safety_margin_tokens": 128,
         }
         values.update(overrides)
@@ -119,6 +120,12 @@ class InferenceRouterTests(unittest.TestCase):
         with self.assertRaises(NoCompatibleModelError) as raised:
             self.router.route(self._requirements())
         self.assertEqual(dict(raised.exception.rejection_counts), {"model_output_modality_missing": 1})
+
+    def test_tokenizer_mismatch_is_not_routed(self):
+        self.models.register(self._descriptor("other-tokenizer", 8192, 1024))
+        with self.assertRaises(NoCompatibleModelError) as raised:
+            self.router.route(self._requirements(tokenizer_id="different-tokenizer"))
+        self.assertEqual(dict(raised.exception.rejection_counts), {"tokenizer_mismatch": 1})
 
     def test_output_limit_and_context_window_are_both_enforced(self):
         self.models.register(self._descriptor("limited-output", 8192, 256))
