@@ -9,15 +9,22 @@ from pathlib import Path
 
 from age_new.agent_runtime import AgentRuntime
 from age_new.artifacts import LocalFilesystemArtifactStorage
+from age_new.context_compiler import (
+    CompiledContext, ContextBudget, ContextCompilationRequest, ContextCompiler, ContextLayer,
+    ContextSegment, TokenCount,
+)
 from age_new.domain import (
     AcceptanceCriterion, AttemptId, ConversationId, ExecutionSessionId,
-    Task, TaskContract, TaskId, TaskState, TabId, WorkflowId, WorkspaceId,
+    ContextAssemblyId, ContextQueryId, Task, TaskContract, TaskId, TaskState,
+    TabId, WorkflowId, WorkspaceId,
 )
 from age_new.domain.events import DomainEvent
-from age_new.domain.ids import ResourceId
+from age_new.domain.contexts import ContextAssembly
+from age_new.domain.graph import ScopeRef, ScopeType
+from age_new.domain.ids import ModelId, OperationId, ResourceId
 from age_new.domain.resource_leases import ResourceAccessMode, ResourceKind
 from age_new.persistence import SQLiteDatabase
-from age_new.persistence.operation_journal import IdempotencyConflict
+from age_new.persistence.operation_journal import IdempotencyConflict, OperationStatus
 from age_new.policy_runtime import PolicyPrincipal, PolicyRules, PolicyRuntime
 from age_new.resource_lease_manager import ResourceLeaseManager, ResourceLeaseRequest
 from age_new.task_assignment import TaskAssignmentService
@@ -27,7 +34,13 @@ from age_new.tool_executor import (
     ToolExecutionError,
     ToolExecutor,
 )
-from age_new.model_registry import ToolCallProposal, ToolDefinition
+from age_new.model_registry import (
+    InferenceDispatcher, InferenceRequest, InferenceResponse, ModelCapability,
+    ModelDescriptor, ModelModality, ModelRegistry, ProviderRegistry,
+    ToolCallProposal, ToolCallResultStatus, ToolDefinition,
+)
+from age_new.native_tool_calls import NativeToolCallCoordinator
+from age_new.token_usage import TokenUsageRecord, TokenUsageSource
 from age_new.tool_registry import ToolRegistration, ToolRegistry
 
 
@@ -271,6 +284,188 @@ class ToolExecutorTests(unittest.TestCase):
                 )
             self.assertEqual(provider.calls, 1)
             self.assertEqual(provider.effects, 1)
+
+    def test_native_tool_response_executes_and_builds_budgeted_provider_followup(self):
+        class WordCounter:
+            def count_tokens(self, text):
+                return TokenCount(len(text.split()), "tool-round-tokenizer", True)
+
+        with tempfile.TemporaryDirectory() as temporary:
+            provider = _WorkspaceWriter()
+            executor, provider, context, database = self._runtime(
+                Path(temporary), provider,
+            )
+            now = datetime.now(timezone.utc)
+            model_id = ModelId("native-tool-model")
+            scope = ScopeRef(ScopeType.WORKSPACE, WorkspaceId("workspace-tool-executor"))
+            assembly = ContextAssembly(
+                assembly_id=ContextAssemblyId("tool-round-assembly"),
+                query_id=ContextQueryId("tool-round-query"),
+                scopes=(scope,),
+                facts=(),
+                snapshot_version="tool-round-snapshot",
+                assembled_at=now,
+                complete=True,
+            )
+            compilation_request = ContextCompilationRequest(
+                assembly,
+                ContextBudget(100, 20, 5),
+                (ContextSegment(
+                    "user-request", ContextLayer.TASK,
+                    "Write the requested file.", required=True,
+                ),),
+            )
+            compiled = ContextCompiler().compile(compilation_request, WordCounter())
+            request = InferenceRequest(
+                "inference-tool-round-1",
+                model_id,
+                compiled,
+                20,
+                required_capabilities=(
+                    ModelCapability.TEXT_GENERATION, ModelCapability.TOOL_CALLING,
+                ),
+                tools=executor.snapshot.definitions,
+            )
+            proposal = ToolCallProposal(
+                "call-native-tool-1",
+                "workspace_write_v1",
+                '{"path":"result.txt","content":"native round trip"}',
+            )
+            response = InferenceResponse(
+                request_ref=request.request_ref,
+                model_id=model_id,
+                provider_request_ref="provider-native-tool-1",
+                output_text="I will write the requested file.",
+                finish_reason="tool_calls",
+                usage=TokenUsageRecord(
+                    provider_ref="model-provider",
+                    model_ref="model-tool-model",
+                    request_ref=request.request_ref,
+                    input_tokens=compiled.input_tokens,
+                    output_tokens=8,
+                    total_tokens=compiled.input_tokens + 8,
+                    source=TokenUsageSource.PROVIDER_REPORTED,
+                    observed_at=now,
+                ),
+                received_at=now,
+                tool_calls=(proposal,),
+            )
+
+            class _ModelProvider:
+                provider_ref = "model-provider"
+
+                def generate(self, descriptor, inference_request):
+                    if inference_request.tool_history:
+                        return InferenceResponse(
+                            request_ref=inference_request.request_ref,
+                            model_id=model_id,
+                            provider_request_ref="provider-native-tool-2",
+                            output_text="The requested file was written successfully.",
+                            finish_reason="stop",
+                            usage=TokenUsageRecord(
+                                provider_ref="model-provider",
+                                model_ref="model-tool-model",
+                                request_ref=inference_request.request_ref,
+                                input_tokens=inference_request.context.input_tokens,
+                                output_tokens=7,
+                                total_tokens=inference_request.context.input_tokens + 7,
+                                source=TokenUsageSource.PROVIDER_REPORTED,
+                                observed_at=now,
+                            ),
+                            received_at=now,
+                        )
+                    return response
+
+            models = ModelRegistry()
+            models.register(ModelDescriptor(
+                model_id=model_id,
+                provider_ref="model-provider",
+                provider_model_ref="model-tool-model",
+                context_window_tokens=100,
+                max_output_tokens=20,
+                tokenizer_id="tool-round-tokenizer",
+                capabilities=(ModelCapability.TEXT_GENERATION, ModelCapability.TOOL_CALLING),
+                input_modalities=(ModelModality.TEXT,),
+                output_modalities=(ModelModality.TEXT,),
+            ))
+            providers = ProviderRegistry()
+            providers.register(_ModelProvider())
+            dispatcher = InferenceDispatcher(models, providers)
+            coordinator = NativeToolCallCoordinator(executor, ContextCompiler())
+            run_result = coordinator.run(
+                dispatcher,
+                request,
+                compilation_request,
+                WordCounter(),
+                lambda _: context,
+                request_ref_factory=lambda _previous, _index: "inference-tool-round-2",
+            )
+            completed_round = run_result.tool_rounds[0]
+            followup = run_result.final_request
+            self.assertEqual(run_result.final_response.output_text, "The requested file was written successfully.")
+            self.assertEqual(len(run_result.tool_rounds), 1)
+            self.assertEqual(completed_round.tool_results[0].call_id, proposal.call_id)
+            self.assertEqual(completed_round.provider_request_ref, "provider-native-tool-1")
+            self.assertIn("sha256:", completed_round.tool_results[0].output_json)
+            self.assertEqual(len(followup.tool_history), 1)
+            self.assertGreater(followup.context.supplemental_input_tokens, 0)
+            self.assertNotIn(proposal.call_id, followup.context.text)
+            self.assertEqual(provider.calls, 1)
+            self.assertEqual(provider.effects, 1)
+            repeated_response = replace(
+                response,
+                request_ref=followup.request_ref,
+                usage=replace(response.usage, request_ref=followup.request_ref),
+            )
+            with self.assertRaisesRegex(ValueError, "reused a tool call ID"):
+                coordinator.execute_response(
+                    followup, repeated_response, lambda _: context,
+                )
+            self.assertEqual(provider.calls, 1)
+
+            failed_proposal = ToolCallProposal(
+                "call-native-tool-known-failure",
+                "workspace_write_v1",
+                '{"path":"result.txt","content":"known failure"}',
+            )
+            failed_response = InferenceResponse(
+                request_ref=followup.request_ref,
+                model_id=model_id,
+                provider_request_ref="provider-native-tool-3",
+                output_text="",
+                finish_reason="tool_calls",
+                usage=TokenUsageRecord(
+                    provider_ref="model-provider",
+                    model_ref="model-tool-model",
+                    request_ref=followup.request_ref,
+                    input_tokens=25,
+                    output_tokens=0,
+                    total_tokens=25,
+                    source=TokenUsageSource.PROVIDER_REPORTED,
+                    observed_at=now,
+                ),
+                received_at=now,
+                tool_calls=(failed_proposal,),
+            )
+
+            def fail_known_operation(*args, **kwargs):
+                raise ToolExecutionError(
+                    OperationId.new(), OperationStatus.FAILED, "PermissionError",
+                )
+
+            executor.execute = fail_known_operation
+            failed_round = coordinator.execute_response(
+                followup, failed_response, lambda _: context,
+            )
+            self.assertEqual(
+                failed_round.tool_results[0].status,
+                ToolCallResultStatus.FAILED,
+            )
+            self.assertEqual(
+                failed_round.tool_results[0].error_code,
+                "PermissionError",
+            )
+            self.assertIsNone(failed_round.tool_results[0].result_ref)
 
     def test_cancellation_before_provider_invocation_is_recorded_as_failed(self):
         with tempfile.TemporaryDirectory() as temporary:

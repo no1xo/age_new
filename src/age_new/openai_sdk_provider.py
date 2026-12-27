@@ -21,6 +21,9 @@ from age_new.model_registry import (
     ToolCallProposal,
 )
 from age_new.provider_discovery import ProviderModelInventory
+from age_new.openai_tool_history import (
+    chat_completion_history_messages, responses_api_followup_items,
+)
 from age_new.openai_compatible_provider import (
     OpenAICompatibleAPI,
     OpenAICompatibleEndpointProfile,
@@ -99,19 +102,21 @@ class OpenAISDKProvider:
 
     def _invoke(self, descriptor: ModelDescriptor, request: InferenceRequest, timeout: float) -> Any:
         if self.profile.api is OpenAICompatibleAPI.CHAT_COMPLETIONS:
+            messages = [{
+                "role": "user",
+                "content": (
+                    [{"type": "text", "text": request.context.text}]
+                    + [{
+                        "type": "image_url",
+                        "image_url": {"url": image.data_url, "detail": image.detail},
+                    } for image in request.images]
+                    if request.images else request.context.text
+                ),
+            }]
+            messages.extend(chat_completion_history_messages(request.tool_history))
             kwargs: dict[str, Any] = {
                 "model": descriptor.provider_model_ref,
-                "messages": [{
-                    "role": "user",
-                    "content": (
-                        [{"type": "text", "text": request.context.text}]
-                        + [{
-                            "type": "image_url",
-                            "image_url": {"url": image.data_url, "detail": image.detail},
-                        } for image in request.images]
-                        if request.images else request.context.text
-                    ),
-                }],
+                "messages": messages,
                 "max_tokens": request.max_output_tokens,
                 "stream": False,
                 "timeout": timeout,
@@ -129,24 +134,38 @@ class OpenAISDKProvider:
                 } for tool in request.tools]
                 kwargs["tool_choice"] = request.tool_choice
             return self.client.chat.completions.create(**kwargs)
+        previous_response_id = None
+        if request.tool_history:
+            if not self.profile.supports_previous_response_id:
+                raise UnsupportedProviderCapability(
+                    "Responses API tool history requires explicitly enabled previous_response_id support"
+                )
+            latest_round = request.tool_history[-1]
+            if not latest_round.provider_request_ref:
+                raise ProviderProtocolError("Responses API tool history is missing the exact prior response ID")
+            previous_response_id = latest_round.provider_request_ref
+            input_items = responses_api_followup_items(latest_round)
+        elif request.images:
+            input_items = [{
+                "role": "user",
+                "content": (
+                    [{"type": "input_text", "text": request.context.text}]
+                    + [{
+                        "type": "input_image", "image_url": image.data_url, "detail": image.detail,
+                    } for image in request.images]
+                ),
+            }]
+        else:
+            input_items = request.context.text
         kwargs = {
             "model": descriptor.provider_model_ref,
-            "input": (
-                [{
-                    "role": "user",
-                    "content": (
-                        [{"type": "input_text", "text": request.context.text}]
-                        + [{
-                            "type": "input_image", "image_url": image.data_url, "detail": image.detail,
-                        } for image in request.images]
-                    ),
-                }]
-                if request.images else request.context.text
-            ),
+            "input": input_items,
             "max_output_tokens": request.max_output_tokens,
             "stream": False,
             "timeout": timeout,
         }
+        if previous_response_id is not None:
+            kwargs["previous_response_id"] = previous_response_id
         if request.structured_output is not None:
             spec = request.structured_output
             kwargs["text"] = {
@@ -207,6 +226,7 @@ class OpenAISDKProvider:
                 if _field(item, "type") == "function_call":
                     tool_calls.append(ToolCallProposal(
                         _field(item, "call_id"), _field(item, "name"), _field(item, "arguments"),
+                        _field(item, "id"),
                     ))
                 for part in _field(item, "content") or ():
                     if _field(part, "type") == "output_text":

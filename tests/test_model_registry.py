@@ -1,4 +1,5 @@
 import unittest
+import hashlib
 from datetime import datetime, timedelta, timezone
 
 from age_new.context_compiler import CompiledContext
@@ -6,7 +7,7 @@ from age_new.domain.ids import ModelId
 from age_new.model_registry import (
     InferenceDispatcher, InferenceRequest, InferenceResponse,
     ModelCapability, ModelDescriptor, ModelModality, ModelRegistry,
-    ModelStatus, ProviderRegistry, ToolCallProposal,
+    ModelStatus, ProviderRegistry, ToolCallProposal, ToolCallResult, ToolCallResultStatus, ToolCallRound, ToolDefinition, inference_context_sha256,
 )
 from age_new.token_usage import TokenUsageRecord, TokenUsageSource
 
@@ -217,6 +218,92 @@ class ModelRegistryTests(unittest.TestCase):
                 InferenceRequest("request-1", self.model.model_id, self.context(), 20)
             )
 
+
+    def test_tool_call_round_requires_exact_call_result_correlation(self):
+        proposal = ToolCallProposal("call-round-1", "lookup", '{"key":"value"}')
+        result = ToolCallResult(
+            "call-round-1", "lookup",
+            '{"result":{"value":1},"result_ref":"sha256:' + "a" * 64 + '"}',
+            "sha256:" + "a" * 64,
+        )
+        round_item = ToolCallRound("Looking up the value.", (proposal,), (result,))
+        self.assertIn("call-round-1", round_item.budget_text())
+        self.assertIn("sha256:", round_item.budget_text())
+        with self.assertRaises(ValueError):
+            ToolCallRound(
+                "", (proposal,),
+                (ToolCallResult(
+                    "different-call", "lookup",
+                    '{"result":{},"result_ref":"sha256:' + "a" * 64 + '"}',
+                    "sha256:" + "a" * 64,
+                ),),
+            )
+
+    def test_tool_call_round_preserves_safe_failure_code_without_artifact_reference(self):
+        proposal = ToolCallProposal("call-failed-1", "lookup", "{}")
+        result = ToolCallResult(
+            proposal.call_id,
+            proposal.name,
+            '{"status":"failed","error_code":"PermissionError","operation_id":"operation-1"}',
+            None,
+            ToolCallResultStatus.FAILED,
+            "PermissionError",
+        )
+        round_item = ToolCallRound("", (proposal,), (result,))
+        self.assertEqual(round_item.tool_results[0].status, ToolCallResultStatus.FAILED)
+        self.assertEqual(round_item.tool_results[0].error_code, "PermissionError")
+        self.assertIsNone(round_item.tool_results[0].result_ref)
+        with self.assertRaises(ValueError):
+            ToolCallResult(
+                proposal.call_id, proposal.name, '{"status":"failed"}',
+                "sha256:" + "d" * 64,
+                ToolCallResultStatus.FAILED, "PermissionError",
+            )
+
+    def test_inference_request_validates_tool_history_against_registered_declarations(self):
+        tool = ToolDefinition.from_schema(
+            "lookup", {"type": "object", "properties": {}, "additionalProperties": False},
+        )
+        proposal = ToolCallProposal("call-history-1", "lookup", "{}")
+        result = ToolCallResult(
+            "call-history-1", "lookup",
+            '{"result":{"ok":true},"result_ref":"sha256:' + "b" * 64 + '"}',
+            "sha256:" + "b" * 64,
+        )
+        history = ToolCallRound(
+            "", (proposal,), (result,),
+            base_context_sha256=inference_context_sha256(self.context()),
+        )
+        history_text = history.budget_text()
+        compiled_history_context = self.context(
+            input_tokens=11,
+            supplemental_input_tokens=1,
+            supplemental_input_sha256=hashlib.sha256(history_text.encode("utf-8")).hexdigest(),
+        )
+        request = InferenceRequest(
+            "request-history", self.model.model_id, compiled_history_context, 20,
+            required_capabilities=(ModelCapability.TEXT_GENERATION, ModelCapability.TOOL_CALLING),
+            tools=(tool,), tool_history=(history,),
+        )
+        self.assertEqual(request.tool_history, (history,))
+        with self.assertRaises(ValueError):
+            InferenceRequest(
+                "request-history-2", self.model.model_id, compiled_history_context, 20,
+                required_capabilities=(ModelCapability.TEXT_GENERATION,),
+                tools=(tool,), tool_history=(history,),
+            )
+        changed_base_context = self.context(
+            text="a different prompt",
+            input_tokens=11,
+            supplemental_input_tokens=1,
+            supplemental_input_sha256=hashlib.sha256(history_text.encode("utf-8")).hexdigest(),
+        )
+        with self.assertRaisesRegex(ValueError, "different base context"):
+            InferenceRequest(
+                "request-history-3", self.model.model_id, changed_base_context, 20,
+                required_capabilities=(ModelCapability.TEXT_GENERATION, ModelCapability.TOOL_CALLING),
+                tools=(tool,), tool_history=(history,),
+            )
 
     def test_dispatcher_rejects_undeclared_tool_proposals_from_any_provider(self):
         registry = ModelRegistry()

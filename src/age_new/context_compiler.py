@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import IntEnum
+from hashlib import sha256
 import json
 import re
 from typing import Protocol
@@ -108,6 +109,7 @@ class ContextCompilationRequest:
     assembly: ContextAssembly
     budget: ContextBudget
     segments: tuple[ContextSegment, ...] = ()
+    supplemental_input_texts: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if not isinstance(self.assembly, ContextAssembly):
@@ -119,7 +121,16 @@ class ContextCompilationRequest:
             raise TypeError("segments must contain ContextSegment values")
         if len({item.segment_id for item in segments}) != len(segments):
             raise ValueError("context segment IDs must be unique")
+        supplemental = tuple(self.supplemental_input_texts)
+        if any(
+            not isinstance(item, str) or not item.strip() or len(item.encode("utf-8")) > 10_485_760
+            for item in supplemental
+        ):
+            raise ValueError("supplemental input texts must be non-empty strings of at most 10 MiB")
+        if sum(len(item.encode("utf-8")) for item in supplemental) > 20_971_520:
+            raise ValueError("supplemental input texts exceed the aggregate 20 MiB limit")
         object.__setattr__(self, "segments", segments)
+        object.__setattr__(self, "supplemental_input_texts", supplemental)
 
 
 @dataclass(frozen=True, slots=True)
@@ -139,10 +150,25 @@ class CompiledContext:
     token_count_exact: bool
     complete: bool
     incomplete_reason: str | None
+    supplemental_input_tokens: int = 0
+    supplemental_input_sha256: str | None = None
 
     def __post_init__(self) -> None:
+        if (
+            isinstance(self.supplemental_input_tokens, bool)
+            or not isinstance(self.supplemental_input_tokens, int)
+            or not 0 <= self.supplemental_input_tokens <= self.input_tokens
+        ):
+            raise ValueError("supplemental_input_tokens must be between zero and input_tokens")
         if self.input_tokens > self.available_input_tokens:
             raise ValueError("compiled context exceeds its available input budget")
+        if self.supplemental_input_tokens:
+            if not isinstance(self.supplemental_input_sha256, str) or not re.fullmatch(
+                r"[0-9a-f]{64}", self.supplemental_input_sha256,
+            ):
+                raise ValueError("supplemental input requires a SHA-256 content binding")
+        elif self.supplemental_input_sha256 is not None:
+            raise ValueError("supplemental input digest requires a positive supplemental token count")
         if self.complete and (self.omitted_segment_ids or self.incomplete_reason is not None):
             raise ValueError("complete context cannot omit segments or carry an incomplete reason")
         if not self.complete and (not self.incomplete_reason or not self.incomplete_reason.strip()):
@@ -221,11 +247,29 @@ class ContextCompiler:
         required_count = token_counter.count_tokens(required_text)
         if not isinstance(required_count, TokenCount):
             raise TypeError("token counter must return TokenCount")
-        if not required_count.exact and request.budget.safety_margin_tokens < 1:
+        supplemental_text = "\n\n".join(request.supplemental_input_texts)
+        supplemental_count = (
+            token_counter.count_tokens(supplemental_text)
+            if request.supplemental_input_texts
+            else TokenCount(0, required_count.tokenizer_id, required_count.exact)
+        )
+        if not isinstance(supplemental_count, TokenCount):
+            raise TypeError("token counter must return TokenCount")
+        if (
+            supplemental_count.tokenizer_id != required_count.tokenizer_id
+            or supplemental_count.exact != required_count.exact
+        ):
+            raise ValueError("tokenizer identity or precision changed during supplemental input counting")
+        if request.supplemental_input_texts and request.budget.safety_margin_tokens < 1:
+            raise ValueError("supplemental provider messages require a positive safety margin")
+        token_count_exact = required_count.exact and supplemental_count.exact and not request.supplemental_input_texts
+        if not token_count_exact and request.budget.safety_margin_tokens < 1:
             raise ValueError("approximate token counting requires a positive safety margin")
-        if required_count.count > request.budget.available_input_tokens:
+        effective_available = request.budget.available_input_tokens - supplemental_count.count
+        if effective_available < 0 or required_count.count > effective_available:
             raise ContextBudgetExceeded(
-                f"mandatory context requires {required_count.count} tokens; "
+                f"mandatory context and supplemental provider messages require "
+                f"{required_count.count + supplemental_count.count} tokens; "
                 f"only {request.budget.available_input_tokens} are available"
             )
 
@@ -246,7 +290,7 @@ class ContextCompiler:
                 raise ValueError("token-count precision changed during one compilation")
             if not measured.exact and request.budget.safety_margin_tokens < 1:
                 raise ValueError("approximate token counting requires a positive safety margin")
-            if measured.count <= request.budget.available_input_tokens:
+            if measured.count <= effective_available:
                 selected = list(trial)
                 current_count = measured
             else:
@@ -260,8 +304,8 @@ class ContextCompiler:
         final_count = token_counter.count_tokens(final_text)
         if final_count.tokenizer_id != required_count.tokenizer_id or final_count.exact != required_count.exact:
             raise ValueError("tokenizer identity or precision changed during one compilation")
-        if final_count.count > request.budget.available_input_tokens:
-            raise RuntimeError("final context token count diverged from the accepted budget")
+        if final_count.count + supplemental_count.count > request.budget.available_input_tokens:
+            raise RuntimeError("final context and supplemental token count diverged from the accepted budget")
         included_evidence = {
             item for segment in final_segments for item in segment.evidence_ids
         }
@@ -287,14 +331,19 @@ class ContextCompiler:
             omitted_evidence_ids=tuple(sorted(omitted_evidence, key=lambda item: item.value)),
             included_source_refs=tuple(sorted(included_sources)),
             omitted_source_refs=tuple(sorted(omitted_sources)),
-            input_tokens=final_count.count,
+            input_tokens=final_count.count + supplemental_count.count,
             available_input_tokens=request.budget.available_input_tokens,
             reserved_output_tokens=request.budget.reserved_output_tokens,
             safety_margin_tokens=request.budget.safety_margin_tokens,
             tokenizer_id=final_count.tokenizer_id,
-            token_count_exact=final_count.exact,
+            token_count_exact=token_count_exact,
             complete=complete,
             incomplete_reason=reason,
+            supplemental_input_tokens=supplemental_count.count,
+            supplemental_input_sha256=(
+                sha256(supplemental_text.encode("utf-8")).hexdigest()
+                if request.supplemental_input_texts else None
+            ),
         )
 
 

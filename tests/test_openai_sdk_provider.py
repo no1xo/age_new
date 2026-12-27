@@ -1,4 +1,6 @@
 import unittest
+from dataclasses import replace
+from hashlib import sha256
 from types import SimpleNamespace
 
 from age_new.context_compiler import CompiledContext
@@ -6,6 +8,7 @@ from age_new.domain.ids import ModelId
 from age_new.model_registry import (
     InferenceDispatcher, InferenceRequest, InferenceStreamEventType, ModelCapability, ModelDescriptor,
     ModelModality, ModelRegistry, ProviderRegistry,
+    ToolCallProposal, ToolCallResult, ToolCallRound, ToolDefinition, inference_context_sha256,
 )
 from age_new.openai_compatible_provider import (
     OpenAICompatibleAPI, OpenAICompatibleEndpointProfile,
@@ -78,6 +81,107 @@ class OpenAISDKProviderTests(unittest.TestCase):
         return OpenAICompatibleEndpointProfile.from_base_url(
             "https://sdk-fixture.invalid/v1", api, **kwargs,
         )
+
+    def _tool_history_request(self):
+        tool = ToolDefinition.from_schema(
+            "lookup", {
+                "type": "object", "properties": {"key": {"type": "string"}},
+                "required": ["key"], "additionalProperties": False,
+            },
+        )
+        proposal = ToolCallProposal("call-sdk-history", "lookup", '{"key":"beta"}')
+        result_ref = "sha256:" + "c" * 64
+        result = ToolCallResult(
+            proposal.call_id, proposal.name,
+            '{"result":{"value":9},"result_ref":"' + result_ref + '"}',
+            result_ref,
+        )
+        history = ToolCallRound(
+            "Using lookup.", (proposal,), (result,), "resp-sdk-history",
+            inference_context_sha256(self.context),
+        )
+        history_text = history.budget_text()
+        history_context = replace(
+            self.context,
+            input_tokens=self.context.input_tokens + 1,
+            supplemental_input_tokens=1,
+            supplemental_input_sha256=sha256(history_text.encode("utf-8")).hexdigest(),
+        )
+        return InferenceRequest(
+            "sdk-history-request", self.model.model_id, history_context, 128,
+            required_capabilities=(ModelCapability.TEXT_GENERATION, ModelCapability.TOOL_CALLING),
+            tools=(tool,), tool_history=(history,),
+        )
+
+    def test_sdk_chat_completion_receives_assistant_tool_calls_and_tool_results(self):
+        provider = OpenAISDKProvider(
+            "sdk-provider",
+            self.profile(capabilities=(ModelCapability.TEXT_GENERATION, ModelCapability.TOOL_CALLING)),
+            client=self.client,
+        )
+        provider._invoke(self.model, self._tool_history_request(), 30.0)
+        messages = self.chat.kwargs["messages"]
+        self.assertEqual(messages[1]["role"], "assistant")
+        self.assertEqual(messages[1]["tool_calls"][0]["id"], "call-sdk-history")
+        self.assertEqual(messages[2]["role"], "tool")
+        self.assertEqual(messages[2]["tool_call_id"], "call-sdk-history")
+        self.assertIn('"result_ref":"sha256:' + "c" * 64, messages[2]["content"])
+
+    def test_sdk_responses_tool_proposal_preserves_output_item_id(self):
+        tool = ToolDefinition.from_schema(
+            "lookup", {"type": "object", "properties": {"key": {"type": "string"}}},
+        )
+        self.responses.response = SimpleNamespace(
+            id="response-with-function-call",
+            status="completed",
+            output_text="",
+            output=[SimpleNamespace(
+                id="fc_item_sdk_1",
+                type="function_call",
+                call_id="call_sdk_responses_1",
+                name="lookup",
+                arguments='{"key":"gamma"}',
+            )],
+            usage=SimpleNamespace(input_tokens=9, output_tokens=2),
+        )
+        model = replace(
+            self.model,
+            capabilities=(ModelCapability.TEXT_GENERATION, ModelCapability.TOOL_CALLING),
+        )
+        request = InferenceRequest(
+            "sdk-responses-tool", model.model_id, self.context, 128,
+            required_capabilities=(ModelCapability.TEXT_GENERATION, ModelCapability.TOOL_CALLING),
+            tools=(tool,),
+        )
+        provider = OpenAISDKProvider(
+            "sdk-provider",
+            self.profile(
+                OpenAICompatibleAPI.RESPONSES,
+                capabilities=(ModelCapability.TEXT_GENERATION, ModelCapability.TOOL_CALLING),
+                supports_previous_response_id=True,
+            ),
+            client=self.client,
+        )
+        response = provider.generate(model, request)
+        self.assertEqual(response.tool_calls[0].call_id, "call_sdk_responses_1")
+        self.assertEqual(response.tool_calls[0].provider_item_ref, "fc_item_sdk_1")
+
+    def test_sdk_responses_receives_function_call_and_output_items(self):
+        provider = OpenAISDKProvider(
+            "sdk-provider",
+            self.profile(
+                OpenAICompatibleAPI.RESPONSES,
+                capabilities=(ModelCapability.TEXT_GENERATION, ModelCapability.TOOL_CALLING),
+                supports_previous_response_id=True,
+            ),
+            client=self.client,
+        )
+        provider._invoke(self.model, self._tool_history_request(), 30.0)
+        items = self.responses.kwargs["input"]
+        self.assertEqual(self.responses.kwargs["previous_response_id"], "resp-sdk-history")
+        self.assertEqual(items[0]["type"], "function_call_output")
+        self.assertEqual(items[0]["call_id"], "call-sdk-history")
+        self.assertIn('"result_ref":"sha256:' + "c" * 64, items[0]["output"])
 
     def test_official_sdk_client_is_used_through_canonical_dispatcher(self):
         provider = OpenAISDKProvider("sdk-provider", self.profile(), client=self.client)

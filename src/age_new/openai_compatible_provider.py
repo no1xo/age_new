@@ -29,6 +29,9 @@ from age_new.model_registry import (
 )
 from age_new.cancellation import InferenceCancelled
 from age_new.provider_errors import ProviderFailure
+from age_new.openai_tool_history import (
+    chat_completion_history_messages, responses_api_followup_items,
+)
 from age_new.token_usage import TokenUsageRecord, TokenUsageSource
 
 
@@ -80,6 +83,7 @@ class OpenAICompatibleEndpointProfile:
     max_images: int | None = None
     max_image_bytes: int | None = None
     max_total_image_bytes: int | None = None
+    supports_previous_response_id: bool = False
 
     @property
     def models_url(self) -> str:
@@ -148,6 +152,10 @@ class OpenAICompatibleEndpointProfile:
                 raise ProviderConfigurationError("non-loopback endpoints must use HTTPS")
         if not isinstance(self.api, OpenAICompatibleAPI):
             raise TypeError("api must be OpenAICompatibleAPI")
+        if not isinstance(self.supports_previous_response_id, bool):
+            raise TypeError("supports_previous_response_id must be bool")
+        if self.supports_previous_response_id and self.api is not OpenAICompatibleAPI.RESPONSES:
+            raise ValueError("previous_response_id support applies only to the Responses API")
         capabilities = tuple(self.capabilities)
         if not capabilities or any(not isinstance(item, ModelCapability) for item in capabilities):
             raise ValueError("capabilities must contain typed ModelCapability values")
@@ -157,6 +165,8 @@ class OpenAICompatibleEndpointProfile:
             raise ValueError("this adapter version supports text_generation, tool_calling, streaming, structured_output and vision only")
         if ModelCapability.TEXT_GENERATION not in capabilities:
             raise ValueError("text_generation capability is required")
+        if self.supports_previous_response_id and ModelCapability.TOOL_CALLING not in capabilities:
+            raise ValueError("previous_response_id support requires the tool_calling capability")
         object.__setattr__(self, "capabilities", capabilities)
         if self.api_key is not None and (not isinstance(self.api_key, str) or not self.api_key.strip()):
             raise ValueError("api_key must be non-empty when supplied")
@@ -237,19 +247,21 @@ class OpenAICompatibleProvider:
             raise UnsupportedProviderCapability("endpoint profile does not support tool calling")
         validate_vision_request(self.profile, descriptor, request)
         if self.profile.api is OpenAICompatibleAPI.CHAT_COMPLETIONS:
+            messages = [{
+                "role": "user",
+                "content": (
+                    [{"type": "text", "text": request.context.text}]
+                    + [{
+                        "type": "image_url",
+                        "image_url": {"url": image.data_url, "detail": image.detail},
+                    } for image in request.images]
+                    if request.images else request.context.text
+                ),
+            }]
+            messages.extend(chat_completion_history_messages(request.tool_history))
             body: dict[str, Any] = {
                 "model": descriptor.provider_model_ref,
-                "messages": [{
-                    "role": "user",
-                    "content": (
-                        [{"type": "text", "text": request.context.text}]
-                        + [{
-                            "type": "image_url",
-                            "image_url": {"url": image.data_url, "detail": image.detail},
-                        } for image in request.images]
-                        if request.images else request.context.text
-                    ),
-                }],
+                "messages": messages,
                 "max_tokens": request.max_output_tokens,
                 "stream": False,
             }
@@ -266,23 +278,37 @@ class OpenAICompatibleProvider:
                 } for tool in request.tools]
                 body["tool_choice"] = request.tool_choice
             return body
+        previous_response_id = None
+        if request.tool_history:
+            if not self.profile.supports_previous_response_id:
+                raise UnsupportedProviderCapability(
+                    "Responses API tool history requires explicitly enabled previous_response_id support"
+                )
+            latest_round = request.tool_history[-1]
+            if not latest_round.provider_request_ref:
+                raise ProviderProtocolError("Responses API tool history is missing the exact prior response ID")
+            previous_response_id = latest_round.provider_request_ref
+            input_items = responses_api_followup_items(latest_round)
+        elif request.images:
+            input_items = [{
+                "role": "user",
+                "content": (
+                    [{"type": "input_text", "text": request.context.text}]
+                    + [{
+                        "type": "input_image", "image_url": image.data_url, "detail": image.detail,
+                    } for image in request.images]
+                ),
+            }]
+        else:
+            input_items = request.context.text
         body = {
             "model": descriptor.provider_model_ref,
-            "input": (
-                [{
-                    "role": "user",
-                    "content": (
-                        [{"type": "input_text", "text": request.context.text}]
-                        + [{
-                            "type": "input_image", "image_url": image.data_url, "detail": image.detail,
-                        } for image in request.images]
-                    ),
-                }]
-                if request.images else request.context.text
-            ),
+            "input": input_items,
             "max_output_tokens": request.max_output_tokens,
             "stream": False,
         }
+        if previous_response_id is not None:
+            body["previous_response_id"] = previous_response_id
         if request.structured_output is not None:
             spec = request.structured_output
             body["text"] = {
@@ -335,7 +361,7 @@ class OpenAICompatibleProvider:
                     if not isinstance(item, dict):
                         raise ProviderProtocolError("Responses output item must be an object")
                     if item.get("type") == "function_call":
-                        tool_calls.append(ToolCallProposal(item.get("call_id"), item.get("name"), item.get("arguments")))
+                        tool_calls.append(ToolCallProposal(item.get("call_id"), item.get("name"), item.get("arguments"), item.get("id")))
                     for part in item.get("content", []):
                         if isinstance(part, dict) and part.get("type") == "output_text" and isinstance(part.get("text"), str):
                             chunks.append(part["text"])
