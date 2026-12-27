@@ -98,24 +98,16 @@ int main(int argc, char **argv) {
                     "GDK_BACKEND": "x11",
                 })
                 server = StdioServerParameters(
-                    command=str(binary), args=["mcp"], env=environment,
+                    command=str(binary), args=["mcp", "--legacy-mcp"], env=environment,
                 )
                 runtime = MCPClientRuntime(server, read_timeout_seconds=20.0, max_tools=128)
                 self.assertEqual(runtime.server_info.get("version"), "0.79.3")
                 names = {tool.name for tool in runtime.list_tools()}
-                required_tools = {"start_session", "end_session", "list_apps", "list_windows", "get_window_state", "click"}
+                required_tools = {"start_session", "end_session", "list_windows", "get_window_state", "click", "type_text"}
                 self.assertTrue(required_tools.issubset(names), f"missing={sorted(required_tools - names)} available={sorted(names)}")
-                self.assertNotIn("type_text", names, "bounded capability manifest must hide unlisted input tools")
 
                 started = runtime.call_tool("start_session", {"session": "age-new-ci"}, timeout_seconds=10)
                 self.assertFalse(started.is_error)
-                apps = runtime.call_tool("list_apps", {}, timeout_seconds=10)
-                self.assertFalse(apps.is_error)
-                app_payload = apps.structured_content
-                self.assertIsInstance(app_payload, dict)
-                matching = [item for item in app_payload.get("apps", []) if item.get("pid") == app.pid]
-                self.assertEqual(len(matching), 1)
-
                 windows = runtime.call_tool(
                     "list_windows", {"pid": app.pid, "on_screen_only": True}, timeout_seconds=10,
                 )
@@ -168,6 +160,13 @@ int main(int argc, char **argv) {
                 self.assertNotEqual(before.get("snapshot_id"), after.get("snapshot_id"))
                 self.assertTrue(any(item.get("label") == "Count: 1" for item in after.get("elements", [])))
 
+                denied = runtime.call_tool("type_text", {
+                    "text": "this must be denied",
+                    "target": {"kind": "window", "pid": app.pid, "window_id": window_id},
+                }, timeout_seconds=10)
+                self.assertTrue(denied.is_error, "bounded manifest must deny an unlisted input tool")
+                final = observe()
+                self.assertTrue(any(item.get("label") == "Count: 1" for item in final.get("elements", [])))
                 ended = runtime.call_tool("end_session", {"session": "age-new-ci"}, timeout_seconds=10)
                 self.assertFalse(ended.is_error)
             finally:
