@@ -541,7 +541,6 @@ class CuaDriverDesktopProvider:
                 "target_ref": {"type": "string", "minLength": 6, "maxLength": 16},
                 "key": {
                     "type": "string",
-                    "pattern": _KEY_NAME_PATTERN.pattern,
                     "maxLength": 12,
                 },
                 "modifiers": {
@@ -657,9 +656,12 @@ class CuaDriverDesktopProvider:
             }
             role_key = role.strip().lower()
             clickable = role_key in _CLICKABLE_ROLES
-            editable = role_key in _EDITABLE_ROLES and (
-                role_key != "text" or bool(action_names & {"set_value", "setvalue", "insert_text"})
-            )
+            # Linux AT-SPI reports editable GTK entries as role "text" but
+            # does not expose an editable flag in get_window_state. Treat a
+            # named text role as a candidate; CUA set_value performs the actual
+            # EditableText/Value interface check and returns a structured refusal
+            # when the underlying control is read-only.
+            editable = role_key in _EDITABLE_ROLES and (role_key != "text" or bool(label.strip()))
             enabled = element.get("enabled") is not False
             token = element.get("element_token")
             valid_token = isinstance(token, str) and re.fullmatch(r"s[0-9a-f]{8}:[0-9]+", token)
