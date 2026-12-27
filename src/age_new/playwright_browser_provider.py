@@ -357,8 +357,9 @@ class PlaywrightBrowserProvider:
                     label, re.IGNORECASE,
                 )
                 or re.search(
-                    r"(bearer\\s+[A-Za-z0-9._~+/-]{16,}|sk-[A-Za-z0-9_-]{20,}|"
-                    r"gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,})",
+                    r"(?:bearer\\s+[A-Za-z0-9._~+/-]{16,}|sk-[A-Za-z0-9_-]{20,}|"
+                    r"gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,}|"
+                    r"(?:\\d[ -]?){13,19}|[A-Z]{2}\\d{2}[A-Z0-9]{11,30})",
                     raw["text"], re.IGNORECASE,
                 )
             )
