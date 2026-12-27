@@ -11,7 +11,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from age_new.context_compiler import CompiledContext
 from age_new.domain.ids import ModelId
 from age_new.model_registry import (
-    InferenceRequest, ModelCapability, ModelDescriptor, ModelModality,
+    InferenceRequest, InferenceStreamEventType, ModelCapability, ModelDescriptor, ModelModality,
 )
 from age_new.openai_compatible_provider import (
     OpenAICompatibleAPI, OpenAICompatibleEndpointProfile,
@@ -30,6 +30,66 @@ class _FixtureHandler(BaseHTTPRequestHandler):
             "authorization": self.headers.get("Authorization"),
             "body": json.loads(body),
         })
+
+        if body.get("stream"):
+            if self.path.endswith("/chat/completions"):
+                events = [
+                    {"id": "chatcmpl-stream-fixture", "object": "chat.completion.chunk",
+                     "choices": [{"index": 0, "delta": {"content": "chat "}, "finish_reason": None}]},
+                    {"id": "chatcmpl-stream-fixture", "object": "chat.completion.chunk",
+                     "choices": [{"index": 0, "delta": {"content": "stream answer"}, "finish_reason": None}]},
+                    {"id": "chatcmpl-stream-fixture", "object": "chat.completion.chunk",
+                     "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]},
+                    {"id": "chatcmpl-stream-fixture", "object": "chat.completion.chunk",
+                     "choices": [], "usage": {"prompt_tokens": 7, "completion_tokens": 4, "total_tokens": 11}},
+                ]
+                encoded = b"".join(
+                    b"data: " + json.dumps(event).encode("utf-8") + b"\\n\\n"
+                    for event in events
+                ) + b"data: [DONE]\\n\\n"
+            else:
+                completed = {
+                    "id": "resp-stream-fixture", "object": "response",
+                    "created_at": 1760000000, "status": "completed",
+                    "error": None, "incomplete_details": None, "model": "fixture-model",
+                    "output": [{
+                        "id": "msg-stream-fixture", "type": "message",
+                        "status": "completed", "role": "assistant",
+                        "content": [{"type": "output_text", "annotations": [], "text": "responses stream answer"}],
+                    }],
+                    "parallel_tool_calls": False, "tool_choice": "auto", "tools": [],
+                    "top_p": 1.0, "temperature": 1.0, "truncation": "disabled",
+                    "usage": {
+                        "input_tokens": 8, "input_tokens_details": {"cached_tokens": 0},
+                        "output_tokens": 5, "output_tokens_details": {"reasoning_tokens": 0},
+                        "total_tokens": 13,
+                    },
+                    "metadata": {},
+                }
+                events = [
+                    {"type": "response.created", "response": {
+                        "id": "resp-stream-fixture", "object": "response",
+                        "created_at": 1760000000, "status": "in_progress",
+                        "error": None, "incomplete_details": None, "model": "fixture-model",
+                        "output": [], "parallel_tool_calls": False, "tool_choice": "auto",
+                        "tools": [], "top_p": 1.0, "temperature": 1.0,
+                        "truncation": "disabled", "usage": None, "metadata": {},
+                    }},
+                    {"type": "response.output_text.delta", "delta": "responses "},
+                    {"type": "response.output_text.delta", "delta": "stream answer"},
+                    {"type": "response.completed", "response": completed},
+                ]
+                encoded = b"".join(
+                    b"data: " + json.dumps(event).encode("utf-8") + b"\\n\\n"
+                    for event in events
+                )
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Content-Length", str(len(encoded)))
+            self.end_headers()
+            self.wfile.write(encoded)
+            return
+
         if self.path.endswith("/chat/completions"):
             payload = {
                 "id": "chatcmpl-local-fixture",
@@ -165,6 +225,40 @@ class OpenAISDKHTTPIntegrationTests(unittest.TestCase):
         self.assertEqual(sent["path"], "/v1/responses")
         self.assertEqual(sent["body"]["input"], "local SDK integration prompt")
         self.assertFalse(sent["body"]["stream"])
+
+    def _streaming_model(self):
+        return ModelDescriptor(
+            self.model.model_id, self.model.provider_ref, self.model.provider_model_ref,
+            self.model.context_window_tokens, self.model.max_output_tokens, self.model.tokenizer_id,
+            (ModelCapability.TEXT_GENERATION, ModelCapability.STREAMING),
+            self.model.input_modalities, self.model.output_modalities,
+        )
+
+    def test_installed_sdk_chat_completions_streams_against_local_fixture(self):
+        profile = OpenAICompatibleEndpointProfile.from_base_url(
+            self.base_url, OpenAICompatibleAPI.CHAT_COMPLETIONS,
+            capabilities=(ModelCapability.TEXT_GENERATION, ModelCapability.STREAMING),
+        )
+        provider = OpenAISDKProvider("sdk-http-provider", profile)
+        events = list(provider.stream(self._streaming_model(), self.request))
+        deltas = [event.text_delta for event in events if event.event_type is InferenceStreamEventType.TEXT_DELTA]
+        self.assertEqual(deltas, ["chat ", "stream answer"])
+        self.assertEqual(events[-1].provider_request_ref, "chatcmpl-stream-fixture")
+        self.assertEqual(events[-1].usage.total_tokens, 11)
+        self.assertTrue(_FixtureHandler.requests[-1]["body"]["stream"])
+
+    def test_installed_sdk_responses_streams_against_local_fixture(self):
+        profile = OpenAICompatibleEndpointProfile.from_base_url(
+            self.base_url, OpenAICompatibleAPI.RESPONSES,
+            capabilities=(ModelCapability.TEXT_GENERATION, ModelCapability.STREAMING),
+        )
+        provider = OpenAISDKProvider("sdk-http-provider", profile)
+        events = list(provider.stream(self._streaming_model(), self.request))
+        deltas = [event.text_delta for event in events if event.event_type is InferenceStreamEventType.TEXT_DELTA]
+        self.assertEqual(deltas, ["responses ", "stream answer"])
+        self.assertEqual(events[-1].provider_request_ref, "resp-stream-fixture")
+        self.assertEqual(events[-1].usage.total_tokens, 13)
+        self.assertTrue(_FixtureHandler.requests[-1]["body"]["stream"])
 
 
 if __name__ == "__main__":
