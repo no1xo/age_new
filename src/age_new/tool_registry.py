@@ -206,8 +206,12 @@ class ToolRegistrySnapshot:
         if len(encoded) > registration.max_argument_bytes:
             raise ToolArgumentValidationError(())
         try:
-            arguments = json.loads(proposal.arguments_json)
-        except json.JSONDecodeError:
+            arguments = json.loads(
+                proposal.arguments_json,
+                object_pairs_hook=_reject_duplicate_keys,
+                parse_constant=_reject_non_finite_number,
+            )
+        except (json.JSONDecodeError, ValueError):
             raise ToolArgumentValidationError(()) from None
         validator_type = _jsonschema_validator()
         validator = validator_type(registration.definition.schema(), format_checker=_format_checker())
@@ -216,6 +220,17 @@ class ToolRegistrySnapshot:
             path = tuple(item if isinstance(item, (str, int)) else str(item) for item in error.absolute_path)
             raise ToolArgumentValidationError(path) from None
         return arguments
+
+    def canonical_arguments_json(self, proposal: ToolCallProposal) -> str:
+        arguments = self.validate_arguments(proposal)
+        return json.dumps(
+            arguments, sort_keys=True, separators=(",", ":"),
+            ensure_ascii=False, allow_nan=False,
+        )
+
+    def arguments_sha256(self, proposal: ToolCallProposal) -> str:
+        canonical = self.canonical_arguments_json(proposal).encode("utf-8")
+        return hashlib.sha256(canonical).hexdigest()
 
     def resource_id_for(self, proposal: ToolCallProposal) -> ResourceId | None:
         registration = self.resolve_tool(proposal.name)
@@ -333,6 +348,19 @@ class ToolRegistry:
     def _ensure_mutable(self) -> None:
         if self._snapshot is not None:
             raise ToolRegistryError("tool registry is frozen; create a new registry to change tool versions")
+
+
+def _reject_duplicate_keys(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate JSON object key")
+        result[key] = value
+    return result
+
+
+def _reject_non_finite_number(value: str):
+    raise ValueError("non-finite JSON numbers are not supported")
 
 
 def _jsonschema_validator():
