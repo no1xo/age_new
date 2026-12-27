@@ -114,6 +114,46 @@ class OpenAISDKProviderTests(unittest.TestCase):
         self.assertEqual(messages[2]["tool_call_id"], "call-sdk-history")
         self.assertIn('"result_ref":"sha256:' + "c" * 64, messages[2]["content"])
 
+    def test_sdk_responses_tool_proposal_preserves_output_item_id(self):
+        from dataclasses import replace
+        tool = ToolDefinition.from_schema(
+            "lookup", {"type": "object", "properties": {"key": {"type": "string"}}},
+        )
+        self.responses.response = SimpleNamespace(
+            id="response-with-function-call",
+            status="completed",
+            output_text="",
+            output=[SimpleNamespace(
+                id="fc_item_sdk_1",
+                type="function_call",
+                call_id="call_sdk_responses_1",
+                name="lookup",
+                arguments='{"key":"gamma"}',
+            )],
+            usage=SimpleNamespace(input_tokens=9, output_tokens=2),
+        )
+        model = replace(
+            self.model,
+            capabilities=(ModelCapability.TEXT_GENERATION, ModelCapability.TOOL_CALLING),
+        )
+        request = InferenceRequest(
+            "sdk-responses-tool", model.model_id, self.context, 128,
+            required_capabilities=(ModelCapability.TEXT_GENERATION, ModelCapability.TOOL_CALLING),
+            tools=(tool,),
+        )
+        provider = OpenAISDKProvider(
+            "sdk-provider",
+            self.profile(
+                OpenAICompatibleAPI.RESPONSES,
+                capabilities=(ModelCapability.TEXT_GENERATION, ModelCapability.TOOL_CALLING),
+                supports_previous_response_id=True,
+            ),
+            client=self.client,
+        )
+        response = provider.generate(model, request)
+        self.assertEqual(response.tool_calls[0].call_id, "call_sdk_responses_1")
+        self.assertEqual(response.tool_calls[0].provider_item_ref, "fc_item_sdk_1")
+
     def test_sdk_responses_receives_function_call_and_output_items(self):
         provider = OpenAISDKProvider(
             "sdk-provider",
