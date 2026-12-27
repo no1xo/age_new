@@ -23,6 +23,7 @@ from age_new.model_registry import (
 from age_new.openai_compatible_provider import (
     OpenAICompatibleAPI,
     OpenAICompatibleEndpointProfile,
+    OpenAICompatibleProvider,
     ProviderHTTPError,
     validate_vision_request,
     ProviderProtocolError,
@@ -425,6 +426,12 @@ class OpenAISDKProvider:
             close = getattr(stream, "close", None)
             if callable(close):
                 close()
+
+    def discover_models(self, *, max_models: int):
+        """Use the shared bounded read-only inventory contract; no inference probe is issued."""
+        return OpenAICompatibleProvider(
+            self.provider_ref, self.profile,
+        ).discover_models(max_models=max_models)
 
     def generate(self, descriptor: ModelDescriptor, request: InferenceRequest) -> InferenceResponse:
         self._check_request(descriptor, request)
