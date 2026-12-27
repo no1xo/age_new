@@ -38,7 +38,9 @@ class _Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         length = int(self.headers.get("Content-Length", "0"))
         self.server.request_body = json.loads(self.rfile.read(length))
-        if self.path.endswith("/chat/completions"):
+        if self.server.response_body is not None:
+            encoded = self.server.response_body
+        elif self.path.endswith("/chat/completions"):
             payload = {
                 "id": "chat-vision-fixture",
                 "choices": [{
@@ -55,7 +57,7 @@ class _Handler(BaseHTTPRequestHandler):
                 "output": [],
                 "usage": {"input_tokens": 12, "output_tokens": 3, "total_tokens": 15},
             }
-        encoded = json.dumps(payload).encode("utf-8")
+            encoded = json.dumps(payload).encode("utf-8")
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(encoded)))
@@ -70,6 +72,7 @@ class VisionProviderTests(unittest.TestCase):
     def setUp(self):
         self.server = _FixtureServer(("127.0.0.1", 0), _Handler)
         self.server.request_body = None
+        self.server.response_body = None
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()
         self.base_url = f"http://127.0.0.1:{self.server.server_port}/v1"
