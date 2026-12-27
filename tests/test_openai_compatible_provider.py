@@ -80,9 +80,9 @@ class OpenAICompatibleProviderTests(unittest.TestCase):
         self.server.server_close()
         self.thread.join(timeout=2)
 
-    def provider(self, api=OpenAICompatibleAPI.CHAT_COMPLETIONS, **kwargs):
+    def provider(self, api=OpenAICompatibleAPI.CHAT_COMPLETIONS, endpoint_url=None, **kwargs):
         profile = OpenAICompatibleEndpointProfile(
-            endpoint_url=self.url,
+            endpoint_url=endpoint_url or self.url,
             api=api,
             **kwargs,
         )
@@ -136,7 +136,7 @@ class OpenAICompatibleProviderTests(unittest.TestCase):
         )
         payload = provider._request_payload(self.model, self._tool_history_request())
         self.assertEqual(payload["input"][0], {"role": "user", "content": self.context.text})
-        self.assertEqual(payload["input"][1]["type"], "assistant")
+        self.assertEqual(payload["input"][1]["role"], "assistant")
         self.assertEqual(payload["input"][2]["type"], "function_call")
         self.assertEqual(payload["input"][2]["call_id"], "call-history-1")
         self.assertEqual(payload["input"][2]["arguments"], '{"key":"alpha"}')
