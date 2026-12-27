@@ -1,4 +1,6 @@
 import unittest
+from dataclasses import replace
+from hashlib import sha256
 from types import SimpleNamespace
 
 from age_new.context_compiler import CompiledContext
@@ -122,7 +124,6 @@ class OpenAISDKProviderTests(unittest.TestCase):
         self.assertIn('"result_ref":"sha256:' + "c" * 64, messages[2]["content"])
 
     def test_sdk_responses_tool_proposal_preserves_output_item_id(self):
-        from dataclasses import replace
         tool = ToolDefinition.from_schema(
             "lookup", {"type": "object", "properties": {"key": {"type": "string"}}},
         )
