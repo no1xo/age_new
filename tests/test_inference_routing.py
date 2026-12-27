@@ -7,6 +7,12 @@ from age_new.inference_routing import (
     NoCompatibleModelError,
     ProviderCapabilityContractError,
 )
+from age_new.openai_compatible_provider import (
+    OpenAICompatibleAPI,
+    OpenAICompatibleEndpointProfile,
+    OpenAICompatibleProvider,
+)
+from age_new.openai_sdk_provider import OpenAISDKProvider
 from age_new.model_registry import (
     ModelCapability,
     ModelDescriptor,
@@ -151,6 +157,19 @@ class InferenceRouterTests(unittest.TestCase):
         self.models.register(self._descriptor("model-a", 8192, 1024))
         with self.assertRaises(NoCompatibleModelError):
             self.router.route(self._requirements(provider_ref="other-provider"))
+
+    def test_openai_http_and_sdk_adapters_expose_profile_capabilities(self):
+        profile = OpenAICompatibleEndpointProfile.from_base_url(
+            "http://127.0.0.1:9999/v1",
+            OpenAICompatibleAPI.CHAT_COMPLETIONS,
+            capabilities=(ModelCapability.TEXT_GENERATION, ModelCapability.VISION),
+            max_images=2, max_image_bytes=1024, max_total_image_bytes=2048,
+        )
+        http_provider = OpenAICompatibleProvider("http-provider", profile)
+        sdk_provider = OpenAISDKProvider("sdk-provider", profile, client=object())
+        expected = (ModelCapability.TEXT_GENERATION, ModelCapability.VISION)
+        self.assertEqual(http_provider.capabilities, expected)
+        self.assertEqual(sdk_provider.capabilities, expected)
 
     def test_routing_requirements_reject_inconsistent_vision_contract(self):
         with self.assertRaises(ValueError):
