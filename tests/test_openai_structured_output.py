@@ -262,6 +262,21 @@ class StructuredOutputProviderTests(unittest.TestCase):
         )
         self.assertFalse(permissive.strict)
 
+    def test_invalid_schema_is_rejected_before_network_invocation(self):
+        invalid = StructuredOutputSpec.from_schema(
+            "invalid_schema",
+            {"type": "object", "properties": {"answer": {"type": "not-a-json-schema-type"}}},
+            strict=False,
+        )
+        invalid_request = InferenceRequest(
+            "invalid-schema-request", self.model.model_id, self.context, 128,
+            required_capabilities=(ModelCapability.TEXT_GENERATION, ModelCapability.STRUCTURED_OUTPUT),
+            structured_output=invalid,
+        )
+        with self.assertRaises(StructuredOutputValidationError):
+            self._http_provider().generate(self.model, invalid_request)
+        self.assertIsNone(self.server.request_body)
+
     def test_validator_rejects_invalid_schema_and_instance(self):
         invalid = StructuredOutputSpec.from_schema(
             "bad_schema", {"type": "object", "properties": {"x": {"type": "not-a-type"}}},
