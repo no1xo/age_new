@@ -231,6 +231,27 @@ jobs:
           PYTHONPATH: src
         run: python -m unittest tests.test_playwright_browser_provider tests.test_playwright_tool_execution_e2e -v
 
+  cua-driver-desktop-validation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install X11, Openbox, D-Bus and AT-SPI desktop test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb openbox dbus-x11 at-spi2-core gir1.2-gtk-3.0
+      - name: Install the pinned Cua Driver SDK and Age New tool extras
+        run: python -m pip install -e ".[cua,tools]"
+      - name: Validate the Cua Driver adapter and real Linux desktop action
+        env:
+          PYTHONPATH: src
+          AGE_NEW_CUA_REAL_E2E: "1"
+          GTK_A11Y: "1"
+        run: dbus-run-session -- xvfb-run -a sh -c 'openbox >/dev/null 2>&1 & python -m unittest tests.test_cua_driver_desktop_provider tests.test_cua_driver_real_linux -v'
+
   docker-compose-validation:
     runs-on: ubuntu-latest
     steps:
