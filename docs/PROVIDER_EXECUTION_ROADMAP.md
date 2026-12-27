@@ -49,7 +49,7 @@ These are the baseline boundaries. Implementation must reuse existing Task, Poli
 
 ### Phase 2 — Shared Tool Registry and native tool-call execution
 
-Phase 2 now has two bounded implementation slices merged into `main` by PRs #181 and #182 (latest merge: `28e51017`). Post-merge GitHub-hosted CI run #? passed all required jobs; the two broad Context Graph stress jobs were skipped as planned.
+Phase 2 now has two bounded implementation slices merged into `main` by PRs #181 and #182 (latest merge: `28e51017`). Post-merge GitHub-hosted CI run #856 passed all required jobs; the two broad Context Graph stress jobs were skipped as planned.
 
 - The startup-configured `ToolRegistry` freezes immutable SHA-256 snapshots of tool definitions, tool versions, provider identity/version/configuration digest, capability/action bindings, resource kind, approval and retention metadata, and execution limits. Strict Draft 2020-12 schemas are validated through the optional open-source `tools` extra. Tool argument parsing rejects duplicate JSON keys and non-finite numbers; canonical arguments have a deterministic SHA-256 digest. Side-effecting tools require an exact `ResourceKind`, resource lease scope, and idempotency key.
 - `ToolExecutor` binds a model proposal to a trusted server-supplied principal and live Task/Agent/attempt/session leases. It checks the Task is running, the Task contract grants the capability, and the resource lease exactly matches the provider-derived resource ID, kind, owner, and access mode. It builds the exact `PolicyActionRequest`, authorizes through `PolicyRuntime`, and revalidates the signed decision at the provider boundary.
