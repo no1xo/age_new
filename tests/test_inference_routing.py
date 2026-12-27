@@ -159,8 +159,12 @@ class InferenceRouterTests(unittest.TestCase):
         decision = self.router.route(self._requirements(model_id=ModelId("model-b")))
         self.assertEqual(decision.selected_model.model_id, ModelId("model-b"))
         self.assertEqual(decision.selection_policy, "explicit_model_id")
-        with self.assertRaises(NoCompatibleModelError):
+        with self.assertRaises(NoCompatibleModelError) as raised:
             self.router.route(self._requirements(model_id=ModelId("not-registered")))
+        self.assertEqual(
+            dict(raised.exception.rejection_counts),
+            {"explicit_model_not_registered": 1},
+        )
 
     def test_provider_filter_is_a_hard_constraint(self):
         self.models.register(self._descriptor("model-a", 8192, 1024))
