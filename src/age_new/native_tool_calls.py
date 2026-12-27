@@ -83,13 +83,24 @@ class NativeToolCallCoordinator:
             return None
         if len(response.tool_calls) > self.max_calls_per_response:
             raise ValueError("provider returned more tool calls than the coordinator limit")
+        prior_call_ids = {
+            proposal.call_id
+            for prior_round in request.tool_history
+            for proposal in prior_round.tool_calls
+        }
+        if any(proposal.call_id in prior_call_ids for proposal in response.tool_calls):
+            raise ValueError("provider reused a tool call ID from an earlier round")
 
-        results = []
+        resolved = []
         for proposal in response.tool_calls:
             registration = self.executor.snapshot.resolve_tool(proposal.name)
             context = context_resolver(proposal)
             if not isinstance(context, ToolExecutionContext):
                 raise TypeError("context_resolver must return trusted ToolExecutionContext values")
+            resolved.append((proposal, registration, context))
+
+        results = []
+        for proposal, registration, context in resolved:
             key_material = f"{request.request_ref}:{proposal.call_id}".encode("utf-8")
             idempotency_key = "native-tool:" + sha256(key_material).hexdigest()
             try:
