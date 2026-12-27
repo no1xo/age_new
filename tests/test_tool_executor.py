@@ -3,6 +3,10 @@ from dataclasses import replace
 from datetime import datetime, timezone
 import importlib.util
 from hashlib import sha256
+from http.server import ThreadingHTTPServer
+from threading import Thread
+from importlib.util import find_spec
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -21,7 +25,7 @@ from age_new.domain import (
 from age_new.domain.events import DomainEvent
 from age_new.domain.contexts import ContextAssembly
 from age_new.domain.graph import ScopeRef, ScopeType
-from age_new.domain.ids import ModelId, OperationId, ResourceId
+from age_new.domain.ids import BrowserSessionId, ModelId, OperationId, ResourceId
 from age_new.domain.resource_leases import ResourceAccessMode, ResourceKind
 from age_new.persistence import SQLiteDatabase
 from age_new.persistence.operation_journal import IdempotencyConflict, OperationStatus
@@ -42,6 +46,8 @@ from age_new.model_registry import (
 from age_new.native_tool_calls import NativeToolCallCoordinator
 from age_new.token_usage import TokenUsageRecord, TokenUsageSource
 from age_new.tool_registry import ToolRegistration, ToolRegistry
+from age_new.playwright_browser_provider import PlaywrightBrowserProvider
+from tests.test_playwright_browser_provider import _FixtureHandler
 
 
 _CAPABILITY = "workspace.file.write"
@@ -86,6 +92,9 @@ def _schema():
 def _registry(provider):
     registry = ToolRegistry()
     registry.register_provider(provider)
+    if isinstance(provider, PlaywrightBrowserProvider):
+        provider.register_tools(registry)
+        return registry.freeze()
     registry.register_tool(ToolRegistration(
         definition=ToolDefinition.from_schema(
             "workspace_write_v1", _schema(), "Write a file in the assigned workspace",
@@ -111,7 +120,10 @@ def _registry(provider):
 
 @unittest.skipUnless(importlib.util.find_spec("jsonschema"), "install the optional tools extra")
 class ToolExecutorTests(unittest.TestCase):
-    def _runtime(self, root, provider):
+    def _runtime(
+        self, root, provider, *, capabilities=None, resource_id=_RESOURCE_ID,
+        resource_kind=ResourceKind.FILE, allowed_origins=(),
+    ):
         database = SQLiteDatabase(root / "tool-executor.sqlite3")
         database.initialize()
         workspace_id = WorkspaceId("workspace-tool-executor")
@@ -134,7 +146,7 @@ class ToolExecutorTests(unittest.TestCase):
                         ("tool-result-recorded",),
                     ),
                 ),
-                permissions=(_CAPABILITY,),
+                permissions=tuple(capabilities or (_CAPABILITY,)),
             ),
             workflow_id=WorkflowId("workflow-tool-executor"),
             created_at=now,
@@ -188,7 +200,7 @@ class ToolExecutorTests(unittest.TestCase):
             task_lease.lease_id,
             task_lease.fencing_token,
             ResourceLeaseRequest(
-                _RESOURCE_ID, ResourceKind.FILE, ResourceAccessMode.EXCLUSIVE,
+                resource_id, resource_kind, ResourceAccessMode.EXCLUSIVE,
             ),
             ttl_seconds=120,
         )
@@ -213,13 +225,13 @@ class ToolExecutorTests(unittest.TestCase):
         principal = PolicyPrincipal(
             principal_id="tool-executor-test-principal",
             workspace_id=str(workspace_id),
-            capabilities=frozenset({_CAPABILITY}),
+            capabilities=frozenset(capabilities or (_CAPABILITY,)),
             resource_scopes=frozenset({f"workspace:{workspace_id}"}),
         )
         policy = PolicyRuntime(PolicyRules(
             policy_version="tool-executor-policy-v1",
-            allowed_capabilities=frozenset({_CAPABILITY}),
-            allowed_origins=frozenset(),
+            allowed_capabilities=frozenset(capabilities or (_CAPABILITY,)),
+            allowed_origins=frozenset(allowed_origins),
             max_observation_age_seconds=30,
             max_decision_age_seconds=10,
         ))
@@ -515,3 +527,69 @@ class ToolExecutorTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+@unittest.skipUnless(find_spec("playwright") and find_spec("jsonschema"), "install browser and tools extras")
+class PlaywrightToolExecutorEndToEndTests(ToolExecutorTests):
+    def test_browser_click_runs_through_policy_resource_lease_and_operation_journal(self):
+        server = ThreadingHTTPServer(("127.0.0.1", 0), _FixtureHandler)
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.addCleanup(thread.join, 2)
+        origin = f"http://127.0.0.1:{server.server_address[1]}"
+        provider = PlaywrightBrowserProvider(allowed_origins=(origin,), headless=True)
+        self.addCleanup(provider.close)
+        tab_id = TabId("playwright-tool-executor-tab")
+        execution_id = ExecutionSessionId("session-tool-executor")
+        session_id = provider.open_session(tab_id, execution_id)
+        resource_id = provider.resource_id({"session_id": str(session_id)})
+        capabilities = (
+            "browser.navigate", "browser.click", "browser.fill",
+            "browser.submit", "browser.inspect",
+        )
+        with tempfile.TemporaryDirectory() as temporary:
+            executor, _, context, database = self._runtime(
+                Path(temporary), provider, capabilities=capabilities,
+                resource_id=resource_id, resource_kind=ResourceKind.BROWSER_TAB,
+                allowed_origins=(origin,),
+            )
+            navigate = ToolCallProposal(
+                "playwright-e2e-navigate", "browser_navigate_v1",
+                json.dumps({"session_id": str(session_id), "url": origin + "/"}),
+            )
+            nav_result = executor.execute(
+                navigate, context, idempotency_key="playwright-e2e-navigate-v1",
+            )
+            self.assertEqual(nav_result.status, ToolCallResultStatus.SUCCEEDED)
+            observation = nav_result.result
+            self.assertEqual(observation["origin"], origin)
+            observed_context = replace(
+                context, tab_id=str(tab_id), origin=origin,
+                observation_id=observation["observation_id"],
+                observation_version=observation["revision"],
+                observed_at=datetime.fromisoformat(observation["observed_at"]),
+            )
+            click = ToolCallProposal(
+                "playwright-e2e-click", "browser_click_v1",
+                json.dumps({
+                    "session_id": str(session_id),
+                    "expected_revision": observation["revision"],
+                    "expected_snapshot_hash": observation["snapshot_hash"],
+                    "target_ref": "slot-4",
+                }),
+            )
+            clicked = executor.execute(
+                click, observed_context, idempotency_key="playwright-e2e-click-v1",
+            )
+            self.assertEqual(clicked.status, ToolCallResultStatus.SUCCEEDED)
+            self.assertEqual(clicked.result["action"], "click")
+            self.assertGreater(clicked.result["resulting_sequence"], observation["sequence"])
+            with database.transaction() as unit:
+                nav_operation = unit.get_operation(nav_result.operation_id)
+                click_operation = unit.get_operation(clicked.operation_id)
+            self.assertEqual(nav_operation.status, OperationStatus.SUCCEEDED)
+            self.assertEqual(click_operation.status, OperationStatus.SUCCEEDED)
+            self.assertTrue(clicked.result["evidence_ref"].startswith("browser-observation:"))
+
