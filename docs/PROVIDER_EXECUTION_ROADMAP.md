@@ -49,6 +49,8 @@ These are the baseline boundaries. Implementation must reuse existing Task, Poli
 
 ### Phase 2 — Shared Tool Registry and native tool-call execution
 
+The first Phase 2 slice is in the current branch: a startup-configured, version-pinned `ToolRegistry` with immutable SHA-256 snapshots, provider adapter identity/version binding, and strict JSON Schema argument validation. Side-effecting registrations must declare an exact resource-scope requirement and an idempotency requirement. The optional `tools` extra supplies the open-source JSON Schema validator; tool schemas are closed objects, bounded to 64 KiB, and remote references/regular-expression constraints are rejected. This slice registers and validates tools only; it does not execute them or grant policy authority. Dedicated GitHub-hosted validation is pending.
+
 **Scope**
 - Implement the minimum canonical Tool Registry and Tool Executor. There is no implemented standalone Capability Registry today: Agent capability references are persisted as identifiers, while principal grants and policy allowlists are enforced by `PolicyRuntime`. The Tool Registry becomes the authoritative catalog for tool identity, version, schema and required capability; do not add a second generic capability subsystem.
 - Normalize model-native tool-call proposals into a typed, schema-versioned invocation.
