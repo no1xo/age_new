@@ -1,5 +1,6 @@
 import hashlib
 import json
+from dataclasses import replace
 import threading
 import unittest
 from contextlib import contextmanager
@@ -46,6 +47,7 @@ class AgeWorkBrowserProviderTests(unittest.TestCase):
 
     def _invocation(self):
         arguments = {
+            "tab_id": str(self.observation.tab_id),
             "browser_session_id": str(self.observation.browser_session_id),
             "target_ref": "slot-1",
         }
@@ -56,7 +58,7 @@ class AgeWorkBrowserProviderTests(unittest.TestCase):
             arguments_sha256=hashlib.sha256(json.dumps(arguments, sort_keys=True).encode()).hexdigest(),
             operation_id=OperationId("operation-age-work-1"),
             task_id="task-21", agent_id="agent-21",
-            resource_id=f"age-work-browser:{self.observation.browser_session_id}",
+            resource_id=f"age-work-browser-tab:{self.observation.tab_id}",
             deadline_at=self.now + timedelta(seconds=20), is_cancelled=lambda: False,
             execution_session_id="execution-21", tab_id=str(self.observation.tab_id),
             origin=self.observation.origin.value, observation_id="event-before",
@@ -128,6 +130,31 @@ class AgeWorkBrowserProviderTests(unittest.TestCase):
         self.assertTrue(outcome["result"]["verified"])
         self.assertEqual(outcome["result"]["evidence_ref"], "event:event-after")
         self.assertEqual(calls.count("policy_and_lease_revalidated"), 2)
+
+    def test_provider_rejects_link_slots_before_command_enqueue(self):
+        link_observation = replace(
+            self.observation,
+            slots=(
+                BrowserSlot("slot-1", BrowserSlotKind.ACTION, "link", "Continue", "Continue"),
+                self.observation.slots[1],
+            ),
+        )
+        link_broker = BrowserCommandBroker(clock=lambda: self.now)
+        link_broker.sync_context(self.source_id, "context-21", active=True)
+        link_accepted = AcceptedBrowserObservation(
+            link_observation, "event-link", self.source_id, self.now,
+        )
+        link_broker.record_observation(link_accepted)
+        link_provider = AgeWorkBrowserProvider(
+            link_broker, allowed_origins=("https://example.test",), clock=lambda: self.now,
+        )
+        with self.assertRaises(ToolExecutionNotDispatched) as raised:
+            link_provider.execute(
+                self._invocation(),
+                before_side_effect=lambda: self.fail("must not authorize"),
+                side_effect_guard=lambda: self.fail("must not enter guard"),
+            )
+        self.assertEqual(raised.exception.error_code, "browser_target_not_actionable")
 
     def test_missing_attachment_is_proven_not_dispatched(self):
         self.broker.detach_tab(
