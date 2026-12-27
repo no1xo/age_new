@@ -52,6 +52,7 @@ class _BrowserSession:
     state: BrowserSessionState
     page_id: PageId
     sequence: int = 0
+    observed_raw_url: str | None = None
 
 
 class PlaywrightBrowserProvider:
@@ -313,7 +314,10 @@ class PlaywrightBrowserProvider:
             return
         expected_id = f"{session.session_id}:{current.sequence}"
         observed_at = invocation.observed_at
-        if self._safe_page_url(session.page.url) != current.page_url:
+        if (
+            session.page.url != session.observed_raw_url
+            or self._safe_page_url(session.page.url) != current.page_url
+        ):
             raise BrowserObservationMismatch("page URL changed after the accepted observation")
         if (
             invocation.tab_id != str(session.tab_id)
@@ -326,10 +330,11 @@ class PlaywrightBrowserProvider:
             raise BrowserObservationMismatch("trusted Task context is not bound to the current browser observation")
 
     def _observe(self, session: _BrowserSession) -> dict:
-        origin = BrowserOrigin.from_url(session.page.url)
+        raw_url = session.page.url
+        origin = BrowserOrigin.from_url(raw_url)
         if origin.value not in self.allowed_origins:
             raise PermissionError("final page origin is not in the adapter allowlist")
-        page_url = self._safe_page_url(session.page.url)
+        page_url = self._safe_page_url(raw_url)
         raw_slots = session.page.evaluate("""() => {
           const nodes = Array.from(document.querySelectorAll(
             'button,a[href],input:not([type=hidden]),textarea,select,[role=button]'
@@ -405,6 +410,7 @@ class PlaywrightBrowserProvider:
             slots=tuple(slots),
         )
         session.state.accept_observation(observation)
+        session.observed_raw_url = raw_url
         return {
             "session_id": str(session.session_id),
             "tab_id": str(session.tab_id),
