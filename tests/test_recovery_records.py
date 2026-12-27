@@ -391,7 +391,7 @@ class DurableRecoveryRecordTests(unittest.TestCase):
                 unit_of_work.complete_operation(
                     operation.operation_id,
                     OperationStatus.SUCCEEDED,
-                    prepared_event,
+                    replace(prepared_event, sequence=3),
                     result_ref="receipt:1",
                 )
         with self.database.transaction() as unit_of_work:
