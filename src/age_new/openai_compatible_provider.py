@@ -634,6 +634,7 @@ class OpenAICompatibleProvider:
                 raw,
                 provider_ref=self.provider_ref,
                 max_models=max_models,
+                max_payload_bytes=self.profile.max_response_bytes,
                 provider_request_ref=provider_request_ref,
             )
         except ProviderDiscoveryProtocolError as exc:
