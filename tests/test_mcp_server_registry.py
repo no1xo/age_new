@@ -97,7 +97,8 @@ class MCPServerRegistryTests(unittest.TestCase):
             auth_context_ref="tenant_alpha",
         ))
         snapshot = registry.freeze()
-        auth_object = object()
+        secret_value = "bearer-secret-value"
+        auth_object = {"token": secret_value}
         resolver_calls = []
 
         def resolve_auth(reference):
@@ -109,8 +110,8 @@ class MCPServerRegistryTests(unittest.TestCase):
         self.assertEqual(resolver_calls, ["tenant_alpha"])
         self.assertEqual(runtime.server, "https://mcp.example.invalid/mcp")
         self.assertIs(runtime.options["auth"], auth_object)
-        self.assertNotIn("secret", repr(snapshot))
-        self.assertNotIn("secret", snapshot.revision_digest)
+        self.assertNotIn(secret_value, repr(snapshot))
+        self.assertNotIn(secret_value, snapshot.revision_digest)
 
     def test_http_auth_context_requires_resolver_and_credentials(self):
         registry = MCPServerRegistry()
