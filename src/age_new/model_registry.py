@@ -347,6 +347,7 @@ class ToolCallRound:
     tool_calls: tuple[ToolCallProposal, ...]
     tool_results: tuple[ToolCallResult, ...]
     provider_request_ref: str | None = None
+    base_context_sha256: str | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.assistant_text, str):
@@ -369,6 +370,10 @@ class ToolCallRound:
             or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", self.provider_request_ref)
         ):
             raise ValueError("provider_request_ref must contain 1-128 safe characters when supplied")
+        if self.base_context_sha256 is not None and not re.fullmatch(
+            r"[0-9a-f]{64}", self.base_context_sha256,
+        ):
+            raise ValueError("base_context_sha256 must be a SHA-256 digest when supplied")
 
     def budget_text(self) -> str:
         """Conservative provider-neutral representation for context token accounting."""
@@ -447,6 +452,24 @@ class ImageInput:
     def data_url(self) -> str:
         encoded = base64.b64encode(self.data).decode("ascii")
         return f"data:{self.media_type};base64,{encoded}"
+
+
+def inference_context_sha256(context: CompiledContext, images: tuple[ImageInput, ...] = ()) -> str:
+    """Bind tool history to the exact text and image inputs of its originating request."""
+    if not isinstance(context, CompiledContext):
+        raise TypeError("context must be CompiledContext")
+    image_manifest = [
+        {
+            "data_sha256": hashlib.sha256(item.data_url.encode("utf-8")).hexdigest(),
+            "detail": item.detail,
+        }
+        for item in images
+    ]
+    payload = json.dumps(
+        {"text": context.text, "images": image_manifest},
+        sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+    )
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
 @dataclass(frozen=True, slots=True)
@@ -543,6 +566,10 @@ class InferenceRequest:
         if not images and self.image_token_budget != 0:
             raise ValueError("image_token_budget must be zero when no images are supplied")
         object.__setattr__(self, "images", images)
+        if tool_history:
+            context_digest = inference_context_sha256(self.context, images)
+            if any(item.base_context_sha256 != context_digest for item in tool_history):
+                raise ValueError("tool history is bound to a different base context or image input")
         if self.deadline_at is not None:
             if self.deadline_at.tzinfo is None or self.deadline_at.utcoffset() is None:
                 raise ValueError("deadline_at must be timezone-aware")
