@@ -6,6 +6,7 @@ from hashlib import sha256
 import json
 import re
 from typing import Callable
+from uuid import uuid4
 
 from age_new.context_compiler import (
     ContextCompilationRequest,
@@ -26,6 +27,17 @@ from age_new.tool_executor import (
 )
 
 
+class NativeToolCallLimitExceeded(RuntimeError):
+    """The bounded native tool-call loop reached its round or call ceiling."""
+
+
+@dataclass(frozen=True, slots=True)
+class NativeToolCallRunResult:
+    final_response: InferenceResponse
+    final_request: InferenceRequest
+    tool_rounds: tuple[ToolCallRound, ...]
+
+
 class NativeToolCallCoordinator:
     """Executes one model-returned tool-call batch and prepares a budgeted follow-up."""
 
@@ -35,6 +47,8 @@ class NativeToolCallCoordinator:
         context_compiler: ContextCompiler,
         *,
         max_calls_per_response: int = 8,
+        max_rounds: int = 8,
+        max_total_calls: int = 32,
     ) -> None:
         if not isinstance(executor, ToolExecutor):
             raise TypeError("executor must be ToolExecutor")
@@ -46,9 +60,57 @@ class NativeToolCallCoordinator:
             or not 1 <= max_calls_per_response <= 32
         ):
             raise ValueError("max_calls_per_response must be between 1 and 32")
+        if isinstance(max_rounds, bool) or not isinstance(max_rounds, int) or not 1 <= max_rounds <= 32:
+            raise ValueError("max_rounds must be between 1 and 32")
+        if isinstance(max_total_calls, bool) or not isinstance(max_total_calls, int) or not 1 <= max_total_calls <= 128:
+            raise ValueError("max_total_calls must be between 1 and 128")
+        if max_total_calls < max_calls_per_response:
+            raise ValueError("max_total_calls cannot be smaller than max_calls_per_response")
         self.executor = executor
         self.context_compiler = context_compiler
         self.max_calls_per_response = max_calls_per_response
+        self.max_rounds = max_rounds
+        self.max_total_calls = max_total_calls
+
+    def run(
+        self,
+        dispatcher: InferenceDispatcher,
+        request: InferenceRequest,
+        compilation_request: ContextCompilationRequest,
+        token_counter: TokenCounter,
+        context_resolver: Callable[[object], ToolExecutionContext],
+        *,
+        request_ref_factory: Callable[[str, int], str] | None = None,
+    ) -> NativeToolCallRunResult:
+        """Run a bounded dispatch/execute/follow-up loop until a final model response."""
+        if not isinstance(dispatcher, InferenceDispatcher):
+            raise TypeError("dispatcher must be InferenceDispatcher")
+        current = request
+        completed_rounds: list[ToolCallRound] = []
+        for round_index in range(self.max_rounds + 1):
+            response, completed_round = self.dispatch_and_execute(
+                dispatcher, current, context_resolver,
+            )
+            if completed_round is None:
+                return NativeToolCallRunResult(
+                    response, current, tuple(completed_rounds),
+                )
+            completed_rounds.append(completed_round)
+            if round_index >= self.max_rounds:
+                raise NativeToolCallLimitExceeded("maximum native tool-call rounds reached")
+            next_ref = (
+                request_ref_factory(current.request_ref, round_index + 1)
+                if request_ref_factory is not None
+                else "tool-followup-" + uuid4().hex
+            )
+            current = self.prepare_followup_request(
+                current,
+                completed_round,
+                compilation_request,
+                token_counter,
+                request_ref=next_ref,
+            )
+        raise NativeToolCallLimitExceeded("maximum native tool-call rounds reached")
 
     def dispatch_and_execute(
         self,
@@ -85,11 +147,16 @@ class NativeToolCallCoordinator:
             return None
         if len(response.tool_calls) > self.max_calls_per_response:
             raise ValueError("provider returned more tool calls than the coordinator limit")
+        if len(request.tool_history) >= self.max_rounds:
+            raise NativeToolCallLimitExceeded("maximum native tool-call rounds reached")
         prior_call_ids = {
             proposal.call_id
             for prior_round in request.tool_history
             for proposal in prior_round.tool_calls
         }
+        prior_call_count = sum(len(item.tool_calls) for item in request.tool_history)
+        if prior_call_count + len(response.tool_calls) > self.max_total_calls:
+            raise NativeToolCallLimitExceeded("maximum total native tool calls reached")
         if any(proposal.call_id in prior_call_ids for proposal in response.tool_calls):
             raise ValueError("provider reused a tool call ID from an earlier round")
 
