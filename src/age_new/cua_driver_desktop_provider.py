@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from hashlib import sha256
 import json
@@ -35,6 +35,20 @@ _VALUE_SECRET = re.compile(
     r"gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,})",
     re.IGNORECASE,
 )
+_CLICKABLE_ROLES = {
+    "button", "push button", "link", "checkbox", "check box", "radio",
+    "radio button", "tab", "menu item", "menuitem", "toggle button", "togglebutton",
+}
+_EDITABLE_ROLES = {
+    "axtextfield", "axtextview", "edit", "text", "text field", "textbox",
+    "text box", "entry", "editable text", "search box", "combobox", "combo box",
+    "spin button",
+}
+_KEY_NAME_PATTERN = re.compile(
+    r"^(?:enter|return|tab|escape|space|backspace|delete|insert|home|end|"
+    r"pageup|pagedown|up|down|left|right|f(?:[1-9]|1[0-2])|[A-Za-z0-9])$"
+)
+
 _CHILD_ENV_ALLOWLIST = {
     "PATH", "HOME", "TMPDIR", "TMP", "TEMP", "DISPLAY", "WAYLAND_DISPLAY",
     "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR", "XDG_DATA_DIRS",
@@ -44,7 +58,8 @@ _CHILD_ENV_ALLOWLIST = {
     "GTK_A11Y", "NO_AT_BRIDGE", "QT_ACCESSIBILITY",
 }
 _REQUIRED_REMOTE_TOOLS = {
-    "start_session", "end_session", "list_windows", "get_window_state", "click",
+    "start_session", "end_session", "list_windows", "get_window_state",
+    "click", "set_value", "press_key",
 }
 
 
@@ -84,6 +99,7 @@ class _DesktopSession:
     driver_session: str
     resource_id: ResourceId
     current: _DesktopObservation | None = None
+    redacted_fields: set[tuple[str, str]] = field(default_factory=set)
     closed: bool = False
 
 
@@ -277,6 +293,11 @@ class CuaDriverDesktopProvider:
                 "max_image_dimension", "tree_format", "timeout_ms",
             },
             "click": {"target", "delivery_mode", "element_token", "session", "button", "count"},
+            "set_value": {"pid", "element_token", "session", "value"},
+            "press_key": {
+                "pid", "element_token", "session", "key", "modifiers",
+                "delivery_mode", "scope",
+            },
             "start_session": {"session"},
             "end_session": {"session"},
         }
@@ -474,6 +495,10 @@ class CuaDriverDesktopProvider:
                 )
         if invocation.tool_name == "desktop_click_v1":
             return self._click(invocation, session, side_effect_guard)
+        if invocation.tool_name == "desktop_set_value_v1":
+            return self._set_value(invocation, session, side_effect_guard)
+        if invocation.tool_name == "desktop_press_key_v1":
+            return self._press_key(invocation, session, side_effect_guard)
         raise ValueError("unsupported Cua Driver desktop tool")
 
     def register_tools(self, registry: ToolRegistry) -> None:
@@ -495,9 +520,44 @@ class CuaDriverDesktopProvider:
             "required": ["session_id", "expected_revision", "expected_snapshot_hash", "target_ref"],
             "additionalProperties": False,
         }
+        set_value = {
+            "type": "object",
+            "properties": {
+                "session_id": {"type": "string", "minLength": 32, "maxLength": 32},
+                "expected_revision": {"type": "integer", "minimum": 1},
+                "expected_snapshot_hash": {"type": "string", "minLength": 64, "maxLength": 64},
+                "target_ref": {"type": "string", "minLength": 6, "maxLength": 16},
+                "value": {"type": "string", "maxLength": 4096},
+            },
+            "required": ["session_id", "expected_revision", "expected_snapshot_hash", "target_ref", "value"],
+            "additionalProperties": False,
+        }
+        press_key = {
+            "type": "object",
+            "properties": {
+                "session_id": {"type": "string", "minLength": 32, "maxLength": 32},
+                "expected_revision": {"type": "integer", "minimum": 1},
+                "expected_snapshot_hash": {"type": "string", "minLength": 64, "maxLength": 64},
+                "target_ref": {"type": "string", "minLength": 6, "maxLength": 16},
+                "key": {
+                    "type": "string",
+                    "maxLength": 12,
+                },
+                "modifiers": {
+                    "type": "array",
+                    "items": {"type": "string", "enum": ["primary", "shift"]},
+                    "maxItems": 2,
+                    "uniqueItems": True,
+                },
+            },
+            "required": ["session_id", "expected_revision", "expected_snapshot_hash", "target_ref", "key"],
+            "additionalProperties": False,
+        }
         for name, schema, capability, action, side_effect, approval in (
             ("desktop_inspect_v1", inspect, "desktop.inspect", "inspect", False, False),
             ("desktop_click_v1", click, "desktop.click", "click", True, True),
+            ("desktop_set_value_v1", set_value, "desktop.set_value", "set_value", True, True),
+            ("desktop_press_key_v1", press_key, "desktop.press_key", "press_key", True, True),
         ):
             registry.register_tool(ToolRegistration(
                 definition=ToolDefinition.from_schema(name, schema),
@@ -541,7 +601,7 @@ class CuaDriverDesktopProvider:
             "snapshot_hash": captured["snapshot_hash"],
         }
 
-    def _capture(self, session: _DesktopSession, *, timeout: float | None = None, cancelled=None) -> dict:
+    def _capture(self, session: _DesktopSession, *, timeout: float | None = None, cancelled=None, reveal_target_ref: str | None = None) -> dict:
         state = self._call("get_window_state", {
             "pid": session.pid,
             "window_id": session.window_id,
@@ -560,6 +620,18 @@ class CuaDriverDesktopProvider:
         elements = state.get("elements")
         if not isinstance(elements, list) or not elements:
             raise CuaDesktopProviderError("Cua Driver returned no structured accessibility elements")
+        reveal_field_key = None
+        if reveal_target_ref is not None and session.current is not None:
+            reveal_slot = next(
+                (item for item in session.current.payload["elements"]
+                 if item["target_ref"] == reveal_target_ref),
+                None,
+            )
+            if reveal_slot is not None:
+                reveal_field_key = (
+                    reveal_slot["role"].strip().lower(),
+                    reveal_slot["label"].strip().casefold(),
+                )
         slots = []
         tokens = {}
         for element in elements[:self.max_elements]:
@@ -571,22 +643,33 @@ class CuaDriverDesktopProvider:
             sensitive = element.get("is_password") is True or bool(
                 _LABEL_SECRET.search(label) or _VALUE_SECRET.search(raw_value)
             )
-            value = "[REDACTED]" if sensitive else raw_value
-            actions = element.get("actions") if isinstance(element.get("actions"), list) else []
-            clickable = role.lower() in {
-                "button", "push button", "link", "checkbox", "check box", "radio",
-                "radio button", "tab", "menu item", "menuitem", "toggle button", "togglebutton",
-            }
+            field_key = (role.strip().lower(), label.strip().casefold())
+            session_redacted = (
+                any(redacted_label == field_key[1] for _, redacted_label in session.redacted_fields)
+                and field_key[1] != (reveal_field_key[1] if reveal_field_key is not None else None)
+            )
+            value_redacted = sensitive or session_redacted
+            value = "[REDACTED]" if value_redacted else raw_value
+            role_key = role.strip().lower()
+            clickable = role_key in _CLICKABLE_ROLES
+            # Linux AT-SPI reports editable GTK entries as role "text" but
+            # does not expose an editable flag in get_window_state. Treat a
+            # named text role as a candidate; CUA set_value performs the actual
+            # EditableText/Value interface check and returns a structured refusal
+            # when the underlying control is read-only.
+            editable = role_key in _EDITABLE_ROLES and (role_key != "text" or bool(label.strip()))
             enabled = element.get("enabled") is not False
             token = element.get("element_token")
             valid_token = isinstance(token, str) and re.fullmatch(r"s[0-9a-f]{8}:[0-9]+", token)
             slot_ref = f"slot-{len(slots) + 1}"
             slot = {
-                "target_ref": slot_ref if clickable and enabled and not sensitive and valid_token else None,
+                "target_ref": slot_ref if (clickable or editable) and enabled and not sensitive and valid_token else None,
                 "role": role,
                 "label": label,
                 "value": value,
                 "sensitive": sensitive,
+                "value_redacted": value_redacted,
+                "editable": editable,
                 "enabled": enabled,
             }
             slots.append(slot)
@@ -608,11 +691,18 @@ class CuaDriverDesktopProvider:
                 sensitive = item.get("is_password") is True or bool(
                     _LABEL_SECRET.search(label) or _VALUE_SECRET.search(raw_value)
                 )
+                field_key = (role.strip().lower(), label.strip().casefold())
+                session_redacted = (
+                    any(redacted_label == field_key[1] for _, redacted_label in session.redacted_fields)
+                    and field_key[1] != (reveal_field_key[1] if reveal_field_key is not None else None)
+                )
+                value_redacted = sensitive or session_redacted
                 observations.append({
                     "role": role,
                     "label": label,
-                    "value": "[REDACTED]" if sensitive else raw_value,
+                    "value": "[REDACTED]" if value_redacted else raw_value,
                     "sensitive": sensitive,
+                    "value_redacted": value_redacted,
                 })
         payload = {
             "window_title": str(state.get("title") or state.get("window_title") or "")[:200],
@@ -674,6 +764,187 @@ class CuaDriverDesktopProvider:
             "status": "verified",
             "driver_effect": "confirmed",
             "verified_change": True,
+            "observation": observed,
+            "evidence_ref": "cua-observation:" + observed["observation_id"],
+        }
+
+    def _set_value(self, invocation, session: _DesktopSession, side_effect_guard):
+        self._validate_binding(invocation, session)
+        current = session.current
+        self._check_expected(invocation, session)
+        fresh = self._capture(
+            session, timeout=self._remaining(invocation), cancelled=invocation.is_cancelled,
+        )
+        if fresh["snapshot_hash"] != current.snapshot_hash:
+            raise CuaDesktopProviderError("desktop window changed after the accepted observation")
+        target_ref = invocation.arguments.get("target_ref")
+        slot = next((item for item in current.payload["elements"] if item["target_ref"] == target_ref), None)
+        if (
+            slot is None or slot["sensitive"] or not slot["editable"]
+            or not slot["enabled"]
+        ):
+            raise PermissionError("desktop value can only be set on enabled, non-sensitive editable fields")
+        token = fresh["element_tokens"].get(target_ref)
+        if token is None:
+            raise CuaDesktopProviderError("editable target is not enabled in the current desktop snapshot")
+        value = invocation.arguments.get("value")
+        if not isinstance(value, str) or len(value) > 4096 or "\x00" in value:
+            raise ValueError("desktop value must be a string of at most 4096 characters without NUL")
+        field_key = (slot["role"].strip().lower(), slot["label"].strip().casefold())
+        arguments = {
+            "pid": session.pid,
+            "element_token": token,
+            "session": session.driver_session,
+            "value": value,
+        }
+        with side_effect_guard():
+            if invocation.is_cancelled():
+                raise InterruptedError("desktop value action cancelled before dispatch")
+            try:
+                result = self._call(
+                    "set_value", arguments,
+                    timeout=self._remaining(invocation),
+                    cancelled=invocation.is_cancelled,
+                )
+                effect = result.get("effect")
+                after = self._capture(
+                    session,
+                    timeout=self._remaining(invocation),
+                    cancelled=invocation.is_cancelled,
+                    reveal_target_ref=target_ref,
+                )
+                after_slot = next(
+                    (item for item in after["payload"]["elements"] if item["target_ref"] == target_ref),
+                    None,
+                )
+                verified = (
+                    effect == "confirmed"
+                    and after_slot is not None
+                    and after_slot["value"] == value
+                )
+                if after_slot is not None:
+                    field_key = (
+                        after_slot["role"].strip().lower(),
+                        after_slot["label"].strip().casefold(),
+                    )
+            except Exception:
+                # The remote call may have crossed the side-effect boundary even
+                # when its response is missing. Never persist a possible field value.
+                session.redacted_fields.add(field_key)
+                with suppress(Exception):
+                    self._observe(session, timeout=self._remaining(invocation), cancelled=invocation.is_cancelled)
+                raise
+            session.redacted_fields.add(field_key)
+            observed = self._observe(
+                session, timeout=self._remaining(invocation), cancelled=invocation.is_cancelled,
+            )
+            if not verified:
+                raise CuaDesktopProviderError(
+                    "desktop value outcome is unknown: CUA confirmation and exact independent readback are both required; do not retry blindly"
+                )
+        return {
+            "action": "set_value",
+            "status": "verified",
+            "driver_effect": "confirmed",
+            "verified_value": True,
+            "value_length": len(value),
+            "target_ref": target_ref,
+            "observation": observed,
+            "evidence_ref": "cua-observation:" + observed["observation_id"],
+        }
+
+    def _press_key(self, invocation, session: _DesktopSession, side_effect_guard):
+        self._validate_binding(invocation, session)
+        current = session.current
+        self._check_expected(invocation, session)
+        fresh = self._capture(
+            session, timeout=self._remaining(invocation), cancelled=invocation.is_cancelled,
+        )
+        if fresh["snapshot_hash"] != current.snapshot_hash:
+            raise CuaDesktopProviderError("desktop window changed after the accepted observation")
+        target_ref = invocation.arguments.get("target_ref")
+        slot = next((item for item in current.payload["elements"] if item["target_ref"] == target_ref), None)
+        if slot is None or slot["sensitive"] or not slot["enabled"]:
+            raise PermissionError("desktop key input requires an enabled, non-sensitive target element")
+        token = fresh["element_tokens"].get(target_ref)
+        if token is None:
+            raise CuaDesktopProviderError("key target is not enabled in the current desktop snapshot")
+        key = invocation.arguments.get("key")
+        if not isinstance(key, str) or not _KEY_NAME_PATTERN.fullmatch(key):
+            raise ValueError("desktop key is outside the bounded key vocabulary")
+        modifiers = invocation.arguments.get("modifiers", [])
+        if not isinstance(modifiers, list) or len(modifiers) > 2 or len(set(modifiers)) != len(modifiers):
+            raise ValueError("desktop key modifiers must be a unique bounded list")
+        if any(modifier not in {"primary", "shift"} for modifier in modifiers):
+            raise ValueError("only primary and shift modifiers are allowed")
+        lowered_key = key.lower()
+        modifier_set = set(modifiers)
+        if (
+            ("primary" in modifier_set and lowered_key in {"q", "w"})
+            or (lowered_key == "escape" and modifier_set == {"primary", "shift"})
+        ):
+            raise PermissionError("application or operating-system exit shortcuts are not exposed")
+        remote_modifiers = [
+            ("cmd" if platform.system() == "Darwin" else "ctrl") if item == "primary" else "shift"
+            for item in modifiers
+        ]
+        arguments = {
+            "pid": session.pid,
+            "element_token": token,
+            "session": session.driver_session,
+            "scope": "window",
+            "delivery_mode": "background",
+            "key": key,
+            "modifiers": remote_modifiers,
+        }
+        field_key = (slot["role"].strip().lower(), slot["label"].strip().casefold())
+        redact_target_value = slot["editable"]
+        with side_effect_guard():
+            if invocation.is_cancelled():
+                raise InterruptedError("desktop key action cancelled before dispatch")
+            try:
+                result = self._call(
+                    "press_key", arguments,
+                    timeout=self._remaining(invocation),
+                    cancelled=invocation.is_cancelled,
+                )
+                effect = result.get("effect")
+                after = self._capture(
+                    session,
+                    timeout=self._remaining(invocation),
+                    cancelled=invocation.is_cancelled,
+                    reveal_target_ref=target_ref if redact_target_value else None,
+                )
+                if redact_target_value:
+                    after_slot = next(
+                        (item for item in after["payload"]["elements"] if item["target_ref"] == target_ref),
+                        None,
+                    )
+                    if after_slot is not None:
+                        field_key = (
+                            after_slot["role"].strip().lower(),
+                            after_slot["label"].strip().casefold(),
+                        )
+                    session.redacted_fields.add(field_key)
+                observed = self._observe(
+                    session, timeout=self._remaining(invocation), cancelled=invocation.is_cancelled,
+                )
+            except Exception:
+                if redact_target_value:
+                    session.redacted_fields.add(field_key)
+                    with suppress(Exception):
+                        self._observe(session, timeout=self._remaining(invocation), cancelled=invocation.is_cancelled)
+                raise
+            if effect != "confirmed":
+                raise CuaDesktopProviderError(
+                    "desktop key outcome is unknown: CUA did not confirm window-scoped background delivery; do not retry blindly"
+                )
+        return {
+            "action": "press_key",
+            "status": "dispatched",
+            "driver_effect": "confirmed",
+            "key": key,
+            "modifiers": modifiers,
             "observation": observed,
             "evidence_ref": "cua-observation:" + observed["observation_id"],
         }
