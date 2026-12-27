@@ -33,29 +33,21 @@ def chat_completion_history_messages(history: tuple[ToolCallRound, ...]) -> list
     return messages
 
 
-def responses_api_history_items(history: tuple[ToolCallRound, ...]) -> list[dict]:
-    items: list[dict] = []
-    for round_item in history:
-        if round_item.assistant_text:
-            items.append({
-                "role": "assistant",
-                "content": [{"type": "output_text", "text": round_item.assistant_text}],
-            })
-        items.extend(
-            {
-                "type": "function_call",
-                "call_id": proposal.call_id,
-                "name": proposal.name,
-                "arguments": proposal.arguments_json,
-            }
-            for proposal in round_item.tool_calls
-        )
-        items.extend(
-            {
-                "type": "function_call_output",
-                "call_id": result.call_id,
-                "output": result.output_json,
-            }
-            for result in round_item.tool_results
-        )
-    return items
+def responses_api_followup_items(round_item: ToolCallRound) -> list[dict]:
+    """Return correlated outputs for the immediately preceding Responses state.
+
+    The Responses API retains prior assistant output via previous_response_id.
+    Reconstructing function_call items would lose provider output-item metadata
+    and can duplicate prior conversation state, so only function_call_output
+    inputs are emitted here.
+    """
+    if not round_item.provider_request_ref:
+        raise ValueError("Responses API tool history requires the exact previous response ID")
+    return [
+        {
+            "type": "function_call_output",
+            "call_id": result.call_id,
+            "output": result.output_json,
+        }
+        for result in round_item.tool_results
+    ]
