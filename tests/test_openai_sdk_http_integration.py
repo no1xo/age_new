@@ -3,15 +3,17 @@
 No external endpoint, API key, or paid service is used.
 """
 import importlib.util
+import hashlib
 import json
 import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from age_new.context_compiler import CompiledContext
-from age_new.domain.ids import ModelId
+from age_new.domain.ids import ArtifactReferenceId, ModelId
 from age_new.model_registry import (
     InferenceRequest, InferenceStreamEventType, ModelCapability, ModelDescriptor, ModelModality,
+    ImageInput,
     StructuredOutputSpec,
 )
 from age_new.openai_compatible_provider import (
@@ -357,6 +359,55 @@ class OpenAISDKHTTPIntegrationTests(unittest.TestCase):
             _FixtureHandler.requests[-1]["body"]["text"]["format"]["name"],
             "answer_result",
         )
+
+    def _vision_model_and_request(self):
+        image_bytes = b"\\x89PNG\\r\\n\\x1a\\n" + b"SDK vision fixture"
+        image = ImageInput.from_verified_artifact(
+            ArtifactReferenceId.new(),
+            "sha256:" + hashlib.sha256(image_bytes).hexdigest(),
+            "image/png",
+            image_bytes,
+            detail="high",
+        )
+        model = ModelDescriptor(
+            self.model.model_id, self.model.provider_ref, self.model.provider_model_ref,
+            self.model.context_window_tokens, self.model.max_output_tokens,
+            self.model.tokenizer_id,
+            (ModelCapability.TEXT_GENERATION, ModelCapability.VISION),
+            (ModelModality.TEXT, ModelModality.IMAGE), self.model.output_modalities,
+        )
+        request = InferenceRequest(
+            self.request.request_ref, model.model_id, self.request.context, 128,
+            required_capabilities=(ModelCapability.TEXT_GENERATION, ModelCapability.VISION),
+            images=(image,),
+        )
+        return model, request
+
+    def test_installed_sdk_chat_completions_vision_round_trip(self):
+        model, request = self._vision_model_and_request()
+        profile = OpenAICompatibleEndpointProfile.from_base_url(
+            self.base_url, OpenAICompatibleAPI.CHAT_COMPLETIONS,
+            capabilities=(ModelCapability.TEXT_GENERATION, ModelCapability.VISION),
+            max_images=2, max_image_bytes=1024, max_total_image_bytes=2048,
+        )
+        response = OpenAISDKProvider("sdk-http-provider", profile).generate(model, request)
+        self.assertEqual(response.output_text, "Chat Completions answer")
+        content = _FixtureHandler.requests[-1]["body"]["messages"][0]["content"]
+        self.assertEqual(content[1]["type"], "image_url")
+        self.assertTrue(content[1]["image_url"]["url"].startswith("data:image/png;base64,"))
+
+    def test_installed_sdk_responses_vision_round_trip(self):
+        model, request = self._vision_model_and_request()
+        profile = OpenAICompatibleEndpointProfile.from_base_url(
+            self.base_url, OpenAICompatibleAPI.RESPONSES,
+            capabilities=(ModelCapability.TEXT_GENERATION, ModelCapability.VISION),
+            max_images=2, max_image_bytes=1024, max_total_image_bytes=2048,
+        )
+        response = OpenAISDKProvider("sdk-http-provider", profile).generate(model, request)
+        self.assertEqual(response.output_text, "Responses answer")
+        content = _FixtureHandler.requests[-1]["body"]["input"][0]["content"]
+        self.assertEqual(content[1]["type"], "input_image")
+        self.assertTrue(content[1]["image_url"].startswith("data:image/png;base64,"))
 
 
 if __name__ == "__main__":
