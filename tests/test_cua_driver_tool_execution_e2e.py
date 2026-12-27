@@ -1,5 +1,6 @@
 """CUA desktop vertical slice through ToolExecutor, PolicyRuntime and OperationJournal."""
 from datetime import datetime, timezone
+from importlib.util import find_spec
 import json
 import os
 from hashlib import sha256
