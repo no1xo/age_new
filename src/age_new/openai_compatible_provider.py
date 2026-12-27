@@ -161,6 +161,14 @@ def validate_vision_request(
     """Enforce explicit model, endpoint and deployment image limits."""
     if not request.images:
         return
+    budgeted_window = (
+        request.context.available_input_tokens
+        + request.image_token_budget
+        + request.context.reserved_output_tokens
+        + request.context.safety_margin_tokens
+    )
+    if budgeted_window > descriptor.context_window_tokens:
+        raise ValueError("text, image, output and safety budgets exceed the model context window")
     if ModelCapability.VISION not in descriptor.capabilities or ModelModality.IMAGE not in descriptor.input_modalities:
         raise UnsupportedProviderCapability("model descriptor does not support image input")
     if ModelCapability.VISION not in profile.capabilities:
