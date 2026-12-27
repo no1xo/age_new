@@ -231,6 +231,52 @@ jobs:
           PYTHONPATH: src
         run: python -m unittest tests.test_playwright_browser_provider tests.test_playwright_tool_execution_e2e -v
 
+  cua-driver-desktop-validation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: sigstore/cosign-installer@d58896d6a1865668819e1d91763c7751a165e159 # v3.9.2
+      - name: Download and verify the pinned Cua Driver Linux release asset
+        env:
+          ASSET_SHA256: "31b8f9d647087e6e6902b486f742610f17c8776c817e365085ddf71525389bb0"
+          BUNDLE_SHA256: "85f0c6c8f0063af3b01679809793aab38274a4bb5a27be522974f0573f402b67"
+          ASSET: "cua-driver-rs-0.79.3-linux-x86_64-binary.tar.gz"
+          IDENTITY: "https://github.com/trycua/cua/.github/workflows/cd-rust-cua-driver.yml@refs/tags/cua-driver-rs-v0.79.3"
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/cua-driver"
+          cd "$RUNNER_TEMP/cua-driver"
+          BASE="https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.79.3"
+          curl -fsSLo "$ASSET" "$BASE/$ASSET"
+          curl -fsSLo "$ASSET.sigstore.json" "$BASE/$ASSET.sigstore.json"
+          echo "$ASSET_SHA256  $ASSET" | sha256sum --check -
+          echo "$BUNDLE_SHA256  $ASSET.sigstore.json" | sha256sum --check -
+          cosign verify-blob --bundle "$ASSET.sigstore.json" \
+            --certificate-identity "$IDENTITY" \
+            --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+            "$ASSET"
+          mkdir extracted
+          tar -xzf "$ASSET" -C extracted
+          BIN="$(find "$RUNNER_TEMP/cua-driver/extracted" -type f -name cua-driver -print -quit)"
+          test -n "$BIN" && test -x "$BIN"
+          echo "AGE_NEW_CUA_DRIVER_BINARY=$BIN" >> "$GITHUB_ENV"
+      - name: Install X11, Openbox, D-Bus and AT-SPI desktop test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb openbox dbus-x11 at-spi2-core gir1.2-gtk-3.0 x11-utils
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install Age New MCP and tool extras
+        run: python -m pip install -e ".[cua,tools]"
+      - name: Validate bounded Cua Driver MCP and the real Linux desktop action
+        env:
+          PYTHONPATH: src
+          AGE_NEW_CUA_REAL_E2E: "1"
+          GTK_A11Y: "1"
+        run: dbus-run-session -- xvfb-run -a sh -c 'openbox >/dev/null 2>&1 & python -m unittest tests.test_cua_driver_desktop_provider tests.test_cua_driver_real_linux -v'
+
   docker-compose-validation:
     runs-on: ubuntu-latest
     steps:
