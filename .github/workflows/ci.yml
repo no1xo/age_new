@@ -231,6 +231,28 @@ jobs:
           PYTHONPATH: src
         run: python -m unittest tests.test_playwright_browser_provider tests.test_playwright_tool_execution_e2e -v
 
+  cua-driver-runtime-validation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install Linux X11, AT-SPI and GTK fixture dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb dbus-x11 at-spi2-core openbox gcc pkg-config libgtk-3-dev
+      - name: Install Age New MCP client and hash-pinned Cua Driver compatibility candidate
+        run: |
+          python -m pip install -e ".[mcp]"
+          python -m pip install --require-hashes --no-deps -r requirements-cua-driver-ci.txt
+      - name: Exercise real Cua Driver MCP over bounded X11/Xvfb session
+        env:
+          PYTHONPATH: src
+          NO_AT_BRIDGE: "0"
+        run: dbus-run-session -- xvfb-run -a python -m unittest tests.test_cua_driver_runtime_contract -v
+
   docker-compose-validation:
     runs-on: ubuntu-latest
     steps:

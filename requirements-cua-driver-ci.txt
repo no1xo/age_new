@@ -1,0 +1,2 @@
+cua-driver==0.79.3 \
+    --hash=sha256:24d4e659bad7e66734a235b8719666c04a95ca02af83f396c187b62a24d5ae16
