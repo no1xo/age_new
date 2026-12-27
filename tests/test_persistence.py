@@ -92,7 +92,91 @@ class SQLitePersistenceTests(unittest.TestCase):
         self.assertIn("last_event_sequence", operation_columns)
         self.assertIn("policy_decision_ref", operation_columns)
         self.assertIsNotNone(sequence_index)
-        self.assertEqual(versions, 18)
+        self.assertEqual(versions, 19)
+
+    def test_desktop_resource_kind_migration_preserves_existing_leases(self):
+        legacy_path = Path(self.temp_dir.name) / "legacy-v18-resource-leases.sqlite3"
+        connection = sqlite3.connect(legacy_path, isolation_level=None)
+        try:
+            connection.execute(
+                """
+                CREATE TABLE schema_migrations (
+                    version INTEGER PRIMARY KEY,
+                    migration_id TEXT NOT NULL UNIQUE,
+                    checksum TEXT NOT NULL,
+                    applied_at TEXT NOT NULL
+                )
+                """
+            )
+            connection.execute("BEGIN IMMEDIATE")
+            for migration in MIGRATIONS[:18]:
+                for statement in migration.statements:
+                    connection.execute(statement)
+                connection.execute(
+                    "INSERT INTO schema_migrations(version, migration_id, checksum, applied_at) VALUES (?, ?, ?, ?)",
+                    (migration.version, migration.migration_id, migration.checksum, "2026-01-01T00:00:00+00:00"),
+                )
+            connection.commit()
+            connection.execute("PRAGMA foreign_keys = OFF")
+            connection.execute(
+                """
+                INSERT INTO resource_leases VALUES (
+                    'legacy-browser-lease', 'browser:tab:1', 'browser_tab',
+                    'workspace-legacy', 'task-legacy', 'agent-legacy',
+                    'attempt-legacy', 'execution-legacy', 'shared_read', 1,
+                    'active', '2026-01-01T00:00:00+00:00',
+                    '2026-01-01T00:00:00+00:00', '2026-01-01T00:05:00+00:00',
+                    NULL, 1
+                )
+                """
+            )
+        finally:
+            connection.close()
+
+        upgraded = SQLiteDatabase(legacy_path)
+        upgraded.initialize()
+        connection = sqlite3.connect(legacy_path, isolation_level=None)
+        try:
+            legacy = connection.execute(
+                "SELECT resource_kind, resource_id FROM resource_leases WHERE lease_id = ?",
+                ("legacy-browser-lease",),
+            ).fetchone()
+            connection.execute(
+                """
+                INSERT INTO resource_leases VALUES (
+                    'desktop-lease', 'cua-desktop-window:1234:7', 'desktop',
+                    'workspace-new', 'task-new', 'agent-new',
+                    'attempt-new', 'execution-new', 'exclusive', 1,
+                    'active', '2026-01-01T00:00:00+00:00',
+                    '2026-01-01T00:00:00+00:00', '2026-01-01T00:05:00+00:00',
+                    NULL, 1
+                )
+                """
+            )
+            desktop = connection.execute(
+                "SELECT resource_kind FROM resource_leases WHERE lease_id = ?",
+                ("desktop-lease",),
+            ).fetchone()
+            migration_count = connection.execute(
+                "SELECT COUNT(*) FROM schema_migrations"
+            ).fetchone()[0]
+            indexes = {
+                row[0] for row in connection.execute(
+                    "SELECT name FROM sqlite_master WHERE type = 'index' AND name LIKE 'resource_leases_%'"
+                )
+            }
+            triggers = {
+                row[0] for row in connection.execute(
+                    "SELECT name FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'resource_lease_conflict_%'"
+                )
+            }
+        finally:
+            connection.close()
+        self.assertEqual(legacy, ("browser_tab", "browser:tab:1"))
+        self.assertEqual(desktop, ("desktop",))
+        self.assertEqual(migration_count, 19)
+        self.assertEqual(indexes, {"resource_leases_active_lookup_idx", "resource_leases_owner_idx"})
+        self.assertEqual(triggers, {"resource_lease_conflict_insert", "resource_lease_conflict_update"})
 
     def test_agent_migration_upgrades_existing_v8_database(self):
         legacy_path = Path(self.temp_dir.name) / "legacy-v8.sqlite3"
