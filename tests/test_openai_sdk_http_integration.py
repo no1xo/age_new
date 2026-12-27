@@ -15,7 +15,7 @@ from age_new.domain.ids import ArtifactReferenceId, ModelId
 from age_new.model_registry import (
     InferenceRequest, InferenceStreamEventType, ModelCapability, ModelDescriptor, ModelModality,
     ImageInput, StructuredOutputSpec, ToolCallProposal, ToolCallResult,
-    ToolCallRound, ToolDefinition,
+    ToolCallRound, ToolDefinition, inference_context_sha256,
 )
 from age_new.openai_compatible_provider import (
     OpenAICompatibleAPI, OpenAICompatibleEndpointProfile,
@@ -423,6 +423,7 @@ class OpenAISDKHTTPIntegrationTests(unittest.TestCase):
         history = ToolCallRound(
             "Calling lookup.", (proposal,), (result,),
             provider_request_ref="resp-sdk-http-prior",
+            base_context_sha256=inference_context_sha256(self.request.context),
         )
         history_context = replace(
             self.request.context,
