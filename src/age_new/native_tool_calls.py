@@ -138,6 +138,7 @@ class NativeToolCallCoordinator:
             assistant_text=response.output_text,
             tool_calls=response.tool_calls,
             tool_results=tuple(results),
+            provider_request_ref=response.provider_request_ref,
         )
 
     def prepare_followup_request(
