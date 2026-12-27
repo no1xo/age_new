@@ -1,3 +1,4 @@
+import json
 """Deterministic tests for the locally constrained Cua Driver MCP adapter."""
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
@@ -34,6 +35,10 @@ REMOTE_SCHEMAS = {
     "click": {key: {} for key in (
         "target", "delivery_mode", "element_token", "session", "button", "count",
     )},
+    "set_value": {key: {} for key in ("pid", "element_token", "session", "value")},
+    "press_key": {key: {} for key in (
+        "pid", "element_token", "session", "key", "modifiers", "delivery_mode", "scope",
+    )},
     "start_session": {"session": {}},
     "end_session": {"session": {}},
 }
@@ -46,6 +51,10 @@ class _FakeRuntime:
         self.env = env
         self.calls = []
         self.count = 0
+        self.text_value = ""
+        self.last_key = ""
+        self.set_value_effect = "confirmed"
+        self.press_key_effect = "confirmed"
         self.snapshot_sequence = 0
         self.closed = False
         self.next_results = {}
@@ -94,12 +103,19 @@ class _FakeRuntime:
                     "label": "Password reset", "role": "button", "value": "",
                     "actions": ["click"], "enabled": True, "is_password": True,
                 },
+                {
+                    "element_index": 4, "element_token": f"s1234abcd:{self.snapshot_sequence}",
+                    "label": "Search", "role": "text field", "value": self.text_value,
+                    "actions": ["set_value"], "enabled": True, "is_password": False,
+                },
             ]
             return SimpleNamespace(is_error=False, structured_content={
                 "title": "Fixture", "elements": elements,
                 "observations": [
                     {"role": "label", "label": f"Count: {self.count}", "value": str(self.count)},
                     {"role": "text", "label": "Session token", "value": "Bearer abcdefghijklmnop"},
+                    {"role": "text field", "label": "Search", "value": self.text_value},
+                    {"role": "text", "label": "Last key", "value": self.last_key},
                 ],
                 "elements_complete": True, "degraded": False, "truncated": False,
             })
@@ -107,6 +123,25 @@ class _FakeRuntime:
             self.assert_click_scope(arguments)
             self.count += 1
             return SimpleNamespace(is_error=False, structured_content={"effect": "confirmed"})
+        if name == "set_value":
+            assert arguments["pid"] == 1234
+            assert arguments["session"]
+            assert arguments["element_token"].startswith("s1234abcd:")
+            assert "window_id" not in arguments
+            self.text_value = arguments["value"]
+            return SimpleNamespace(
+                is_error=False,
+                structured_content={"effect": self.set_value_effect, "readback": self.text_value},
+            )
+        if name == "press_key":
+            assert arguments["pid"] == 1234
+            assert arguments["session"]
+            assert arguments["element_token"].startswith("s1234abcd:")
+            assert arguments["scope"] == "window"
+            assert arguments["delivery_mode"] == "background"
+            assert "window_id" not in arguments
+            self.last_key = "+".join([*arguments["modifiers"], arguments["key"]])
+            return SimpleNamespace(is_error=False, structured_content={"effect": self.press_key_effect})
         raise AssertionError("unexpected remote tool " + name)
 
     @staticmethod
@@ -181,6 +216,8 @@ class CuaDriverDesktopProviderTests(unittest.TestCase):
         self.assertIn("launch: false", self.runtime.manifest)
         self.assertIn("terminate: deny", self.runtime.manifest)
         self.assertIn("    - click\n", self.runtime.manifest)
+        self.assertIn("    - set_value\n", self.runtime.manifest)
+        self.assertIn("    - press_key\n", self.runtime.manifest)
         self.assertNotIn("list_apps", self.runtime.manifest)
         self.assertNotIn("type_text", self.runtime.manifest)
         self.assertNotIn("clipboard_read", self.runtime.manifest)
@@ -189,11 +226,12 @@ class CuaDriverDesktopProviderTests(unittest.TestCase):
         registry = ToolRegistry()
         self.provider.register_tools(registry)
         snapshot = registry.freeze()
-        self.assertTrue(snapshot.resolve_tool("desktop_click_v1").requires_approval)
-        self.assertEqual(snapshot.resolve_tool("desktop_click_v1").resource_kind, ResourceKind.DESKTOP)
+        for name in ("desktop_click_v1", "desktop_set_value_v1", "desktop_press_key_v1"):
+            self.assertTrue(snapshot.resolve_tool(name).requires_approval)
+            self.assertEqual(snapshot.resolve_tool(name).resource_kind, ResourceKind.DESKTOP)
         self.assertEqual(
             {definition.name for definition in snapshot.definitions},
-            {"desktop_inspect_v1", "desktop_click_v1"},
+            {"desktop_inspect_v1", "desktop_click_v1", "desktop_set_value_v1", "desktop_press_key_v1"},
         )
 
     def test_discovery_inspection_approved_click_and_independent_readback(self):
@@ -312,6 +350,139 @@ class CuaDriverDesktopProviderTests(unittest.TestCase):
         )
         with self.assertRaisesRegex(CuaDesktopProviderError, "isError=true"):
             self.provider._call("click", {})
+
+    def test_approved_set_value_is_read_back_then_redacted_from_evidence(self):
+        self.provider.discover_windows(1234)
+        session_id = self.provider.open_session(
+            self.execution, pid=1234, window_id=7, session_id="d" * 32,
+        )
+        initial = self.provider.execute(
+            self._invocation("desktop_inspect_v1", {"session_id": session_id}),
+            before_side_effect=lambda: None,
+            side_effect_guard=lambda: self._guard([]),
+        )
+        target = next(item for item in initial["elements"] if item["label"] == "Search")
+        value = "search-query-42"
+        args = {
+            "session_id": session_id,
+            "expected_revision": initial["revision"],
+            "expected_snapshot_hash": initial["snapshot_hash"],
+            "target_ref": target["target_ref"],
+            "value": value,
+        }
+        entered = []
+        result = self.provider.execute(
+            self._invocation("desktop_set_value_v1", args, initial),
+            before_side_effect=lambda: self.fail("set_value revalidation is owned by the guard"),
+            side_effect_guard=lambda: self._guard(entered),
+        )
+        self.assertEqual(entered, [True])
+        self.assertEqual(self.runtime.text_value, value)
+        self.assertEqual(result["status"], "verified")
+        self.assertTrue(result["verified_value"])
+        self.assertEqual(result["value_length"], len(value))
+        self.assertNotIn(value, json.dumps(result))
+        field = next(item for item in result["observation"]["elements"] if item["label"] == "Search")
+        self.assertEqual(field["value"], "[REDACTED]")
+        self.assertTrue(field["value_redacted"])
+        self.assertIsNotNone(field["target_ref"])
+        passive = next(item for item in result["observation"]["observations"] if item["label"] == "Search")
+        self.assertEqual(passive["value"], "[REDACTED]")
+        self.assertTrue(passive["value_redacted"])
+        remote = next(call for call in self.runtime.calls if call[0] == "set_value")[1]
+        self.assertEqual(remote["value"], value)
+        self.assertEqual(remote["pid"], 1234)
+        self.assertNotIn("window_id", remote)
+        self.assertNotIn("delivery_mode", remote)
+
+    def test_set_value_unknown_outcome_redacts_value_and_never_retries(self):
+        self.provider.discover_windows(1234)
+        session_id = self.provider.open_session(
+            self.execution, pid=1234, window_id=7, session_id="e" * 32,
+        )
+        initial = self.provider.execute(
+            self._invocation("desktop_inspect_v1", {"session_id": session_id}),
+            before_side_effect=lambda: None,
+            side_effect_guard=lambda: self._guard([]),
+        )
+        target = next(item for item in initial["elements"] if item["label"] == "Search")
+        self.runtime.set_value_effect = "unverifiable"
+        value = "uncertain-value"
+        args = {
+            "session_id": session_id,
+            "expected_revision": initial["revision"],
+            "expected_snapshot_hash": initial["snapshot_hash"],
+            "target_ref": target["target_ref"],
+            "value": value,
+        }
+        with self.assertRaisesRegex(RuntimeError, "outcome is unknown"):
+            self.provider.execute(
+                self._invocation("desktop_set_value_v1", args, initial),
+                before_side_effect=lambda: None,
+                side_effect_guard=lambda: self._guard([]),
+            )
+        self.assertEqual(sum(name == "set_value" for name, _ in self.runtime.calls), 1)
+        current = self.provider._sessions[session_id].current
+        field = next(item for item in current.payload["elements"] if item["label"] == "Search")
+        self.assertEqual(field["value"], "[REDACTED]")
+        self.assertNotIn(value, json.dumps(current.payload))
+
+    def test_window_scoped_press_key_maps_primary_and_rejects_exit_shortcuts(self):
+        self.provider.discover_windows(1234)
+        session_id = self.provider.open_session(
+            self.execution, pid=1234, window_id=7, session_id="f" * 32,
+        )
+        initial = self.provider.execute(
+            self._invocation("desktop_inspect_v1", {"session_id": session_id}),
+            before_side_effect=lambda: None,
+            side_effect_guard=lambda: self._guard([]),
+        )
+        target = next(item for item in initial["elements"] if item["label"] == "Search")
+        args = {
+            "session_id": session_id,
+            "expected_revision": initial["revision"],
+            "expected_snapshot_hash": initial["snapshot_hash"],
+            "target_ref": target["target_ref"],
+            "key": "enter",
+            "modifiers": ("primary",),
+        }
+        result = self.provider.execute(
+            self._invocation("desktop_press_key_v1", args, initial),
+            before_side_effect=lambda: None,
+            side_effect_guard=lambda: self._guard([]),
+        )
+        self.assertEqual(result["status"], "dispatched")
+        self.assertEqual(result["driver_effect"], "confirmed")
+        remote = next(call for call in self.runtime.calls if call[0] == "press_key")[1]
+        self.assertEqual(remote["scope"], "window")
+        self.assertEqual(remote["delivery_mode"], "background")
+        self.assertEqual(remote["modifiers"], ["ctrl"])
+        self.assertEqual(remote["key"], "enter")
+        self.assertNotIn("window_id", remote)
+        self.assertEqual(self.runtime.last_key, "ctrl+enter")
+
+        current = self.provider._sessions[session_id].current
+        field = next(item for item in current.payload["elements"] if item["label"] == "Search")
+        self.assertEqual(field["value"], "[REDACTED]")
+        dangerous = {
+            "session_id": session_id,
+            "expected_revision": current.revision,
+            "expected_snapshot_hash": current.snapshot_hash,
+            "target_ref": target["target_ref"],
+            "key": "w",
+            "modifiers": ["primary"],
+        }
+        with self.assertRaisesRegex(PermissionError, "exit shortcuts"):
+            self.provider.execute(
+                self._invocation("desktop_press_key_v1", dangerous, {
+                    "observation_id": f"{session_id}:{current.sequence}",
+                    "revision": current.revision,
+                    "observed_at": current.observed_at.isoformat(),
+                }),
+                before_side_effect=lambda: self.fail("blocked shortcut reached side-effect boundary"),
+                side_effect_guard=lambda: self.fail("blocked shortcut entered guard"),
+            )
+        self.assertEqual(sum(name == "press_key" for name, _ in self.runtime.calls), 1)
 
     def test_secret_patterns_and_macos_bundle_identifiers(self):
         for secret in (

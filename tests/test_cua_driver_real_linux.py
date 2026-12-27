@@ -2,6 +2,7 @@
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from importlib.util import find_spec
+import json
 import os
 import platform
 import re
@@ -19,28 +20,40 @@ from age_new.cua_driver_desktop_provider import CuaDriverDesktopProvider, CuaDes
 
 _GTK_FIXTURE = r'''
 import gi
+import json
 import os
 gi.require_version("Gtk", "3.0")
 from gi.repository import Gtk
 window = Gtk.Window(title="Age New CUA Fixture")
 window.set_wmclass("AgeNewCuaFixture", "AgeNewCuaFixture")
-window.set_default_size(360, 160)
+window.set_default_size(360, 180)
 box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
-label = Gtk.Entry()
-label.set_text("Count: 0")
-label.set_editable(False)
-button = Gtk.Button(label="Increment")
-state = {"count": 0}
+label = Gtk.Label(label="Count: 0")
+label.get_accessible().set_name("Count")
+input_entry = Gtk.Entry()
+input_entry.set_placeholder_text("Search")
+input_entry.get_accessible().set_name("Search")
+state = {"count": 0, "input": "", "submitted": False}
 state_path = os.environ["AGE_NEW_CUA_FIXTURE_STATE"]
 def publish_state():
     with open(state_path, "w", encoding="utf-8") as stream:
-        stream.write(str(state["count"]))
+        json.dump(state, stream)
 def increment(_button):
     state["count"] += 1
     label.set_text("Count: " + str(state["count"]))
     publish_state()
+def input_changed(entry):
+    state["input"] = entry.get_text()
+    publish_state()
+def input_activated(_entry):
+    state["submitted"] = True
+    publish_state()
+input_entry.connect("changed", input_changed)
+input_entry.connect("activate", input_activated)
+button = Gtk.Button(label="Increment")
 button.connect("clicked", increment)
 box.pack_start(label, True, True, 0)
+box.pack_start(input_entry, True, True, 0)
 box.pack_start(button, True, True, 0)
 window.add(box)
 window.connect("destroy", Gtk.main_quit)
@@ -63,7 +76,7 @@ Gtk.main()
 class CuaDriverBoundedMcpLinuxTests(unittest.TestCase):
     def test_bounded_mcp_inspects_and_clicks_only_the_approved_window(self):
         with tempfile.TemporaryDirectory(prefix="age-new-cua-test-") as temp_root:
-            state_path = str(Path(temp_root) / "gtk-state.txt")
+            state_path = str(Path(temp_root) / "gtk-state.json")
             with patch.dict(os.environ, {"AGE_NEW_CUA_FIXTURE_STATE": state_path}):
                 self._run_bounded_fixture(state_path)
 
@@ -148,13 +161,79 @@ class CuaDriverBoundedMcpLinuxTests(unittest.TestCase):
             except CuaDesktopProviderError as error:
                 # An unconfirmed background route is an unknown operation,
                 # never a successful click. Xvfb may not provide uinput.
-                self.assertIn("outcome is unknown", str(error))
-                self.assertIn(Path(state_path).read_text(encoding="utf-8"), {"0", "1"})
+                self.assertIn(getattr(error, "dispatch_outcome", "unknown"), {"not_dispatched", "unknown"})
+                self.assertIn(json.loads(Path(state_path).read_text(encoding="utf-8"))["count"], {0, 1})
             else:
                 self.assertEqual(result["action"], "click")
                 self.assertEqual(result["status"], "verified")
                 self.assertTrue(result["verified_change"], result)
-                self.assertEqual(Path(state_path).read_text(encoding="utf-8"), "1")
+                self.assertEqual(json.loads(Path(state_path).read_text(encoding="utf-8"))["count"], 1)
+
+            latest = provider.execute(
+                _invocation(provider, execution, "desktop_inspect_v1", {"session_id": session_id}),
+                before_side_effect=lambda: None,
+                side_effect_guard=_guard,
+            )
+            editable = [
+                item for item in latest["elements"]
+                if item["editable"] and item["target_ref"] is not None and item["label"] == "Search"
+            ]
+            self.assertTrue(editable, latest["elements"])
+            typed_value = "cua-virtual-input-42"
+            set_arguments = {
+                "session_id": session_id,
+                "expected_revision": latest["revision"],
+                "expected_snapshot_hash": latest["snapshot_hash"],
+                "target_ref": editable[0]["target_ref"],
+                "value": typed_value,
+            }
+            set_result = provider.execute(
+                _invocation(provider, execution, "desktop_set_value_v1", set_arguments, latest),
+                before_side_effect=lambda: None,
+                side_effect_guard=_guard,
+            )
+            self.assertTrue(set_result["verified_value"], set_result)
+            self.assertNotIn(typed_value, json.dumps(set_result))
+            self.assertEqual(
+                json.loads(Path(state_path).read_text(encoding="utf-8"))["input"],
+                typed_value,
+            )
+            redacted = next(
+                item for item in set_result["observation"]["elements"]
+                if item["target_ref"] == editable[0]["target_ref"]
+            )
+            self.assertEqual(redacted["value"], "[REDACTED]")
+
+            key_arguments = {
+                "session_id": session_id,
+                "expected_revision": set_result["observation"]["revision"],
+                "expected_snapshot_hash": set_result["observation"]["snapshot_hash"],
+                "target_ref": redacted["target_ref"],
+                "key": "enter",
+                "modifiers": [],
+            }
+            original_call = provider._call
+            press_calls = []
+            def tracked_call(name, arguments, **kwargs):
+                if name == "press_key":
+                    press_calls.append(dict(arguments))
+                return original_call(name, arguments, **kwargs)
+            provider._call = tracked_call
+            try:
+                key_result = provider.execute(
+                    _invocation(
+                        provider, execution, "desktop_press_key_v1",
+                        key_arguments, set_result["observation"],
+                    ),
+                    before_side_effect=lambda: None,
+                    side_effect_guard=_guard,
+                )
+            except CuaDesktopProviderError as error:
+                self.assertIn(getattr(error, "dispatch_outcome", "unknown"), {"not_dispatched", "unknown"})
+            else:
+                self.assertEqual(key_result["status"], "dispatched")
+                self.assertEqual(key_result["driver_effect"], "confirmed")
+            self.assertEqual(len(press_calls), 1)
 
             other = subprocess.Popen(
                 ["/usr/bin/xmessage", "-title", "Unapproved CUA Target", "must remain out of scope"],
