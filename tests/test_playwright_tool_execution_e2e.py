@@ -1,0 +1,293 @@
+"""End-to-end Playwright actions through ToolExecutor, PolicyRuntime and durable journals."""
+from datetime import datetime, timezone
+from http.server import ThreadingHTTPServer
+from importlib.util import find_spec
+import json
+import tempfile
+from threading import Thread
+import unittest
+from pathlib import Path
+
+from tests.test_playwright_browser_provider import _FixtureHandler
+
+from age_new.agent_runtime import AgentRuntime
+from age_new.artifacts import LocalFilesystemArtifactStorage
+from age_new.domain import (
+    AcceptanceCriterion, AttemptId, ConversationId, ExecutionSessionId,
+    Task, TaskContract, TaskId, TaskState, TabId, WorkflowId, WorkspaceId,
+)
+from age_new.domain.events import DomainEvent
+from age_new.domain.ids import ResourceId
+from age_new.domain.resource_leases import ResourceAccessMode, ResourceKind
+from age_new.model_registry import ToolCallProposal
+from age_new.persistence import SQLiteDatabase
+from age_new.policy_runtime import PolicyPrincipal, PolicyRules, PolicyRuntime
+from age_new.playwright_browser_provider import PlaywrightBrowserProvider
+from age_new.resource_lease_manager import ResourceLeaseManager, ResourceLeaseRequest
+from age_new.task_assignment import TaskAssignmentService
+from age_new.task_leases import TaskLeaseManager
+from age_new.tool_executor import ToolExecutionContext, ToolExecutor
+from age_new.tool_registry import ToolRegistry
+
+
+@unittest.skipUnless(find_spec("playwright"), "install the optional browser extra")
+class PlaywrightToolExecutionE2ETests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.server = ThreadingHTTPServer(("127.0.0.1", 0), _FixtureHandler)
+        cls.thread = Thread(target=cls.server.serve_forever, daemon=True)
+        cls.thread.start()
+        cls.url = f"http://127.0.0.1:{cls.server.server_address[1]}/"
+        cls.origin = f"http://127.0.0.1:{cls.server.server_address[1]}"
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.shutdown()
+        cls.server.server_close()
+        cls.thread.join(timeout=2)
+
+    def test_browser_actions_execute_through_policy_leases_and_operation_journal(self):
+        capabilities = (
+            "browser.navigate", "browser.click", "browser.fill", "browser.submit",
+            "browser.inspect",
+        )
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            database = SQLiteDatabase(root / "browser-e2e.sqlite3")
+            database.initialize()
+            workspace_id = WorkspaceId("workspace-playwright-e2e")
+            task_id = TaskId("task-playwright-e2e")
+            tab_id = TabId("tab-playwright-e2e")
+            execution_id = ExecutionSessionId("session-playwright-e2e")
+            now = datetime.now(timezone.utc)
+            agent = AgentRuntime(database).ensure_primary_agent(
+                workspace_id, tab_id, ConversationId("conversation-playwright-e2e"),
+            )
+            task = Task(
+                TaskContract(
+                    task_id=task_id,
+                    workspace_id=workspace_id,
+                    goal="Execute a bounded browser form interaction",
+                    scope="One loopback-only test page and one isolated browser context",
+                    acceptance_criteria=(
+                        AcceptanceCriterion(
+                            "form-submitted",
+                            "The test form is filled and submitted through policy-bound tools",
+                            ("operation-succeeded", "post-action-observation"),
+                        ),
+                    ),
+                    permissions=capabilities,
+                ),
+                workflow_id=WorkflowId("workflow-playwright-e2e"),
+                created_at=now,
+                updated_at=now,
+            )
+            with database.transaction() as unit:
+                created = DomainEvent.now(
+                    event_type="task.created", sequence=1,
+                    payload={"state": task.state.value},
+                    workspace_id=workspace_id, task_id=task_id,
+                )
+                unit.create_task(task, created)
+                current = unit.get_task(task_id)
+                planned = current.task.transition(TaskState.PLANNED, at=datetime.now(timezone.utc))
+                unit.update_task(
+                    planned,
+                    DomainEvent.now(
+                        event_type="task.state_changed",
+                        sequence=unit.next_task_event_sequence(task_id),
+                        payload={"state": planned.state.value},
+                        workspace_id=workspace_id, task_id=task_id,
+                    ),
+                    expected_version=current.version,
+                )
+                current = unit.get_task(task_id)
+                ready = current.task.transition(TaskState.READY, at=datetime.now(timezone.utc))
+                unit.update_task(
+                    ready,
+                    DomainEvent.now(
+                        event_type="task.state_changed",
+                        sequence=unit.next_task_event_sequence(task_id),
+                        payload={"state": ready.state.value},
+                        workspace_id=workspace_id, task_id=task_id,
+                    ),
+                    expected_version=current.version,
+                )
+
+            assignment = TaskAssignmentService(database).assign(
+                task_id, agent.agent.contract.agent_id,
+                AttemptId("attempt-playwright-e2e"), execution_id,
+                lease_ttl_seconds=180,
+            )
+            task_lease = assignment.lease.lease
+            provider = PlaywrightBrowserProvider(allowed_origins=(self.origin,), headless=True)
+            session_id = provider.open_session(tab_id, execution_id)
+            resource_manager = ResourceLeaseManager(database)
+            resource_id = provider.resource_id({"session_id": str(session_id)})
+            resource = resource_manager.acquire(
+                task_id,
+                agent.agent.contract.agent_id,
+                task_lease.attempt_id,
+                task_lease.execution_session_id,
+                task_lease.lease_id,
+                task_lease.fencing_token,
+                ResourceLeaseRequest(resource_id, ResourceKind.BROWSER_TAB, ResourceAccessMode.EXCLUSIVE),
+                ttl_seconds=180,
+            )
+            with database.transaction() as unit:
+                current = unit.get_task(task_id)
+                running = current.task.transition(TaskState.RUNNING, at=datetime.now(timezone.utc))
+                unit.update_task(
+                    running,
+                    DomainEvent.now(
+                        event_type="task.state_changed",
+                        sequence=unit.next_task_event_sequence(task_id),
+                        payload={"state": running.state.value},
+                        workspace_id=workspace_id, task_id=task_id,
+                        agent_id=agent.agent.contract.agent_id,
+                        execution_session_id=execution_id,
+                    ),
+                    expected_version=current.version,
+                    lease_id=task_lease.lease_id,
+                    fencing_token=task_lease.fencing_token,
+                    lease_now=datetime.now(timezone.utc),
+                )
+
+            registry = ToolRegistry()
+            provider.register_tools(registry)
+            snapshot = registry.freeze()
+            principal = PolicyPrincipal(
+                principal_id="playwright-e2e-principal",
+                workspace_id=str(workspace_id),
+                capabilities=frozenset(capabilities),
+                resource_scopes=frozenset({f"workspace:{workspace_id}"}),
+            )
+            expected_submit_digest = {"value": None}
+
+            def verify_approval(reference, request):
+                return (
+                    reference == "test-approval:" + str(expected_submit_digest["value"])
+                    and request.arguments_sha256 == expected_submit_digest["value"]
+                    and request.action == "submit"
+                    and request.capability == "browser.submit"
+                    and request.origin == self.origin
+                    and request.tab_id == str(tab_id)
+                    and request.resource_lease_id == str(resource.lease.lease_id)
+                )
+
+            policy = PolicyRuntime(
+                PolicyRules(
+                    policy_version="playwright-e2e-policy-v1",
+                    allowed_capabilities=frozenset(capabilities),
+                    allowed_origins=frozenset({self.origin}),
+                    max_observation_age_seconds=30,
+                    max_decision_age_seconds=10,
+                ),
+                approval_verifier=verify_approval,
+            )
+            base_context = ToolExecutionContext(
+                principal=principal,
+                task_lease_id=task_lease.lease_id,
+                task_fencing_token=task_lease.fencing_token,
+                resource_lease_id=resource.lease.lease_id,
+                resource_fencing_token=resource.lease.fencing_token,
+            )
+            artifact_storage = LocalFilesystemArtifactStorage(root / "browser-results", max_bytes=1_000_000)
+            executor = ToolExecutor(
+                snapshot, policy, TaskLeaseManager(database), resource_manager,
+                database, artifact_storage,
+            )
+
+            def proposal(call_id, name, arguments):
+                return ToolCallProposal(
+                    call_id, name,
+                    json.dumps(arguments, sort_keys=True, separators=(",", ":")),
+                )
+
+            def execute(call_id, name, arguments, context, key):
+                return executor.execute(
+                    proposal(call_id, name, arguments), context,
+                    idempotency_key=key,
+                )
+
+            def observed_context(observation, *, approval_reference=None):
+                from dataclasses import replace
+                return replace(
+                    base_context,
+                    tab_id=observation["tab_id"],
+                    origin=observation["origin"],
+                    observation_id=observation["observation_id"],
+                    observation_version=observation["revision"],
+                    observed_at=datetime.fromisoformat(observation["observed_at"]),
+                    approval_reference=approval_reference,
+                )
+
+            try:
+                navigation = execute(
+                    "playwright-e2e-navigate", "browser_navigate_v1",
+                    {"session_id": str(session_id), "url": self.url},
+                    base_context, "playwright-e2e-navigate",
+                )
+                self.assertEqual(navigation.status.value, "succeeded")
+                observation = navigation.result
+                fill_args = {
+                    "session_id": str(session_id),
+                    "expected_revision": observation["revision"],
+                    "expected_snapshot_hash": observation["snapshot_hash"],
+                    "target_ref": "slot-1",
+                    "value": "durable policy path",
+                }
+                filled = execute(
+                    "playwright-e2e-fill", "browser_fill_v1", fill_args,
+                    observed_context(observation), "playwright-e2e-fill",
+                )
+                self.assertEqual(filled.status.value, "succeeded")
+                observation = filled.result["observation"]
+
+                click_args = {
+                    "session_id": str(session_id),
+                    "expected_revision": observation["revision"],
+                    "expected_snapshot_hash": observation["snapshot_hash"],
+                    "target_ref": "slot-4",
+                }
+                clicked = execute(
+                    "playwright-e2e-click", "browser_click_v1", click_args,
+                    observed_context(observation), "playwright-e2e-click",
+                )
+                self.assertEqual(clicked.status.value, "succeeded")
+                observation = clicked.result["observation"]
+
+                submit_args = {
+                    "session_id": str(session_id),
+                    "expected_revision": observation["revision"],
+                    "expected_snapshot_hash": observation["snapshot_hash"],
+                    "target_ref": "slot-2",
+                }
+                submit_proposal = proposal("playwright-e2e-submit", "browser_submit_v1", submit_args)
+                expected_submit_digest["value"] = snapshot.arguments_sha256(submit_proposal)
+                submitted = executor.execute(
+                    submit_proposal,
+                    observed_context(observation, approval_reference="test-approval:" + expected_submit_digest["value"]),
+                    idempotency_key="playwright-e2e-submit",
+                )
+                self.assertEqual(submitted.status.value, "succeeded")
+                self.assertEqual(provider._sessions[str(session_id)].page.locator("#query").input_value(), "durable policy path")
+                self.assertEqual(provider._sessions[str(session_id)].page.locator("#status").inner_text(), "submitted")
+                self.assertTrue(submitted.result["evidence_ref"].startswith("browser-observation:"))
+
+                with database.transaction() as unit:
+                    operations = unit.list_task_operations(task_id)
+                    final_resource = unit.get_resource_lease(resource.lease.lease_id)
+                self.assertEqual(len(operations), 4)
+                self.assertTrue(all(item.status.value == "succeeded" for item in operations))
+                self.assertTrue(all(item.policy_decision_ref for item in operations))
+                self.assertEqual(final_resource.lease.status.value, "active")
+                for result in (navigation, filled, clicked, submitted):
+                    with artifact_storage.open_verified(result.artifact) as stream:
+                        self.assertEqual(len(stream.read()), result.artifact.byte_size)
+            finally:
+                provider.close()
+
+
+if __name__ == "__main__":
+    unittest.main()
