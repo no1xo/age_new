@@ -19,6 +19,7 @@ from age_new.domain.events import DomainEvent
 from age_new.domain.ids import LeaseId, OperationId, ResourceLeaseId
 from age_new.domain.resource_leases import ResourceAccessMode
 from age_new.model_registry import ToolCallProposal
+from age_new.persistence.artifact_catalog import ArtifactObjectState
 from age_new.persistence.database import SQLiteDatabase
 from age_new.persistence.operation_journal import (
     OperationIntent,
@@ -504,7 +505,7 @@ class ToolExecutor:
         digest = operation.result_ref[len(prefix):]
         with self.database.transaction() as unit:
             stored = unit.artifacts.get_object(unit.connection, digest)
-        if stored is None:
+        if stored is None or stored.state is not ArtifactObjectState.AVAILABLE:
             raise ToolOperationNotReplayable(operation.operation_id, operation.status)
         artifact = ArtifactRef(digest, stored.byte_size)
         with self.artifact_storage.open_verified(artifact) as stream:
