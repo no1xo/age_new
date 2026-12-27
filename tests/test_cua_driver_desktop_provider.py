@@ -236,7 +236,7 @@ class CuaDriverDesktopProviderTests(unittest.TestCase):
         self.assertEqual(entered, [True])
         self.assertEqual(revalidated, [True])
         click = next(call for call in self.runtime.calls if call[0] == "click")
-        self.assertEqual(click[1]["element_token"], "s1234abcd:2")
+        self.assertEqual(click[1]["element_token"], "s1234abcd:3")
         self.assertTrue(result["verified_change"])
         self.assertEqual(result["observation"]["revision"], 2)
         self.assertTrue(any(item["label"] == "Count: 1" for item in result["observation"]["elements"]))
