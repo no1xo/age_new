@@ -1,6 +1,7 @@
 """CUA desktop vertical slice through ToolExecutor, PolicyRuntime and OperationJournal."""
 from datetime import datetime, timezone
 import json
+import os
 from hashlib import sha256
 import sys
 import tempfile
@@ -30,6 +31,7 @@ from age_new.cua_driver_desktop_provider import CuaDriverDesktopProvider
 
 
 @unittest.skipUnless(find_spec("jsonschema") is not None, "install the optional tools extra")
+@unittest.skipUnless(os.environ.get("AGE_NEW_RUN_TOOL_SCHEMA_TESTS") == "1", "run in the dedicated tools-extra CI job")
 class CuaDriverToolExecutionE2ETests(unittest.TestCase):
     def test_inspect_and_approved_click_run_through_policy_fencing_and_journal(self):
         with tempfile.TemporaryDirectory() as temporary:
