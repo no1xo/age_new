@@ -187,7 +187,9 @@ class StructuredOutputSpec:
         if not isinstance(self.strict, bool):
             raise TypeError("strict must be bool")
         if self.strict:
-            def validate_strict_objects(node: object) -> None:
+            def validate_strict_objects(node: object, depth: int = 0) -> None:
+                if depth > 64:
+                    raise ValueError("structured output schema exceeds the maximum nesting depth")
                 if isinstance(node, dict):
                     if node.get("type") == "object" or "properties" in node:
                         properties = node.get("properties", {})
@@ -204,10 +206,10 @@ class StructuredOutputSpec:
                         if node.get("additionalProperties") is not False:
                             raise ValueError("strict object schemas must set additionalProperties to false")
                     for child in node.values():
-                        validate_strict_objects(child)
+                        validate_strict_objects(child, depth + 1)
                 elif isinstance(node, list):
                     for child in node:
-                        validate_strict_objects(child)
+                        validate_strict_objects(child, depth + 1)
             validate_strict_objects(schema)
         canonical = json.dumps(schema, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
         object.__setattr__(self, "schema_json", canonical)
