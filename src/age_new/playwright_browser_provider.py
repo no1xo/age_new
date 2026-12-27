@@ -240,7 +240,7 @@ class PlaywrightBrowserProvider:
         inspect = json.loads(json.dumps(common))
         inspect["properties"].update({
             "expected_revision": {"type": "integer", "minimum": 1},
-            "expected_snapshot_hash": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
+            "expected_snapshot_hash": {"type": "string", "minLength": 64, "maxLength": 64},
         })
         inspect["required"].extend(["expected_revision", "expected_snapshot_hash"])
         for name, schema, capability, action, side_effect, timeout in (
