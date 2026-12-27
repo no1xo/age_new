@@ -417,9 +417,14 @@ def _validate_schema(definition: ToolDefinition) -> None:
                     raise ToolSchemaError("object tool schemas must declare properties")
                 if node.get("additionalProperties") is not False:
                     raise ToolSchemaError("object tool schemas must set additionalProperties=false")
-                required = node.get("required")
-                if not isinstance(required, list) or set(required) != set(properties):
-                    raise ToolSchemaError("all declared object properties must be required")
+                required = node.get("required", [])
+                if (
+                    not isinstance(required, list)
+                    or any(not isinstance(item, str) for item in required)
+                    or len(required) != len(set(required))
+                    or not set(required).issubset(properties)
+                ):
+                    raise ToolSchemaError("required must contain unique names of declared object properties")
             for value in node.values():
                 strict_objects(value, depth + 1)
         elif isinstance(node, list):
