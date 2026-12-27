@@ -36,6 +36,17 @@ class _Device:
         self.closed = True
 
 
+class _FloodDevice(_Device):
+    def __init__(self, event_type):
+        super().__init__()
+        self.event_type = event_type
+        self.read_count = 0
+
+    def read_one(self):
+        self.read_count += 1
+        return SimpleNamespace(type=self.event_type)
+
+
 class LinuxPhysicalInputMonitorTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -60,7 +71,7 @@ class LinuxPhysicalInputMonitorTests(unittest.TestCase):
         self.opened[path] = _Device(events)
         return path
 
-    def _monitor(self, *, fail_open=False, fail_enumerate=False):
+    def _monitor(self, *, fail_open=False, fail_enumerate=False, max_events_per_poll=256):
         def enumerate_devices():
             if fail_enumerate:
                 raise OSError("input subsystem unavailable")
@@ -76,6 +87,7 @@ class LinuxPhysicalInputMonitorTests(unittest.TestCase):
             device_factory=open_device,
             sysfs_input_root=self.sysfs,
             monotonic=self.clock,
+            max_events_per_poll=max_events_per_poll,
         )
 
     def test_requires_warmup_then_reports_idle(self):
@@ -102,6 +114,45 @@ class LinuxPhysicalInputMonitorTests(unittest.TestCase):
             self.assertFalse(self.opened[path].closed)
         finally:
             monitor.close()
+
+    def test_event_flood_is_bounded_and_observed_activity_wins(self):
+        path = self._add_device()
+        flood = _FloodDevice(LinuxEvdevPhysicalInputMonitor.EV_KEY)
+        self.opened[path] = flood
+        monitor = self._monitor(max_events_per_poll=7)
+        try:
+            result = monitor.poll(1.0)
+            self.assertEqual(flood.read_count, 7)
+            self.assertEqual(result.state, InputActivityState.ACTIVE)
+            self.assertIs(result.user_input_idle, False)
+        finally:
+            monitor.close()
+
+    def test_event_budget_exhaustion_without_activity_fails_closed(self):
+        path = self._add_device()
+        # EV_SYN is not itself evidence of physical user activity, but an
+        # unbounded stream still means this sample was not fully observed.
+        flood = _FloodDevice(0)
+        self.opened[path] = flood
+        monitor = self._monitor(max_events_per_poll=5)
+        try:
+            result = monitor.poll(1.0)
+            self.assertEqual(flood.read_count, 5)
+            self.assertEqual(result.state, InputActivityState.UNKNOWN)
+            self.assertEqual(result.reason, "incomplete_device_observation")
+            self.assertIsNone(result.user_input_idle)
+        finally:
+            monitor.close()
+
+    def test_max_events_per_poll_must_be_a_positive_integer(self):
+        for value in (0, -1, 1.5, True):
+            with self.subTest(value=value):
+                with self.assertRaises(ValueError):
+                    LinuxEvdevPhysicalInputMonitor(
+                        device_enumerator=lambda: (),
+                        device_factory=lambda _path: None,
+                        max_events_per_poll=value,
+                    )
 
     def test_virtual_uinput_device_is_excluded(self):
         self._add_device(virtual=True, events=[SimpleNamespace(type=1)])
