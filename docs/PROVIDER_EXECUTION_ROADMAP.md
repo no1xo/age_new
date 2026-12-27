@@ -103,7 +103,7 @@ PR #184 completed the provider-neutral `ToolCallResult`/`ToolCallRound` round-tr
 **Current server-registry slice (PR pending CI)**
 - Adds a mutable startup registry that freezes to an immutable SHA-256 snapshot. Only explicitly registered server IDs can be opened through the production registry path.
 - Supports Streamable HTTP (HTTPS required except loopback) and stdio subprocess configurations. URLs with userinfo/query/fragment and non-absolute or non-executable stdio commands are rejected.
-- HTTP authentication is resolved just-in-time from a non-secret `auth_context_ref`; stdio environment secrets are resolved from named secret references only when launching the process. Secret values are not stored in registry config, manifests, digests or representations.
+- HTTP authentication is resolved just-in-time from a non-secret `auth_context_ref`; stdio environment secrets are resolved from named secret references only when launching the process. Secret values are not stored in registry config, manifests, digests or representations. Stdio arguments are hidden from representations/manifests and represented in the digest only by their SHA-256; secrets must be supplied through environment secret references, not command-line arguments.
 - The live client is bound to the exact frozen registry/server/auth-context identity. The snapshot's `bind_tool` refuses clients opened outside that registry.
 - Each MCP provider config digest includes the exact non-secret server configuration digest, auth-context identity, server metadata and tool schema/policy digests.
 
