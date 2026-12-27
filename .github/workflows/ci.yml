@@ -103,7 +103,8 @@ jobs:
           
   macos-iohid-input-validation:
     timeout-minutes: 15
-    runs-on: macos-latest
+    # Use the Intel macOS pool instead of the repeatedly saturated ARM macos-latest pool.
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
