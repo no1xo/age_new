@@ -16,6 +16,7 @@ from age_new.tool_registry import (
 class _Provider:
     provider_ref = "workspace-provider"
     provider_version = "2.1.0"
+    provider_config_digest = "a" * 64
 
     def __init__(self):
         self.execute_calls = 0
@@ -45,6 +46,7 @@ def _registration(**overrides):
         "version": "1.0.0",
         "provider_ref": "workspace-provider",
         "provider_version": "2.1.0",
+        "provider_config_digest": "a" * 64,
         "capability": "workspace.write",
         "action": "write_file",
         "side_effect": True,
@@ -78,6 +80,10 @@ class ToolRegistryTests(unittest.TestCase):
         self.provider.provider_version = "2.2.0"
         with self.assertRaises(ToolRegistryError):
             snapshot.resolve_tool_provider("workspace_write_v1")
+        self.provider.provider_version = "2.1.0"
+        self.provider.provider_config_digest = "b" * 64
+        with self.assertRaises(ToolRegistryError):
+            snapshot.resolve_tool_provider("workspace_write_v1")
         with self.assertRaises(ToolRegistryError):
             self.registry.register_tool(_registration(
                 definition=ToolDefinition.from_schema("another_tool", _schema()),
@@ -100,6 +106,8 @@ class ToolRegistryTests(unittest.TestCase):
             registry.register_tool(_registration())
         with self.assertRaises(ToolRegistryError):
             self.registry.register_tool(_registration(provider_version="9.9.9"))
+        with self.assertRaises(ToolRegistryError):
+            self.registry.register_tool(_registration(provider_config_digest="b" * 64))
 
     def test_duplicate_provider_and_tool_names_are_rejected(self):
         with self.assertRaises(DuplicateToolError):
