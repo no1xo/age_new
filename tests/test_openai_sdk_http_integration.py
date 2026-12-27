@@ -24,11 +24,12 @@ class _FixtureHandler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         size = int(self.headers.get("Content-Length", "0"))
-        body = self.rfile.read(size)
+        raw_body = self.rfile.read(size)
+        body = json.loads(raw_body)
         type(self).requests.append({
             "path": self.path,
             "authorization": self.headers.get("Authorization"),
-            "body": json.loads(body),
+            "body": body,
         })
 
         if body.get("stream"):
