@@ -64,6 +64,8 @@ class LinuxEvdevPhysicalInputMonitor:
         self._clock = monotonic
         self._sysfs_input_root = Path(sysfs_input_root)
         self._devices: dict[str, object] = {}
+        # Include sysfs inode identity so eventN reuse/replug cannot retain a stale fd.
+        self._device_targets: dict[str, tuple[str, int, int]] = {}
         self._last_activity_at: float | None = None
         self._ready_at: float | None = None
         self._lock = threading.RLock()
@@ -83,7 +85,7 @@ class LinuxEvdevPhysicalInputMonitor:
         self._open_device = device_factory
 
     def _refresh_devices(self, now: float, idle_window_seconds: float) -> bool:
-        """Refresh open descriptors. Return True if any observation was incomplete."""
+        """Refresh descriptors and detect event-node reuse. Return incomplete status."""
         if self._enumerate is None or self._open_device is None:
             return True
         try:
@@ -92,15 +94,22 @@ class LinuxEvdevPhysicalInputMonitor:
             return True
 
         incomplete = False
+
+        def close_path(path: str) -> None:
+            device = self._devices.pop(path, None)
+            self._device_targets.pop(path, None)
+            if device is not None:
+                try:
+                    device.close()
+                except Exception:
+                    nonlocal_incomplete[0] = True
+
+        nonlocal_incomplete = [False]
         for stale_path in set(self._devices) - paths:
-            device = self._devices.pop(stale_path)
-            try:
-                device.close()
-            except Exception:
-                incomplete = True
+            close_path(stale_path)
 
         devices_root = self._sysfs_input_root.parent.parent / "devices"
-        for path in paths - set(self._devices):
+        for path in paths:
             name = Path(path).name
             if not name.startswith("event"):
                 continue
@@ -109,11 +118,26 @@ class LinuxEvdevPhysicalInputMonitor:
                 target = sysfs_device.resolve(strict=True)
                 root = devices_root.resolve(strict=True)
                 relative = target.relative_to(root)
+                stat = target.stat()
+                identity = (str(target), stat.st_dev, stat.st_ino)
             except (OSError, RuntimeError, ValueError):
+                # An unresolved identity must never leave an old descriptor trusted.
+                close_path(path)
                 incomplete = True
                 continue
+
             if "virtual" in relative.parts:
+                close_path(path)
                 continue
+
+            if path in self._devices and self._device_targets.get(path) == identity:
+                continue
+
+            # The kernel reused eventN for a different device (or its sysfs inode changed).
+            if path in self._devices:
+                close_path(path)
+
+            device = None
             try:
                 device = self._open_device(path)
                 capabilities = device.capabilities()
@@ -121,13 +145,20 @@ class LinuxEvdevPhysicalInputMonitor:
                     device.close()
                     continue
             except Exception:
+                if device is not None:
+                    try:
+                        device.close()
+                    except Exception:
+                        pass
                 incomplete = True
                 continue
+
             self._devices[path] = device
+            self._device_targets[path] = identity
             # A newly attached device may have had activity before we opened it.
             self._ready_at = max(self._ready_at or now, now + idle_window_seconds)
 
-        return incomplete
+        return incomplete or nonlocal_incomplete[0]
 
     def poll(self, idle_window_seconds: float = 1.0) -> InputActivitySnapshot:
         """Sample pending physical events and report ACTIVE, IDLE, or UNKNOWN."""
@@ -199,6 +230,7 @@ class LinuxEvdevPhysicalInputMonitor:
                 except Exception:
                     pass
             self._devices.clear()
+            self._device_targets.clear()
 
     def __enter__(self) -> "LinuxEvdevPhysicalInputMonitor":
         return self
