@@ -124,9 +124,10 @@ class BrowserCommandBroker:
         self._contexts: dict[str, _ContextState] = {}
         self._attachments: set[tuple[str, str, str]] = set()
         self._latest: dict[tuple[str, str], AcceptedBrowserObservation] = {}
+        self._latest_by_tab: dict[str, AcceptedBrowserObservation] = {}
         self._recent: OrderedDict[str, AcceptedBrowserObservation] = OrderedDict()
         self._commands: dict[str, _CommandRecord] = {}
-        self._by_tab: dict[tuple[str, str], str] = {}
+        self._by_tab: dict[str, str] = {}
         self._closed_tabs: set[tuple[str, str]] = set()
 
     def sync_context(self, source_id: str, context_id: str | None, *, active: bool) -> None:
@@ -166,6 +167,7 @@ class BrowserCommandBroker:
             if previous is not None and observation.sequence <= previous.observation.sequence:
                 raise BrowserCommandBrokerError("stale_broker_observation")
             self._latest[key] = accepted
+            self._latest_by_tab[key[0]] = accepted
             self._recent[accepted.event_id] = accepted
             self._recent.move_to_end(accepted.event_id)
             while len(self._recent) > self._max_recent:
@@ -181,19 +183,29 @@ class BrowserCommandBroker:
             else:
                 self._attachments = {item for item in self._attachments if item[1:] != key}
 
-            operation_id = self._by_tab.get(key)
+            operation_id = self._by_tab.get(key[0])
             record = self._commands.get(operation_id or "")
-            if (
-                record is not None
-                and record.state in {BrowserCommandState.PENDING, BrowserCommandState.AUTHORIZING}
-                and accepted.event_id != record.expected_observation.event_id
-            ):
-                self._finish_locked(record, BrowserCommandState.NOT_DISPATCHED, "observation_superseded")
+            if record is not None and accepted.event_id != record.expected_observation.event_id:
+                if record.state in {BrowserCommandState.PENDING, BrowserCommandState.AUTHORIZING}:
+                    self._finish_locked(record, BrowserCommandState.NOT_DISPATCHED, "observation_superseded")
+                elif record.state is BrowserCommandState.CLAIMED:
+                    expected = record.expected_observation.observation
+                    if (
+                        observation.browser_session_id != expected.browser_session_id
+                        or observation.page_id != expected.page_id
+                        or observation.origin != expected.origin
+                        or observation.context_id != expected.context_id
+                    ):
+                        record.cancel_requested = True
             self._condition.notify_all()
 
     def latest_for_tab(self, tab_id: str, browser_session_id: str) -> AcceptedBrowserObservation | None:
         with self._condition:
             return self._latest.get((tab_id, browser_session_id))
+
+    def latest_for_tab_any(self, tab_id: str) -> AcceptedBrowserObservation | None:
+        with self._condition:
+            return self._latest_by_tab.get(tab_id)
 
     def observation_for_event(self, event_id: str) -> AcceptedBrowserObservation | None:
         with self._condition:
@@ -237,10 +249,14 @@ class BrowserCommandBroker:
         with self._condition:
             self._prune_locked()
             latest = self._latest.get(key)
+            latest_for_tab = self._latest_by_tab.get(key[0])
             context = self._contexts.get(source_id)
             if key in self._closed_tabs:
                 raise BrowserCommandNotDispatched("browser_tab_closed")
-            if latest is None or latest.event_id != expected_observation.event_id:
+            if (
+                latest is None or latest.event_id != expected_observation.event_id
+                or latest_for_tab is None or latest_for_tab.event_id != expected_observation.event_id
+            ):
                 raise BrowserCommandNotDispatched("browser_observation_superseded")
             if (
                 context is None or not context.active
@@ -253,7 +269,7 @@ class BrowserCommandBroker:
             operation_id = str(request.operation_id)
             if operation_id in self._commands:
                 raise BrowserCommandNotDispatched("duplicate_browser_operation")
-            existing_id = self._by_tab.get(key)
+            existing_id = self._by_tab.get(key[0])
             existing = self._commands.get(existing_id or "")
             if existing is not None and existing.state in {
                 BrowserCommandState.PENDING, BrowserCommandState.AUTHORIZING,
@@ -273,7 +289,7 @@ class BrowserCommandBroker:
                 state=BrowserCommandState.PENDING,
                 created_at=self._clock(),
             )
-            self._by_tab[key] = operation_id
+            self._by_tab[key[0]] = operation_id
             self._condition.notify_all()
 
     def poll(
@@ -294,7 +310,7 @@ class BrowserCommandBroker:
             record: _CommandRecord | None = None
             with self._condition:
                 while record is None:
-                    operation_id = self._by_tab.get(key)
+                    operation_id = self._by_tab.get(tab_id)
                     candidate = self._commands.get(operation_id or "")
                     if candidate is not None and candidate.state is BrowserCommandState.PENDING:
                         if not self._poll_matches(
@@ -483,7 +499,7 @@ class BrowserCommandBroker:
         key = (tab_id, browser_session_id)
         with self._condition:
             self._attachments.discard((source_id, tab_id, browser_session_id))
-            self._cancel_tab_locked(key, "browser_tab_detached")
+            self._cancel_tab_locked(tab_id, "browser_tab_detached")
             self._condition.notify_all()
 
     def close_tab(self, tab_id: str, browser_session_id: str) -> None:
@@ -491,7 +507,7 @@ class BrowserCommandBroker:
         with self._condition:
             self._closed_tabs.add(key)
             self._attachments = {item for item in self._attachments if item[1:] != key}
-            self._cancel_tab_locked(key, "browser_tab_closed")
+            self._cancel_tab_locked(tab_id, "browser_tab_closed")
             self._condition.notify_all()
 
     def state_for(self, operation_id: str) -> BrowserCommandState | None:
@@ -522,10 +538,13 @@ class BrowserCommandBroker:
         request = record.request
         key = (str(request.tab_id), str(request.browser_session_id))
         latest = self._latest.get(key)
+        latest_for_tab = self._latest_by_tab.get(key[0])
         source_id = record.expected_observation.observation_source_id
         return bool(
             latest is not None
             and latest.event_id == record.expected_observation.event_id
+            and latest_for_tab is not None
+            and latest_for_tab.event_id == record.expected_observation.event_id
             and source_id is not None
             and self._context_still_active(record)
             and (source_id, key[0], key[1]) in self._attachments
@@ -569,6 +588,7 @@ class BrowserCommandBroker:
             "page_id": str(request.page_id),
             "origin": request.origin.value,
             "expected_sequence": expected.sequence,
+            "observed_at": expected.observed_at.isoformat(),
             "expected_revision": request.expected_revision,
             "expected_snapshot_hash": request.expected_snapshot_hash,
             "task_id": str(request.task_id),
@@ -605,9 +625,9 @@ class BrowserCommandBroker:
         self._condition.notify_all()
 
     def _release_tab_locked(self, record: _CommandRecord) -> None:
-        key = (str(record.request.tab_id), str(record.request.browser_session_id))
-        if self._by_tab.get(key) == str(record.request.operation_id):
-            self._by_tab.pop(key, None)
+        tab_id = str(record.request.tab_id)
+        if self._by_tab.get(tab_id) == str(record.request.operation_id):
+            self._by_tab.pop(tab_id, None)
 
     def _cancel_source_locked(self, source_id: str, reason: str) -> None:
         for record in self._commands.values():
@@ -618,8 +638,8 @@ class BrowserCommandBroker:
             elif record.state is BrowserCommandState.CLAIMED:
                 record.cancel_requested = True
 
-    def _cancel_tab_locked(self, key: tuple[str, str], reason: str) -> None:
-        operation_id = self._by_tab.get(key)
+    def _cancel_tab_locked(self, tab_id: str, reason: str) -> None:
+        operation_id = self._by_tab.get(tab_id)
         record = self._commands.get(operation_id or "")
         if record is None:
             return

@@ -29,6 +29,7 @@ from age_new.tool_registry import ToolRegistration, ToolRegistry
 
 _TOOL_NAME = "age_work_browser_click_v1"
 _SESSION_ID = re.compile(r"^[0-9a-f]{32}$")
+_TAB_ID = re.compile(r"^chrome-tab-[0-9]{1,12}$")
 _SLOT_REF = re.compile(r"^slot-[1-9][0-9]{0,5}$")
 
 
@@ -69,10 +70,11 @@ class AgeWorkBrowserProvider:
                 {
                     "type": "object",
                     "properties": {
+                        "tab_id": {"type": "string", "pattern": "^chrome-tab-[0-9]{1,12}$", "maxLength": 24},
                         "browser_session_id": {"type": "string", "minLength": 32, "maxLength": 32},
                         "target_ref": {"type": "string", "minLength": 6, "maxLength": 32},
                     },
-                    "required": ["browser_session_id", "target_ref"],
+                    "required": ["tab_id", "browser_session_id", "target_ref"],
                     "additionalProperties": False,
                 },
                 "Click one current, non-sensitive action slot in the user's explicitly attached Age Work tab.",
@@ -95,10 +97,10 @@ class AgeWorkBrowserProvider:
         ))
 
     def resource_id(self, arguments: Mapping[str, object]) -> ResourceId:
-        session_id = arguments.get("browser_session_id")
-        if not isinstance(session_id, str) or not _SESSION_ID.fullmatch(session_id):
-            raise ValueError("browser_session_id must be a 32-character lowercase hex id")
-        return ResourceId(f"age-work-browser:{session_id}")
+        tab_id = arguments.get("tab_id")
+        if not isinstance(tab_id, str) or not _TAB_ID.fullmatch(tab_id):
+            raise ValueError("tab_id must be a chrome-tab numeric identifier")
+        return ResourceId(f"age-work-browser-tab:{tab_id}")
 
     def execute(
         self,
@@ -112,6 +114,7 @@ class AgeWorkBrowserProvider:
         arguments = dict(invocation.arguments)
         try:
             session_id = BrowserSessionId(arguments["browser_session_id"])
+            tab_id = arguments["tab_id"]
             target_ref = arguments["target_ref"]
             resource_id = self.resource_id(arguments)
         except (KeyError, TypeError, ValueError):
@@ -134,6 +137,8 @@ class AgeWorkBrowserProvider:
             or not invocation.execution_session_id
         ):
             raise ToolExecutionNotDispatched("missing_task_policy_or_lease_provenance")
+        if not isinstance(tab_id, str) or tab_id != invocation.tab_id:
+            raise ToolExecutionNotDispatched("browser_tab_scope_mismatch")
         if invocation.resource_id != str(resource_id):
             raise ToolExecutionNotDispatched("browser_resource_scope_mismatch")
         if invocation.origin not in self._allowed_origins:
@@ -142,6 +147,8 @@ class AgeWorkBrowserProvider:
         accepted = self._broker.latest_for_tab(invocation.tab_id, str(session_id))
         if accepted is None:
             raise ToolExecutionNotDispatched("browser_observation_unavailable")
+        if self._broker.latest_for_tab_any(invocation.tab_id) is not accepted:
+            raise ToolExecutionNotDispatched("browser_observation_not_latest_for_tab")
         observation = accepted.observation
         now = self._clock()
         if (
@@ -162,7 +169,10 @@ class AgeWorkBrowserProvider:
         if age < -1 or age > self._max_observation_age:
             raise ToolExecutionNotDispatched("browser_observation_stale")
         target = next((slot for slot in observation.slots if slot.slot_ref == target_ref), None)
-        if target is None or target.kind is not BrowserSlotKind.ACTION or target.sensitive:
+        if (
+            target is None or target.kind is not BrowserSlotKind.ACTION
+            or target.role != "button" or target.sensitive
+        ):
             raise ToolExecutionNotDispatched("browser_target_not_actionable")
 
         try:
