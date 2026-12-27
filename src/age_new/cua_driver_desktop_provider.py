@@ -73,8 +73,14 @@ class _AsyncDriverRuntime:
             raise CuaDriverUnavailable("Cua Driver event loop did not start")
         async def create():
             return driver_factory()
-        self.driver = self.run(create(), timeout=30)
         self._lock = RLock()
+        try:
+            self.driver = self.run(create(), timeout=30)
+        except Exception:
+            self._loop.call_soon_threadsafe(self._loop.stop)
+            self._thread.join(timeout=5)
+            self._loop.close()
+            raise
 
     def _serve(self) -> None:
         asyncio.set_event_loop(self._loop)
@@ -104,6 +110,7 @@ class _AsyncDriverRuntime:
             self._thread.join(timeout=5)
             if self._thread.is_alive():
                 raise CuaDriverUnavailable("Cua Driver event loop did not stop")
+            self._loop.close()
 
 
 class CuaDriverDesktopProvider:
@@ -386,7 +393,7 @@ class CuaDriverDesktopProvider:
                 pid=session.pid, window_id=session.window_id, session=session.driver_session,
                 query=None, include_accessibility_tree=True, include_screenshot=False,
                 screenshot_out_file=None, max_elements=self.max_elements, max_depth=8,
-                max_image_dimension=None,
+                max_dimension=None,
             )),
             timeout=self.action_timeout_seconds,
         )

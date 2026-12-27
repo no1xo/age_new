@@ -49,7 +49,7 @@ class CuaDriverLinuxE2ETests(unittest.TestCase):
         app = subprocess.Popen(
             ["/usr/bin/python3", "-c", _GTK_FIXTURE],
             stdout=subprocess.DEVNULL,
-            stderr=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
             env={**os.environ, "GTK_A11Y": "1"},
         )
         provider = CuaDriverDesktopProvider(action_timeout_seconds=12)
