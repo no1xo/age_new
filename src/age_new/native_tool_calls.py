@@ -166,6 +166,10 @@ class NativeToolCallCoordinator:
         if tool_choice not in {"auto", "none", "required"}:
             raise ValueError("tool_choice must be auto, none or required")
 
+        if compilation_request.budget.reserved_output_tokens != request.max_output_tokens:
+            raise ValueError("follow-up context must preserve the request output-token reserve")
+        if compilation_request.budget.available_input_tokens != request.context.available_input_tokens:
+            raise ValueError("follow-up context must preserve the request input-token capacity")
         history = (*request.tool_history, completed_round)
         supplemental = tuple(item.budget_text() for item in history)
         next_compilation = replace(
@@ -173,6 +177,8 @@ class NativeToolCallCoordinator:
             supplemental_input_texts=supplemental,
         )
         compiled = self.context_compiler.compile(next_compilation, token_counter)
+        if compiled.tokenizer_id != request.context.tokenizer_id:
+            raise ValueError("follow-up context tokenizer must match the active inference request")
         return replace(
             request,
             request_ref=request_ref,
