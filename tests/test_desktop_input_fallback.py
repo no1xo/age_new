@@ -24,7 +24,12 @@ class DesktopInputFallbackPolicyTests(unittest.TestCase):
     def test_all_positive_evidence_allows_fallback(self):
         self.assertEqual(self._evaluate(), Decision.ALLOW)
 
-    def test_only_explicit_background_refusal_is_eligible(self):
+    def test_supported_background_refusals_are_eligible(self):
+        for code in ("background_unavailable", "background_occluded"):
+            with self.subTest(code=code):
+                self.assertEqual(self._evaluate(refusal_code=code), Decision.ALLOW)
+
+    def test_other_refusals_are_not_eligible(self):
         for code in (None, "permission_denied", "timeout", "transport_error", "unknown"):
             with self.subTest(code=code):
                 self.assertEqual(self._evaluate(refusal_code=code), Decision.REFUSAL_NOT_ELIGIBLE)
