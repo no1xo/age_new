@@ -178,6 +178,7 @@ class VisionProviderTests(unittest.TestCase):
             self.request.request_ref, self.model.model_id, self.context, 128,
             required_capabilities=(ModelCapability.TEXT_GENERATION, ModelCapability.VISION),
             images=(self.image, self.image),
+            image_token_budget=512,
         )
         with self.assertRaises(UnsupportedProviderCapability):
             provider.generate(self.model, two_images)
