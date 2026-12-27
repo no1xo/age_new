@@ -6,7 +6,7 @@ from age_new.domain.ids import ModelId
 from age_new.model_registry import (
     InferenceDispatcher, InferenceRequest, InferenceResponse,
     ModelCapability, ModelDescriptor, ModelModality, ModelRegistry,
-    ModelStatus, ProviderRegistry, ToolCallProposal, ToolCallResult, ToolCallRound, ToolDefinition,
+    ModelStatus, ProviderRegistry, ToolCallProposal, ToolCallResult, ToolCallResultStatus, ToolCallRound, ToolDefinition,
 )
 from age_new.token_usage import TokenUsageRecord, TokenUsageSource
 
@@ -236,6 +236,27 @@ class ModelRegistryTests(unittest.TestCase):
                     '{"result":{},"result_ref":"sha256:' + "a" * 64 + '"}',
                     "sha256:" + "a" * 64,
                 ),),
+            )
+
+    def test_tool_call_round_preserves_safe_failure_code_without_artifact_reference(self):
+        proposal = ToolCallProposal("call-failed-1", "lookup", "{}")
+        result = ToolCallResult(
+            proposal.call_id,
+            proposal.name,
+            '{"status":"failed","error_code":"PermissionError","operation_id":"operation-1"}',
+            None,
+            ToolCallResultStatus.FAILED,
+            "PermissionError",
+        )
+        round_item = ToolCallRound("", (proposal,), (result,))
+        self.assertEqual(round_item.tool_results[0].status, ToolCallResultStatus.FAILED)
+        self.assertEqual(round_item.tool_results[0].error_code, "PermissionError")
+        self.assertIsNone(round_item.tool_results[0].result_ref)
+        with self.assertRaises(ValueError):
+            ToolCallResult(
+                proposal.call_id, proposal.name, '{"status":"failed"}',
+                "sha256:" + "d" * 64,
+                ToolCallResultStatus.FAILED, "PermissionError",
             )
 
     def test_inference_request_validates_tool_history_against_registered_declarations(self):
