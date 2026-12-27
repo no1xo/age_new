@@ -27,6 +27,7 @@ from age_new.domain.ids import (
     ModelId,
     PageId,
     PolicyDecisionId,
+    OperationId,
     ResourceId,
     ResourceLeaseId,
     TabId,
@@ -305,6 +306,8 @@ class LegacyBrowserActionIntent:
 class BrowserActionRequest:
     """Fully scoped Worker request; authorization and both ownership fences are mandatory."""
 
+    operation_id: OperationId
+    observation_id: str
     action_id: BrowserActionId
     browser_session_id: BrowserSessionId
     tab_id: TabId
@@ -332,6 +335,7 @@ class BrowserActionRequest:
 
     def __post_init__(self) -> None:
         expected = {
+            "operation_id": OperationId,
             "action_id": BrowserActionId,
             "browser_session_id": BrowserSessionId,
             "tab_id": TabId,
@@ -357,6 +361,8 @@ class BrowserActionRequest:
         ):
             if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= 2**53 - 1:
                 raise ValueError(f"{name} must be a positive safe integer")
+        if not isinstance(self.observation_id, str) or not self.observation_id.strip() or len(self.observation_id) > 128:
+            raise ValueError("observation_id must contain 1-128 characters")
         if not isinstance(self.expected_snapshot_hash, str) or not _HASH.fullmatch(self.expected_snapshot_hash):
             raise ValueError("expected_snapshot_hash must be a lowercase SHA-256 digest")
         if not isinstance(self.target_ref, str) or not _SLOT_REF.fullmatch(self.target_ref):
@@ -402,6 +408,7 @@ class BrowserActionRequest:
 class BrowserActionResult:
     """A successful result requires a newer, independently verified page observation."""
 
+    operation_id: OperationId
     action_id: BrowserActionId
     status: BrowserActionStatus
     completed_at: datetime
@@ -413,6 +420,8 @@ class BrowserActionResult:
     verified: bool = False
 
     def __post_init__(self) -> None:
+        if not isinstance(self.operation_id, OperationId):
+            raise TypeError("operation_id must be OperationId")
         if not isinstance(self.action_id, BrowserActionId):
             raise TypeError("action_id must be BrowserActionId")
         if not isinstance(self.status, BrowserActionStatus):

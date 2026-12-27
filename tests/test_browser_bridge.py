@@ -34,6 +34,7 @@ from age_new.domain import (
     TabId,
     TaskId,
 )
+from age_new.domain.ids import OperationId
 
 
 class BrowserBridgeContractTests(unittest.TestCase):
@@ -76,6 +77,8 @@ class BrowserBridgeContractTests(unittest.TestCase):
 
     def action_request(self, observation, **overrides):
         values = {
+            "operation_id": OperationId("operation-1"),
+            "observation_id": "event-observation-1",
             "action_id": BrowserActionId("action-1"),
             "browser_session_id": self.session_id,
             "tab_id": self.tab_id,
@@ -277,7 +280,9 @@ class BrowserBridgeContractTests(unittest.TestCase):
     def test_success_result_requires_newer_verified_observation_and_evidence(self):
         with self.assertRaisesRegex(ValueError, "verified"):
             BrowserActionResult(
-                action_id=BrowserActionId("action-1"),
+                operation_id=OperationId("operation-1"),
+                operation_id=OperationId("operation-1"),
+            action_id=BrowserActionId("action-1"),
                 status=BrowserActionStatus.SUCCEEDED,
                 completed_at=self.now,
                 expected_revision=1,
@@ -298,6 +303,7 @@ class BrowserBridgeContractTests(unittest.TestCase):
         self.assertEqual(result.status, BrowserActionStatus.SUCCEEDED)
         with self.assertRaisesRegex(ValueError, "error code"):
             BrowserActionResult(
+                operation_id=OperationId("operation-2"),
                 action_id=BrowserActionId("action-2"),
                 status=BrowserActionStatus.OUTCOME_UNKNOWN,
                 completed_at=self.now,

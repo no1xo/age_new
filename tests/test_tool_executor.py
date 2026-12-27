@@ -32,6 +32,7 @@ from age_new.task_leases import TaskLeaseManager
 from age_new.tool_executor import (
     ToolExecutionContext,
     ToolExecutionError,
+    ToolExecutionNotDispatched,
     ToolExecutor,
 )
 from age_new.model_registry import (
@@ -490,6 +491,29 @@ class ToolExecutorTests(unittest.TestCase):
             with database.transaction() as unit:
                 operation = unit.get_operation(raised.exception.operation_id)
             self.assertEqual(operation.status.value, "failed")
+
+
+    def test_provider_proven_not_dispatched_is_failed_not_outcome_unknown(self):
+        class _NotDispatchedWriter(_WorkspaceWriter):
+            def execute(self, invocation, *, before_side_effect, side_effect_guard):
+                self.calls += 1
+                raise ToolExecutionNotDispatched("browser_command_not_dispatched")
+
+        with tempfile.TemporaryDirectory() as temporary:
+            provider = _NotDispatchedWriter()
+            executor, provider, context, database = self._runtime(Path(temporary), provider)
+            proposal = ToolCallProposal(
+                "call-tool-not-dispatched", "workspace_write_v1",
+                '{"path":"result.txt","content":"must not be written"}',
+            )
+            with self.assertRaises(ToolExecutionError) as raised:
+                executor.execute(proposal, context, idempotency_key="task-tool-not-dispatched")
+            self.assertEqual(raised.exception.status.value, "failed")
+            self.assertEqual(raised.exception.error_code, "browser_command_not_dispatched")
+            with database.transaction() as unit:
+                operation = unit.get_operation(raised.exception.operation_id)
+            self.assertEqual(operation.status.value, "failed")
+            self.assertEqual(provider.effects, 0)
 
     def test_side_effect_provider_must_enter_the_policy_resource_guard(self):
         with tempfile.TemporaryDirectory() as temporary:

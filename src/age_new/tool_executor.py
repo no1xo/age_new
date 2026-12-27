@@ -60,6 +60,20 @@ class ToolOperationNotReplayable(ToolExecutionError):
     """An idempotent delivery found an operation that must be reconciled, not replayed."""
 
 
+class ToolExecutionNotDispatched(RuntimeError):
+    """Provider evidence proves that no external side effect crossed dispatch."""
+
+    def __init__(self, error_code: str) -> None:
+        if (
+            not isinstance(error_code, str) or not error_code
+            or len(error_code) > 64 or not error_code.isascii()
+            or not error_code.isidentifier() or error_code != error_code.lower()
+        ):
+            raise ValueError("error_code must be a lowercase machine-readable identifier")
+        super().__init__(error_code)
+        self.error_code = error_code
+
+
 @dataclass(frozen=True, slots=True)
 class ToolExecutionContext:
     """Trusted server-side authority supplied by the Task execution runtime."""
@@ -129,6 +143,13 @@ class ToolInvocation:
     observation_id: str | None = None
     observation_version: int | None = None
     observed_at: datetime | None = None
+    task_lease_id: LeaseId | None = None
+    task_fencing_token: int | None = None
+    resource_lease_id: ResourceLeaseId | None = None
+    resource_fencing_token: int | None = None
+    policy_decision_id: str | None = None
+    idempotency_key: str | None = None
+    approval_reference: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -415,6 +436,13 @@ class ToolExecutor:
             observation_id=context.observation_id,
             observation_version=context.observation_version,
             observed_at=context.observed_at,
+            task_lease_id=task_lease.lease_id,
+            task_fencing_token=task_lease.fencing_token,
+            resource_lease_id=resource_record.lease.lease_id if resource_record else None,
+            resource_fencing_token=resource_record.lease.fencing_token if resource_record else None,
+            policy_decision_id=decision.decision_id,
+            idempotency_key=idempotency_key,
+            approval_reference=context.approval_reference,
         )
         authorized = False
         provider_invoked = False
@@ -571,9 +599,18 @@ class ToolExecutor:
             )
         except Exception as error:
             status = (
-                OperationStatus.OUTCOME_UNKNOWN
-                if registration.side_effect and provider_invoked
-                else OperationStatus.FAILED
+                OperationStatus.FAILED
+                if isinstance(error, ToolExecutionNotDispatched)
+                else (
+                    OperationStatus.OUTCOME_UNKNOWN
+                    if registration.side_effect and provider_invoked
+                    else OperationStatus.FAILED
+                )
+            )
+            error_code = (
+                error.error_code
+                if isinstance(error, ToolExecutionNotDispatched)
+                else type(error).__name__
             )
             try:
                 self._complete_failure(
@@ -583,13 +620,13 @@ class ToolExecutor:
                     task_lease,
                     workspace_id,
                     status,
-                    type(error).__name__,
+                    error_code,
                 )
             except Exception:
                 # Leave the durable operation prepared for reconciliation if
                 # completion itself cannot be committed.
                 pass
-            raise ToolExecutionError(operation.operation_id, status, type(error).__name__) from None
+            raise ToolExecutionError(operation.operation_id, status, error_code) from None
 
     @staticmethod
     def _validate_existing_identity(
