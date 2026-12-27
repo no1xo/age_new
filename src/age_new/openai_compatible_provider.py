@@ -71,6 +71,17 @@ class OpenAICompatibleEndpointProfile:
     max_image_bytes: int | None = None
     max_total_image_bytes: int | None = None
 
+    @property
+    def models_url(self) -> str:
+        suffix = (
+            "/chat/completions"
+            if self.api is OpenAICompatibleAPI.CHAT_COMPLETIONS
+            else "/responses"
+        )
+        if not self.endpoint_url.endswith(suffix):
+            raise ValueError("endpoint URL does not have a derivable OpenAI-compatible API suffix")
+        return self.endpoint_url[:-len(suffix)] + "/models"
+
     @classmethod
     def from_base_url(
         cls,
