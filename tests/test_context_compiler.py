@@ -101,6 +101,37 @@ class ContextCompilerTests(unittest.TestCase):
         )
         self.assertFalse(result.token_count_exact)
 
+    def test_supplemental_provider_history_is_budgeted_without_prompt_duplication(self):
+        required = ContextSegment(
+            "user-request", ContextLayer.TASK, "user request", required=True,
+        )
+        supplemental = '{"tool_call":"call-1","tool_result":{"ok":true}}'
+        request = ContextCompilationRequest(
+            self.assembly,
+            ContextBudget(context_window_tokens=40, reserved_output_tokens=10, safety_margin_tokens=5),
+            (required,),
+            (supplemental,),
+        )
+        result = ContextCompiler().compile(request, WordCounter())
+        self.assertNotIn("call-1", result.text)
+        self.assertGreater(result.supplemental_input_tokens, 0)
+        self.assertEqual(
+            result.input_tokens,
+            result.supplemental_input_tokens
+            + WordCounter().count_tokens(result.text).count,
+        )
+        self.assertFalse(result.token_count_exact)
+
+    def test_supplemental_provider_history_cannot_overrun_context_budget(self):
+        request = ContextCompilationRequest(
+            self.assembly,
+            ContextBudget(context_window_tokens=12, reserved_output_tokens=4, safety_margin_tokens=1),
+            (),
+            ("too many supplemental history tokens for this context",),
+        )
+        with self.assertRaises(ContextBudgetExceeded):
+            ContextCompiler().compile(request, WordCounter())
+
     def test_source_incomplete_assembly_remains_incomplete_after_compilation(self):
         incomplete = ContextAssembly(
             assembly_id=ContextAssemblyId("assembly-incomplete"),
