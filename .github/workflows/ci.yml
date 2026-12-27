@@ -106,7 +106,7 @@ jobs:
       - name: Validate version-pinned tool registry and argument schemas
         env:
           PYTHONPATH: src
-        run: python -m unittest tests.test_tool_registry tests.test_tool_executor -v
+        run: python -m unittest tests.test_tool_registry tests.test_tool_executor tests.test_context_compiler tests.test_model_registry tests.test_openai_compatible_provider tests.test_openai_sdk_provider -v
 
   inference-routing-validation:
     runs-on: ubuntu-latest
