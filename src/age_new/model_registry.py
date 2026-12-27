@@ -205,19 +205,30 @@ class StructuredOutputSpec:
         # must never resolve schemas over the network.
         if any(key in schema for key in ("$ref", "$dynamicRef", "$recursiveRef")):
             raise ValueError("structured output schema references are not supported")
+        allowed_keywords = {
+            "type", "properties", "required", "additionalProperties", "items", "enum",
+            "anyOf", "description", "format", "title", "minimum", "maximum",
+            "exclusiveMinimum", "exclusiveMaximum", "multipleOf", "minLength",
+            "maxLength", "pattern", "minItems", "maxItems", "uniqueItems",
+            "minProperties", "maxProperties", "const",
+        }
+        if set(schema) - allowed_keywords:
+            raise ValueError("structured output schema uses unsupported JSON Schema keywords")
         if schema.get("type") == "object":
             properties = schema.get("properties", {})
             required = schema.get("required", [])
-            if not isinstance(properties, dict) or not isinstance(required, list):
+            if (
+                not isinstance(properties, dict)
+                or not isinstance(required, list)
+                or any(not isinstance(item, str) for item in required)
+            ):
                 raise ValueError("structured object properties and required must be valid")
             if schema.get("additionalProperties") is not False:
                 raise ValueError("strict structured objects must set additionalProperties=false")
             if set(required) != set(properties) or len(required) != len(set(required)):
                 raise ValueError("strict structured objects must require every declared property")
-        mapping_keys = {"properties", "patternProperties", "$defs"}
-        schema_keys = mapping_keys | {
-            "items", "prefixItems", "anyOf", "allOf", "oneOf", "not", "if", "then", "else",
-        }
+        mapping_keys = {"properties"}
+        schema_keys = mapping_keys | {"items", "anyOf"}
         for key in schema_keys:
             child = schema.get(key)
             if key in mapping_keys and isinstance(child, dict):
