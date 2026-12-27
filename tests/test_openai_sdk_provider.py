@@ -4,7 +4,7 @@ from types import SimpleNamespace
 from age_new.context_compiler import CompiledContext
 from age_new.domain.ids import ModelId
 from age_new.model_registry import (
-    InferenceDispatcher, InferenceRequest, ModelCapability, ModelDescriptor,
+    InferenceDispatcher, InferenceRequest, InferenceStreamEventType, ModelCapability, ModelDescriptor,
     ModelModality, ModelRegistry, ProviderRegistry,
 )
 from age_new.openai_compatible_provider import (
@@ -170,6 +170,76 @@ class OpenAISDKProviderTests(unittest.TestCase):
         self.assertEqual(result.tool_calls[0].call_id, "call_sdk_1")
         self.assertEqual(result.tool_calls[0].arguments_json, '{"key":"value"}')
         self.assertEqual(self.chat.kwargs["tools"][0]["function"]["name"], "lookup")
+
+
+    def _streaming_model(self):
+        return ModelDescriptor(
+            self.model.model_id, self.model.provider_ref, self.model.provider_model_ref,
+            self.model.context_window_tokens, self.model.max_output_tokens, self.model.tokenizer_id,
+            (ModelCapability.TEXT_GENERATION, ModelCapability.STREAMING),
+            self.model.input_modalities, self.model.output_modalities,
+        )
+
+    def _streaming_profile(self, api=OpenAICompatibleAPI.CHAT_COMPLETIONS):
+        return self.profile(
+            api,
+            capabilities=(ModelCapability.TEXT_GENERATION, ModelCapability.STREAMING),
+        )
+
+    def test_sdk_chat_stream_normalizes_deltas_and_usage(self):
+        self.chat.response = [
+            SimpleNamespace(id="chat-sdk-stream", choices=[
+                SimpleNamespace(delta=SimpleNamespace(content="SDK "), finish_reason=None),
+            ], usage=None),
+            SimpleNamespace(id="chat-sdk-stream", choices=[
+                SimpleNamespace(delta=SimpleNamespace(content="stream"), finish_reason=None),
+            ], usage=None),
+            SimpleNamespace(id="chat-sdk-stream", choices=[
+                SimpleNamespace(delta=SimpleNamespace(), finish_reason="stop"),
+            ], usage=None),
+            SimpleNamespace(id="chat-sdk-stream", choices=[], usage=SimpleNamespace(
+                prompt_tokens=6, completion_tokens=2,
+            )),
+        ]
+        provider = OpenAISDKProvider("sdk-provider", self._streaming_profile(), client=self.client)
+        events = list(provider.stream(self._streaming_model(), self.request))
+        self.assertEqual(
+            [event.text_delta for event in events if event.event_type is InferenceStreamEventType.TEXT_DELTA],
+            ["SDK ", "stream"],
+        )
+        self.assertEqual(events[-1].provider_request_ref, "chat-sdk-stream")
+        self.assertEqual(events[-1].usage.total_tokens, 8)
+        self.assertTrue(self.chat.kwargs["stream"])
+        self.assertEqual(self.chat.kwargs["stream_options"], {"include_usage": True})
+
+    def test_sdk_responses_stream_normalizes_completion_event(self):
+        self.responses.response = [
+            SimpleNamespace(type="response.output_text.delta", delta="Responses "),
+            SimpleNamespace(type="response.output_text.delta", delta="stream"),
+            SimpleNamespace(type="response.completed", response=SimpleNamespace(
+                id="response-sdk-stream", status="completed",
+                usage=SimpleNamespace(input_tokens=7, output_tokens=3),
+            )),
+        ]
+        provider = OpenAISDKProvider(
+            "sdk-provider", self._streaming_profile(OpenAICompatibleAPI.RESPONSES),
+            client=self.client,
+        )
+        events = list(provider.stream(self._streaming_model(), self.request))
+        self.assertEqual([event.text_delta for event in events[:-1]], ["Responses ", "stream"])
+        self.assertEqual(events[-1].provider_request_ref, "response-sdk-stream")
+        self.assertEqual(events[-1].usage.total_tokens, 10)
+        self.assertTrue(self.responses.kwargs["stream"])
+
+    def test_sdk_stream_requires_provider_usage_and_terminal_event(self):
+        self.chat.response = [
+            SimpleNamespace(id="chat-sdk-partial", choices=[
+                SimpleNamespace(delta=SimpleNamespace(content="partial"), finish_reason="stop"),
+            ], usage=None),
+        ]
+        provider = OpenAISDKProvider("sdk-provider", self._streaming_profile(), client=self.client)
+        with self.assertRaises(ProviderProtocolError):
+            list(provider.stream(self._streaming_model(), self.request))
 
 
 if __name__ == "__main__":
