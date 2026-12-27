@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from hashlib import sha256
 import json
@@ -35,6 +35,20 @@ _VALUE_SECRET = re.compile(
     r"gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,})",
     re.IGNORECASE,
 )
+_CLICKABLE_ROLES = {
+    "button", "push button", "link", "checkbox", "check box", "radio",
+    "radio button", "tab", "menu item", "menuitem", "toggle button", "togglebutton",
+}
+_EDITABLE_ROLES = {
+    "axtextfield", "axtextview", "edit", "text", "text field", "textbox",
+    "text box", "entry", "editable text", "search box", "combobox", "combo box",
+    "spin button",
+}
+_KEY_NAME_PATTERN = re.compile(
+    r"^(?:enter|return|tab|escape|space|backspace|delete|insert|home|end|"
+    r"pageup|pagedown|up|down|left|right|f(?:[1-9]|1[0-2])|[A-Za-z0-9])$"
+)
+
 _CHILD_ENV_ALLOWLIST = {
     "PATH", "HOME", "TMPDIR", "TMP", "TEMP", "DISPLAY", "WAYLAND_DISPLAY",
     "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR", "XDG_DATA_DIRS",
@@ -44,7 +58,8 @@ _CHILD_ENV_ALLOWLIST = {
     "GTK_A11Y", "NO_AT_BRIDGE", "QT_ACCESSIBILITY",
 }
 _REQUIRED_REMOTE_TOOLS = {
-    "start_session", "end_session", "list_windows", "get_window_state", "click",
+    "start_session", "end_session", "list_windows", "get_window_state",
+    "click", "set_value", "press_key",
 }
 
 
@@ -84,6 +99,7 @@ class _DesktopSession:
     driver_session: str
     resource_id: ResourceId
     current: _DesktopObservation | None = None
+    redacted_fields: set[tuple[str, str]] = field(default_factory=set)
     closed: bool = False
 
 
