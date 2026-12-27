@@ -1,8 +1,11 @@
 """Deterministic tests for the locally constrained Cua Driver MCP adapter."""
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
+from importlib.util import find_spec
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
+import os
 import sys
 import unittest
 
@@ -111,6 +114,11 @@ class CuaDriverDesktopProviderTests(unittest.TestCase):
             runtime = _FakeRuntime(command, args, env)
             self.runtime_holder["runtime"] = runtime
             return runtime
+        self.env_patch = patch.dict(os.environ, {
+            "OPENAI_API_KEY": "must-not-be-inherited",
+            "AWS_SECRET_ACCESS_KEY": "must-not-be-inherited",
+        })
+        self.env_patch.start()
         self.provider = CuaDriverDesktopProvider(
             allowed_executables=(sys.executable,),
             runtime_factory=factory,
@@ -121,6 +129,7 @@ class CuaDriverDesktopProviderTests(unittest.TestCase):
 
     def tearDown(self):
         self.provider.close()
+        self.env_patch.stop()
 
     def _invocation(self, tool, arguments, observation=None):
         return SimpleNamespace(
@@ -140,10 +149,13 @@ class CuaDriverDesktopProviderTests(unittest.TestCase):
         entered.append(True)
         yield
 
+    @unittest.skipUnless(find_spec("jsonschema") is not None, "install the optional tools extra")
     def test_bounded_manifest_and_local_tool_allowlist(self):
         self.assertEqual(self.runtime.args, ["mcp", "--direct", "--legacy-mcp", "--text-only"])
         self.assertEqual(self.runtime.env["CUA_DRIVER_PERMISSION_MODE"], "bounded")
         self.assertEqual(self.runtime.env["CUA_DRIVER_CAPABILITY_MANIFEST_APPROVED"], "1")
+        self.assertNotIn("OPENAI_API_KEY", self.runtime.env)
+        self.assertNotIn("AWS_SECRET_ACCESS_KEY", self.runtime.env)
         self.assertIn("desktop:\n    display: false", self.runtime.manifest)
         self.assertIn("launch: false", self.runtime.manifest)
         self.assertIn("terminate: deny", self.runtime.manifest)

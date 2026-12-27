@@ -16,7 +16,7 @@ from uuid import uuid4
 
 from age_new.domain.ids import ExecutionSessionId, ResourceId
 from age_new.domain.resource_leases import ResourceKind
-from age_new.mcp_client_runtime import MCPClientRuntime, MCPRequestTimeout
+from age_new.mcp_client_runtime import MCPClientRuntime
 from age_new.model_registry import ToolDefinition
 from age_new.tool_registry import ToolRegistration, ToolRegistry
 
@@ -32,6 +32,14 @@ _VALUE_SECRET = re.compile(
     r"gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,})",
     re.IGNORECASE,
 )
+_CHILD_ENV_ALLOWLIST = {
+    "PATH", "HOME", "TMPDIR", "TMP", "TEMP", "DISPLAY", "WAYLAND_DISPLAY",
+    "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR", "XDG_DATA_DIRS",
+    "XDG_SESSION_TYPE", "XDG_CURRENT_DESKTOP", "LANG", "LC_ALL", "LC_CTYPE",
+    "SYSTEMROOT", "WINDIR", "USERPROFILE", "APPDATA", "LOCALAPPDATA",
+    "HOMEDRIVE", "HOMEPATH", "PATHEXT", "USER", "LOGNAME", "SHELL",
+    "GTK_A11Y", "NO_AT_BRIDGE", "QT_ACCESSIBILITY",
+}
 _REQUIRED_REMOTE_TOOLS = {
     "start_session", "end_session", "list_apps", "list_windows", "get_window_state", "click",
 }
@@ -196,7 +204,10 @@ class CuaDriverDesktopProvider:
                 raise CuaDesktopProviderError(
                     "configured Cua Driver binary version does not match " + self.CUA_DRIVER_VERSION
                 )
-        env = os.environ.copy()
+        env = {
+            key: value for key, value in os.environ.items()
+            if key.upper() in _CHILD_ENV_ALLOWLIST
+        }
         env.update({
             "CUA_DRIVER_PERMISSION_MODE": "bounded",
             "CUA_DRIVER_CAPABILITY_MANIFEST_FILE": str(self._manifest_path),
@@ -501,8 +512,8 @@ class CuaDriverDesktopProvider:
                 and re.fullmatch(r"s[0-9a-f]{8}:[0-9]+", token)
             ):
                 tokens[slot_ref] = token
-        if not slots or not tokens:
-            raise CuaDesktopProviderError("Cua Driver snapshot has no enabled accessible click targets")
+        if not slots:
+            raise CuaDesktopProviderError("Cua Driver snapshot has no structured accessible elements")
         payload = {
             "window_title": str(state.get("title") or state.get("window_title") or "")[:200],
             "elements": slots,
