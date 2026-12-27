@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import IntEnum
+from hashlib import sha256
 import json
 import re
 from typing import Protocol
@@ -150,6 +151,7 @@ class CompiledContext:
     complete: bool
     incomplete_reason: str | None
     supplemental_input_tokens: int = 0
+    supplemental_input_sha256: str | None = None
 
     def __post_init__(self) -> None:
         if (
@@ -160,6 +162,13 @@ class CompiledContext:
             raise ValueError("supplemental_input_tokens must be between zero and input_tokens")
         if self.input_tokens > self.available_input_tokens:
             raise ValueError("compiled context exceeds its available input budget")
+        if self.supplemental_input_tokens:
+            if not isinstance(self.supplemental_input_sha256, str) or not re.fullmatch(
+                r"[0-9a-f]{64}", self.supplemental_input_sha256,
+            ):
+                raise ValueError("supplemental input requires a SHA-256 content binding")
+        elif self.supplemental_input_sha256 is not None:
+            raise ValueError("supplemental input digest requires a positive supplemental token count")
         if self.complete and (self.omitted_segment_ids or self.incomplete_reason is not None):
             raise ValueError("complete context cannot omit segments or carry an incomplete reason")
         if not self.complete and (not self.incomplete_reason or not self.incomplete_reason.strip()):
@@ -331,6 +340,10 @@ class ContextCompiler:
             complete=complete,
             incomplete_reason=reason,
             supplemental_input_tokens=supplemental_count.count,
+            supplemental_input_sha256=(
+                sha256(supplemental_text.encode("utf-8")).hexdigest()
+                if request.supplemental_input_texts else None
+            ),
         )
 
 
