@@ -97,6 +97,7 @@ class VisionProviderTests(unittest.TestCase):
             "vision-request", self.model.model_id, self.context, 128,
             required_capabilities=(ModelCapability.TEXT_GENERATION, ModelCapability.VISION),
             images=(self.image,),
+            image_token_budget=256,
         )
 
     def tearDown(self):
@@ -153,6 +154,7 @@ class VisionProviderTests(unittest.TestCase):
             self.request.request_ref, self.model.model_id, self.context, 128,
             required_capabilities=(ModelCapability.TEXT_GENERATION, ModelCapability.VISION),
             images=(self.image, self.image),
+            image_token_budget=512,
         )
         provider = OpenAICompatibleProvider(
             "vision-provider",
@@ -179,6 +181,20 @@ class VisionProviderTests(unittest.TestCase):
         )
         with self.assertRaises(UnsupportedProviderCapability):
             provider.generate(self.model, two_images)
+        self.assertIsNone(self.server.request_body)
+
+    def test_image_token_budget_is_enforced_before_provider_invocation(self):
+        over_budget = InferenceRequest(
+            self.request.request_ref, self.model.model_id, self.context, 128,
+            required_capabilities=(ModelCapability.TEXT_GENERATION, ModelCapability.VISION),
+            images=(self.image,),
+            image_token_budget=1024,
+        )
+        provider = OpenAICompatibleProvider(
+            "vision-provider", self._profile(OpenAICompatibleAPI.CHAT_COMPLETIONS),
+        )
+        with self.assertRaises(ValueError):
+            provider.generate(self.model, over_budget)
         self.assertIsNone(self.server.request_body)
 
     def test_vision_profile_requires_explicit_resource_limits(self):
