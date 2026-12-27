@@ -361,7 +361,7 @@ class OpenAISDKHTTPIntegrationTests(unittest.TestCase):
         )
 
     def _vision_model_and_request(self):
-        image_bytes = b"\\x89PNG\\r\\n\\x1a\\n" + b"SDK vision fixture"
+        image_bytes = b"\x89PNG\r\n\x1a\n" + b"SDK vision fixture"
         image = ImageInput.from_verified_artifact(
             ArtifactReferenceId.new(),
             "sha256:" + hashlib.sha256(image_bytes).hexdigest(),
