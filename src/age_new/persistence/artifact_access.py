@@ -11,7 +11,7 @@ from contextlib import contextmanager
 import sqlite3
 from typing import BinaryIO, Iterator
 
-from age_new.artifacts import ArtifactStorage
+from age_new.artifacts import ArtifactStorage, ArtifactTooLargeError
 from age_new.domain.graph import ScopeRef, ScopeType
 from age_new.domain.ids import ArtifactReferenceId
 
@@ -40,13 +40,19 @@ class ArtifactReadService:
         reference_id: ArtifactReferenceId,
         *,
         principal_scope: ScopeRef,
+        max_bytes: int | None = None,
     ) -> Iterator[BinaryIO]:
         """Yield bytes only after exact-scope authorization and complete hash verification.
 
         Missing, revoked, and out-of-scope references intentionally share one denial
         result so callers cannot use this API as a cross-scope reference-existence oracle.
         Global references remain denied until a trusted system-principal policy exists.
+        An optional byte ceiling is checked after authorization but before storage I/O.
         """
+        if max_bytes is not None and (
+            isinstance(max_bytes, bool) or not isinstance(max_bytes, int) or max_bytes < 1
+        ):
+            raise ValueError("max_bytes must be a positive integer when supplied")
         if not isinstance(principal_scope, ScopeRef):
             raise TypeError("principal_scope must be a trusted ScopeRef")
         reference = self.catalog.get_reference(connection, reference_id)
@@ -66,5 +72,7 @@ class ArtifactReadService:
         ):
             raise ArtifactAccessDenied("artifact reference is not accessible")
 
+        if max_bytes is not None and artifact.byte_size > max_bytes:
+            raise ArtifactTooLargeError("artifact exceeds the authorized read byte limit")
         with self.storage.open_verified(artifact.reference) as stream:
             yield stream

@@ -12,6 +12,7 @@ from .backup import (
 )
 from .agent_repository import AgentConcurrencyConflict, AgentRecord
 from .artifact_access import ArtifactAccessDenied, ArtifactReadService
+from .inference_image_inputs import ArtifactImageInputResolver, UnsupportedImageMediaType
 from .artifact_backup_pins import (
     ArtifactBackupPinError, ArtifactBackupPinSet, ArtifactBackupPinStore,
 )
@@ -93,6 +94,8 @@ __all__ = [
     "ArtifactPurgeRun",
     "ArtifactPurgeWorker",
     "ArtifactReadService",
+    "ArtifactImageInputResolver",
+    "UnsupportedImageMediaType",
     "ArtifactCatalog",
     "ArtifactCatalogConflict",
     "ArtifactCatalogError",

@@ -1,7 +1,9 @@
 """Typed model/provider registry and validated inference dispatch contracts."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+import base64
+import hashlib
 import json
 from datetime import datetime, timezone
 from enum import StrEnum
@@ -12,7 +14,7 @@ from .cancellation import CancellationToken, InferenceCancelled
 from .circuit_breaker import ProviderCircuitBreaker
 
 from age_new.context_compiler import CompiledContext
-from age_new.domain.ids import ModelId
+from age_new.domain.ids import ArtifactReferenceId, ModelId
 from age_new.token_usage import TokenUsageRecord, TokenUsageSource
 
 
@@ -77,6 +79,8 @@ class ModelDescriptor:
             raise ValueError("output_modalities must contain typed values")
         if len(capabilities) != len(set(capabilities)) or len(inputs) != len(set(inputs)) or len(outputs) != len(set(outputs)):
             raise ValueError("model capabilities and modalities must be unique")
+        if ModelCapability.VISION in capabilities and ModelModality.IMAGE not in inputs:
+            raise ValueError("vision-capable models must advertise image input modality")
         if not isinstance(self.status, ModelStatus):
             raise TypeError("status must be ModelStatus")
         object.__setattr__(self, "capabilities", capabilities)
@@ -254,6 +258,62 @@ class ToolCallProposal:
 
 
 @dataclass(frozen=True, slots=True)
+class ImageInput:
+    """Verified image bytes resolved from an authorized Artifact Store reference."""
+
+    artifact_reference_id: ArtifactReferenceId
+    artifact_uri: str
+    media_type: str
+    data: bytes = field(repr=False)
+    detail: str = "auto"
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.artifact_reference_id, ArtifactReferenceId):
+            raise TypeError("artifact_reference_id must be ArtifactReferenceId")
+        if not isinstance(self.artifact_uri, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", self.artifact_uri):
+            raise ValueError("artifact_uri must be a canonical sha256 URI")
+        if self.media_type not in {"image/png", "image/jpeg", "image/webp", "image/gif"}:
+            raise ValueError("unsupported image media type")
+        if not isinstance(self.data, bytes) or not self.data:
+            raise ValueError("image data must be non-empty bytes")
+        if self.detail not in {"auto", "low", "high"}:
+            raise ValueError("image detail must be auto, low or high")
+        digest = hashlib.sha256(self.data).hexdigest()
+        if self.artifact_uri != f"sha256:{digest}":
+            raise ValueError("image bytes do not match the verified artifact digest")
+        signatures = {
+            "image/png": self.data.startswith(b"\x89PNG\r\n\x1a\n"),
+            "image/jpeg": self.data.startswith(b"\xff\xd8\xff"),
+            "image/webp": len(self.data) >= 12 and self.data[:4] == b"RIFF" and self.data[8:12] == b"WEBP",
+            "image/gif": self.data.startswith((b"GIF87a", b"GIF89a")),
+        }
+        if not signatures[self.media_type]:
+            raise ValueError("image bytes do not match the declared media type")
+
+    @classmethod
+    def from_verified_artifact(
+        cls,
+        reference_id: ArtifactReferenceId,
+        artifact_uri: str,
+        media_type: str,
+        data: bytes,
+        *,
+        detail: str = "auto",
+    ) -> "ImageInput":
+        """Construct only after ArtifactReadService has authorized and verified the bytes."""
+        return cls(reference_id, artifact_uri, media_type, data, detail)
+
+    @property
+    def byte_size(self) -> int:
+        return len(self.data)
+
+    @property
+    def data_url(self) -> str:
+        encoded = base64.b64encode(self.data).decode("ascii")
+        return f"data:{self.media_type};base64,{encoded}"
+
+
+@dataclass(frozen=True, slots=True)
 class InferenceRequest:
     request_ref: str
     model_id: ModelId
@@ -265,6 +325,8 @@ class InferenceRequest:
     tools: tuple[ToolDefinition, ...] = ()
     tool_choice: str = "auto"
     structured_output: StructuredOutputSpec | None = None
+    images: tuple[ImageInput, ...] = ()
+    image_token_budget: int = 0
 
     def __post_init__(self) -> None:
         if not isinstance(self.request_ref, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", self.request_ref):
@@ -303,6 +365,20 @@ class InferenceRequest:
             raise ValueError("structured_output capability requires a response schema")
         if self.structured_output is not None and tools:
             raise ValueError("structured output and tool declarations cannot be combined")
+        images = tuple(self.images)
+        if any(not isinstance(item, ImageInput) for item in images):
+            raise TypeError("images must contain ImageInput values")
+        if images and ModelCapability.VISION not in required:
+            raise ValueError("image inputs require the vision capability")
+        if ModelCapability.VISION in required and not images:
+            raise ValueError("vision capability requires at least one image input")
+        if isinstance(self.image_token_budget, bool) or not isinstance(self.image_token_budget, int) or self.image_token_budget < 0:
+            raise ValueError("image_token_budget must be a non-negative integer")
+        if images and self.image_token_budget < 1:
+            raise ValueError("image inputs require an explicit positive model-specific token budget")
+        if not images and self.image_token_budget != 0:
+            raise ValueError("image_token_budget must be zero when no images are supplied")
+        object.__setattr__(self, "images", images)
         if self.deadline_at is not None:
             if self.deadline_at.tzinfo is None or self.deadline_at.utcoffset() is None:
                 raise ValueError("deadline_at must be timezone-aware")
@@ -452,6 +528,25 @@ class InferenceDispatcher:
         if request.deadline_at is not None and now >= request.deadline_at:
             raise InferenceCancelled("inference deadline has expired")
 
+    @staticmethod
+    def _validate_usage_budget(
+        descriptor: ModelDescriptor,
+        request: InferenceRequest,
+        usage: TokenUsageRecord,
+    ) -> None:
+        input_budget = (
+            request.context.available_input_tokens
+            + request.image_token_budget
+            + request.context.safety_margin_tokens
+        )
+        if usage.input_tokens > input_budget:
+            raise ValueError("provider-reported input usage exceeds the reserved text and image budget")
+        if (
+            usage.input_tokens + usage.output_tokens + request.context.safety_margin_tokens
+            > descriptor.context_window_tokens
+        ):
+            raise ValueError("provider-reported token usage exceeds the model context window")
+
     def dispatch(self, request: InferenceRequest) -> InferenceResponse:
         if not isinstance(request, InferenceRequest):
             raise TypeError("request must be InferenceRequest")
@@ -465,6 +560,7 @@ class InferenceDispatcher:
             raise ValueError("requested output exceeds the model's configured output limit")
         budgeted_window = (
             request.context.available_input_tokens
+            + request.image_token_budget
             + request.context.reserved_output_tokens
             + request.context.safety_margin_tokens
         )
@@ -499,6 +595,7 @@ class InferenceDispatcher:
             raise ValueError("provider usage identity does not match the submitted request")
         if response.usage.output_tokens > request.max_output_tokens:
             raise ValueError("provider-reported output usage exceeds the requested output limit")
+        self._validate_usage_budget(descriptor, request, response.usage)
         if request.structured_output is not None:
             if response.structured_output is None:
                 raise ValueError("provider omitted the requested structured output")
@@ -531,6 +628,8 @@ class InferenceDispatcher:
             raise ValueError("selected model does not advertise streaming")
         if request.structured_output is not None:
             raise ValueError("structured output streaming is not supported")
+        if request.images:
+            raise ValueError("vision streaming is not supported")
         if request.max_output_tokens > descriptor.max_output_tokens:
             raise ValueError("requested output exceeds the model's configured output limit")
         budgeted_window = (
@@ -567,6 +666,7 @@ class InferenceDispatcher:
                         raise ValueError("provider stream usage identity does not match the submitted request")
                     if event.usage.output_tokens > request.max_output_tokens:
                         raise ValueError("provider-reported output usage exceeds the requested output limit")
+                    self._validate_usage_budget(descriptor, request, event.usage)
                     completed = True
                 yield event
             if not completed:
