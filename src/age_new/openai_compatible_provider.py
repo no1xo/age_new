@@ -366,8 +366,6 @@ class OpenAICompatibleProvider:
                             raise ProviderProtocolError("provider stream event must be an object")
                         item_id = item.get("id")
                         if item_id is not None:
-                            if provider_request_ref and provider_request_ref != item_id and not provider_request_ref.startswith("req_"):
-                                raise ProviderProtocolError("provider stream request identifier changed")
                             provider_request_ref = item_id
                         if "usage" in item and item["usage"] is not None:
                             usage_payload = item["usage"]
