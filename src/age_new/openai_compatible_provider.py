@@ -128,8 +128,8 @@ class OpenAICompatibleEndpointProfile:
             raise ValueError("capabilities must contain typed ModelCapability values")
         if len(capabilities) != len(set(capabilities)):
             raise ValueError("capabilities must be unique")
-        if any(item not in {ModelCapability.TEXT_GENERATION, ModelCapability.TOOL_CALLING, ModelCapability.STREAMING} for item in capabilities):
-            raise ValueError("this adapter version supports text_generation, tool_calling and streaming only")
+        if any(item not in {ModelCapability.TEXT_GENERATION, ModelCapability.TOOL_CALLING, ModelCapability.STREAMING, ModelCapability.STRUCTURED_OUTPUT} for item in capabilities):
+            raise ValueError("this adapter version supports text_generation, tool_calling, streaming and structured_output only")
         if ModelCapability.TEXT_GENERATION not in capabilities:
             raise ValueError("text_generation capability is required")
         object.__setattr__(self, "capabilities", capabilities)
@@ -180,6 +180,12 @@ class OpenAICompatibleProvider:
                     "function": {"name": tool.name, "description": tool.description, "parameters": tool.schema()},
                 } for tool in request.tools]
                 body["tool_choice"] = request.tool_choice
+            if request.structured_output is not None:
+                spec = request.structured_output
+                body["response_format"] = {"type": "json_schema", "json_schema": {
+                    "name": spec.name, "description": spec.description,
+                    "strict": True, "schema": spec.schema(),
+                }}
             return body
         body = {
             "model": descriptor.provider_model_ref,
@@ -193,6 +199,12 @@ class OpenAICompatibleProvider:
                 "parameters": tool.schema(), "strict": False,
             } for tool in request.tools]
             body["tool_choice"] = request.tool_choice
+        if request.structured_output is not None:
+            spec = request.structured_output
+            body["text"] = {"format": {
+                "type": "json_schema", "name": spec.name,
+                "description": spec.description, "strict": True, "schema": spec.schema(),
+            }}
         return body
 
     def _parse_response(
@@ -267,6 +279,11 @@ class OpenAICompatibleProvider:
             total_tokens=input_tokens + output_tokens, source=TokenUsageSource.PROVIDER_REPORTED,
             observed_at=now,
         )
+        if request.structured_output is not None:
+            try:
+                request.structured_output.validate_text(output_text)
+            except ValueError:
+                raise ProviderProtocolError("provider structured output does not satisfy the declared JSON Schema") from None
         return InferenceResponse(
             request_ref=request.request_ref, model_id=request.model_id,
             provider_request_ref=provider_request_ref, output_text=output_text,
