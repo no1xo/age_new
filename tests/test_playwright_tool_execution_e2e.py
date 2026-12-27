@@ -29,7 +29,7 @@ from age_new.playwright_browser_provider import PlaywrightBrowserProvider
 from age_new.resource_lease_manager import ResourceLeaseManager, ResourceLeaseRequest
 from age_new.task_assignment import TaskAssignmentService
 from age_new.task_leases import TaskLeaseManager
-from age_new.tool_executor import ToolExecutionContext, ToolExecutor
+from age_new.tool_executor import ToolExecutionContext, ToolExecutionError, ToolExecutor, ToolOperationNotReplayable
 from age_new.tool_registry import ToolRegistry
 
 
@@ -308,11 +308,49 @@ class PlaywrightToolExecutionE2ETests(unittest.TestCase):
                 self.assertEqual(provider._sessions[str(session_id)].page.locator("#status").inner_text(), "submitted")
                 self.assertTrue(submitted.result["evidence_ref"].startswith("browser-observation:"))
 
+                unknown_observation = submitted.result["observation"]
+                unknown_args = {
+                    "session_id": str(session_id),
+                    "expected_revision": unknown_observation["revision"],
+                    "expected_snapshot_hash": unknown_observation["snapshot_hash"],
+                    "target_ref": "slot-5",
+                }
+                unknown_proposal = proposal(
+                    "playwright-e2e-unknown", "browser_click_v1", unknown_args,
+                )
+                original_observe = provider._observe
+
+                def lose_post_action_observation(_session):
+                    raise TimeoutError("simulated observation loss after the browser click")
+
+                provider._observe = lose_post_action_observation
+                try:
+                    with self.assertRaises(ToolExecutionError) as unknown_result:
+                        executor.execute(
+                            unknown_proposal,
+                            observed_context(unknown_observation),
+                            idempotency_key="playwright-e2e-unknown",
+                        )
+                finally:
+                    provider._observe = original_observe
+                self.assertEqual(unknown_result.exception.status.value, "outcome_unknown")
+                self.assertEqual(
+                    provider._sessions[str(session_id)].page.locator("#status").inner_text(),
+                    "unknown-clicked",
+                )
+                with self.assertRaises(ToolOperationNotReplayable):
+                    executor.execute(
+                        unknown_proposal,
+                        observed_context(unknown_observation),
+                        idempotency_key="playwright-e2e-unknown",
+                    )
+
                 with database.transaction() as unit:
                     operations = unit.list_task_operations(task_id)
                     final_resource = unit.get_resource_lease(resource.lease.lease_id)
-                self.assertEqual(len(operations), 5)
-                self.assertTrue(all(item.status.value == "succeeded" for item in operations))
+                self.assertEqual(len(operations), 6)
+                self.assertEqual(sum(item.status.value == "succeeded" for item in operations), 5)
+                self.assertEqual(sum(item.status.value == "outcome_unknown" for item in operations), 1)
                 self.assertTrue(all(item.policy_decision_ref for item in operations))
                 self.assertEqual(final_resource.lease.status.value, "active")
                 for result in (navigation, screenshot, filled, clicked, submitted):

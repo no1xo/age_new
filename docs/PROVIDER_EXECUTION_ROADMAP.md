@@ -222,3 +222,8 @@ The next bounded slice adds `browser_click_v1`, `browser_fill_v1` and `browser_s
 #### Playwright screenshot artifact slice (PR in progress, 2026-12-27)
 
 Adds an approval-required `browser_screenshot_v1` tool. Screenshot bytes are returned as a typed provider artifact, not inline base64. The shared ToolExecutor stores the immutable bytes, registers the object and an exact workspace-scoped `tool_invocation` reference in the SQLite artifact catalog, and includes only the reference ID, SHA-256 URI, media type and byte size in the model-visible result. The E2E test reads the PNG back through `ArtifactReadService.open_verified()` with an exact workspace scope. Downloads and browser crash/recovery remain separate acceptance gates.
+
+
+#### Playwright unknown-outcome boundary (PR in progress, 2026-12-27)
+
+The ToolExecutor E2E now injects a deterministic loss of the post-click browser observation after the page has changed. The durable operation is marked `OUTCOME_UNKNOWN`; a repeated delivery with the same idempotency key is blocked by `ToolOperationNotReplayable` rather than replaying the click. This verifies the no-automatic-retry boundary for an uncertain browser side effect. Browser-process crash recovery and durable browser-session reconstruction remain open; they are not implied by this test.
