@@ -21,7 +21,7 @@ from age_new.domain import (
     AgentId, BrowserSessionId, ExecutionSessionId, PageId, PolicyDecisionId,
     ResourceId, TabId, TaskId,
 )
-from age_new.domain.resource_leases import ResourceKind
+from age_new.domain.resource_leases import CHROMIUM_BROWSER_RESOURCE_ID, ResourceKind
 from age_new.model_registry import ToolDefinition
 from age_new.tool_executor import ToolExecutionNotDispatched
 from age_new.tool_registry import ToolRegistration, ToolRegistry
@@ -36,7 +36,7 @@ _SLOT_REF = re.compile(r"^slot-[1-9][0-9]{0,5}$")
 class AgeWorkBrowserProvider:
     provider_ref = "age-new.age-work-browser"
     provider_version = "1.0.0"
-    resource_kind = ResourceKind.BROWSER_TAB
+    resource_kind = ResourceKind.DESKTOP
 
     def __init__(
         self,
@@ -85,7 +85,7 @@ class AgeWorkBrowserProvider:
             provider_config_digest=self.provider_config_digest,
             capability="browser.click",
             action="browser.click",
-            resource_kind=ResourceKind.BROWSER_TAB,
+            resource_kind=ResourceKind.DESKTOP,
             requires_approval=True,
             result_retention_class="standard",
             side_effect=True,
@@ -100,7 +100,7 @@ class AgeWorkBrowserProvider:
         tab_id = arguments.get("tab_id")
         if not isinstance(tab_id, str) or not _TAB_ID.fullmatch(tab_id):
             raise ValueError("tab_id must be a chrome-tab numeric identifier")
-        return ResourceId(f"age-work-browser-tab:{tab_id}")
+        return CHROMIUM_BROWSER_RESOURCE_ID
 
     def execute(
         self,

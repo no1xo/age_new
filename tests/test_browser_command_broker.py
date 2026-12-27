@@ -58,7 +58,7 @@ class BrowserCommandBrokerTests(unittest.TestCase):
             task_id=TaskId("task-1"), agent_id=AgentId("agent-1"),
             execution_session_id=ExecutionSessionId("execution-1"),
             task_lease_id=LeaseId("task-lease-1"), task_fencing_token=1,
-            resource_id=ResourceId("age-work-browser-tab:" + str(obs.tab_id)),
+            resource_id=ResourceId("chromium-browser"),
             resource_lease_id=ResourceLeaseId("resource-lease-1"), resource_fencing_token=1,
             policy_decision_id=PolicyDecisionId("policy-decision-1"),
             action_kind=BrowserActionKind.CLICK, target_ref="slot-1", arguments={},

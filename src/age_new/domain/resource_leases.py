@@ -32,6 +32,11 @@ class ResourceAccessMode(StrEnum):
     SHARED_READ = "shared_read"
     EXCLUSIVE = "exclusive"
 
+# Shared, workspace-scoped exclusive lock used by Age Work and CUA when either
+# adapter targets a Chromium-family browser. It intentionally serializes all
+# Chromium windows until a trustworthy cross-adapter window identity exists.
+CHROMIUM_BROWSER_RESOURCE_ID = ResourceId("chromium-browser")
+
 
 @dataclass(frozen=True, slots=True)
 class ResourceLease:

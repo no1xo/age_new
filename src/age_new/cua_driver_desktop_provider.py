@@ -19,7 +19,7 @@ from typing import Callable, Mapping
 from uuid import uuid4
 
 from age_new.domain.ids import ExecutionSessionId, ResourceId
-from age_new.domain.resource_leases import ResourceKind
+from age_new.domain.resource_leases import CHROMIUM_BROWSER_RESOURCE_ID, ResourceKind
 from age_new.mcp_client_runtime import MCPClientRuntime
 from age_new.model_registry import ToolDefinition
 from age_new.tool_registry import ToolRegistration, ToolRegistry
@@ -62,6 +62,25 @@ _REQUIRED_REMOTE_TOOLS = {
     "start_session", "end_session", "list_windows", "get_window_state",
     "click", "set_value", "press_key",
 }
+
+_CHROMIUM_BUNDLE_IDS = {
+    "com.google.chrome", "org.chromium.chromium",
+    "com.brave.browser", "com.microsoft.edgemac",
+}
+_CHROMIUM_EXECUTABLE_NAMES = {
+    "chrome", "chrome.exe", "google-chrome", "google-chrome-stable",
+    "googlechrome", "chromium", "chromium-browser",
+    "brave", "brave.exe", "brave-browser", "msedge", "msedge.exe",
+    "microsoft-edge", "microsoft-edge-stable",
+}
+
+
+def _is_chromium_browser_identity(identity: tuple[str, str | None, float]) -> bool:
+    executable, bundle_id, _created_after = identity
+    bundle = bundle_id.casefold() if isinstance(bundle_id, str) else ""
+    executable_name = Path(executable).name.casefold()
+    return bundle in _CHROMIUM_BUNDLE_IDS or executable_name in _CHROMIUM_EXECUTABLE_NAMES
+
 
 
 class CuaDesktopProviderError(RuntimeError):
@@ -440,13 +459,22 @@ class CuaDriverDesktopProvider:
         # The lease identifies the physical native window, not this logical
         # CUA session. Multiple sessions targeting the same PID/window must
         # contend for one exclusive desktop resource.
-        self._sessions[session_id] = _DesktopSession(
-            session_id, execution_session_id, pid, window_id, driver_session,
-            ResourceId(
+        # Age Work controls the user's Chromium tabs while CUA controls the
+        # native desktop window. Both must contend for one workspace-scoped
+        # exclusive lock; until native tab/window identity can be correlated,
+        # the Chromium application resource is intentionally coarse-grained.
+        resource_id = (
+            CHROMIUM_BROWSER_RESOURCE_ID
+            if _is_chromium_browser_identity(current_identity)
+            else ResourceId(
                 "cua-desktop-window:"
                 f"{pid}:{window_id}:"
                 + sha256(json.dumps(current_identity, separators=(",", ":")).encode()).hexdigest()[:16]
-            ),
+            )
+        )
+        self._sessions[session_id] = _DesktopSession(
+            session_id, execution_session_id, pid, window_id, driver_session,
+            resource_id,
         )
         return session_id
 
