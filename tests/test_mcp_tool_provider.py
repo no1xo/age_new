@@ -10,7 +10,7 @@ import unittest
 if importlib.util.find_spec("mcp"):
     from mcp.server import MCPServer
 
-from age_new.domain.ids import OperationId
+from age_new.domain.ids import OperationId, ResourceId
 from age_new.domain.resource_leases import ResourceKind
 from age_new.mcp_client_runtime import MCPClientRuntime
 from age_new.mcp_tool_provider import (
