@@ -62,24 +62,9 @@ Gtk.main()
 )
 class CuaDriverBoundedMcpLinuxTests(unittest.TestCase):
     def test_bounded_mcp_inspects_and_clicks_only_the_approved_window(self):
-        with tempfile.TemporaryDirectory(prefix="age-new-cua-xdg-") as xdg_data_home:
-            applications = Path(xdg_data_home) / "applications"
-            applications.mkdir()
-            (applications / "age-new-cua-fixture.desktop").write_text(
-                "[Desktop Entry]\n"
-                "Type=Application\n"
-                "Name=Age New CUA Fixture\n"
-                "Exec=/usr/bin/python3\n"
-                "StartupWMClass=AgeNewCuaFixture\n",
-                encoding="utf-8",
-            )
-            existing_data_dirs = os.environ.get("XDG_DATA_DIRS", "/usr/local/share:/usr/share")
-            xdg_data_dirs = xdg_data_home + os.pathsep + existing_data_dirs
-            state_path = str(Path(xdg_data_home) / "gtk-state.txt")
-            with patch.dict(os.environ, {
-                "XDG_DATA_DIRS": xdg_data_dirs,
-                "AGE_NEW_CUA_FIXTURE_STATE": state_path,
-            }):
+        with tempfile.TemporaryDirectory(prefix="age-new-cua-test-") as temp_root:
+            state_path = str(Path(temp_root) / "gtk-state.txt")
+            with patch.dict(os.environ, {"AGE_NEW_CUA_FIXTURE_STATE": state_path}):
                 self._run_bounded_fixture(state_path)
 
     def _run_bounded_fixture(self, state_path):
@@ -115,15 +100,6 @@ class CuaDriverBoundedMcpLinuxTests(unittest.TestCase):
             )
             if window is None:
                 try:
-                    raw_apps = provider._runtime.call_tool("list_apps", {}, timeout_seconds=5)
-                    app_listing = {
-                        "is_error": raw_apps.is_error,
-                        "content": str(raw_apps.content)[:3000],
-                        "structured": str(raw_apps.structured_content)[:3000],
-                    }
-                except Exception as error:
-                    app_listing = {"error": type(error).__name__ + ": " + str(error)}
-                try:
                     raw_windows = provider._call(
                         "list_windows", {"pid": app.pid, "on_screen_only": True},
                     )
@@ -141,7 +117,7 @@ class CuaDriverBoundedMcpLinuxTests(unittest.TestCase):
                     "bounded CUA Driver did not discover the allowed GTK window; "
                     f"pid={app.pid}, returncode={app.poll()}, exe={process_executable}, "
                     f"allowlist={provider.allowed_executables}, identity={process_identity}, "
-                    f"apps={app_listing}, windows={raw_windows}"
+                    f"windows={raw_windows}"
                 )
             provider.open_session(
                 execution, pid=app.pid, window_id=window["window_id"], session_id=session_id,
