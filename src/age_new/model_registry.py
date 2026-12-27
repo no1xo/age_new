@@ -186,6 +186,24 @@ class StructuredOutputSpec:
             raise ValueError("structured output schema must have a top-level object type")
         if not isinstance(self.strict, bool):
             raise TypeError("strict must be bool")
+        if self.strict:
+            def validate_strict_objects(node: object) -> None:
+                if isinstance(node, dict):
+                    if node.get("type") == "object" or "properties" in node:
+                        properties = node.get("properties", {})
+                        required = node.get("required", [])
+                        if not isinstance(properties, dict):
+                            raise ValueError("strict object schema properties must be an object")
+                        if not isinstance(required, list) or set(required) != set(properties):
+                            raise ValueError("strict object schemas must require every declared property")
+                        if node.get("additionalProperties") is not False:
+                            raise ValueError("strict object schemas must set additionalProperties to false")
+                    for child in node.values():
+                        validate_strict_objects(child)
+                elif isinstance(node, list):
+                    for child in node:
+                        validate_strict_objects(child)
+            validate_strict_objects(schema)
         canonical = json.dumps(schema, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
         object.__setattr__(self, "schema_json", canonical)
 
