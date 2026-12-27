@@ -49,7 +49,7 @@ These are the baseline boundaries. Implementation must reuse existing Task, Poli
 
 ### Phase 2 — Shared Tool Registry and native tool-call execution
 
-Phase 2 now has two bounded implementation slices in the current branch.
+Phase 2 now has two bounded implementation slices merged into `main` by PRs #181 and #182 (latest merge: `28e51017`). Post-merge GitHub-hosted CI run #856 passed all required jobs; the two broad Context Graph stress jobs were skipped as planned.
 
 - The startup-configured `ToolRegistry` freezes immutable SHA-256 snapshots of tool definitions, tool versions, provider identity/version/configuration digest, capability/action bindings, resource kind, approval and retention metadata, and execution limits. Strict Draft 2020-12 schemas are validated through the optional open-source `tools` extra. Tool argument parsing rejects duplicate JSON keys and non-finite numbers; canonical arguments have a deterministic SHA-256 digest. Side-effecting tools require an exact `ResourceKind`, resource lease scope, and idempotency key.
 - `ToolExecutor` binds a model proposal to a trusted server-supplied principal and live Task/Agent/attempt/session leases. It checks the Task is running, the Task contract grants the capability, and the resource lease exactly matches the provider-derived resource ID, kind, owner, and access mode. It builds the exact `PolicyActionRequest`, authorizes through `PolicyRuntime`, and revalidates the signed decision at the provider boundary.
@@ -57,7 +57,7 @@ Phase 2 now has two bounded implementation slices in the current branch.
 - Duplicate idempotency delivery never invokes the provider again: a completed operation replays its verified result artifact, while prepared/unknown/failed operations are blocked for reconciliation. Side-effect provider exceptions are recorded as `OUTCOME_UNKNOWN`, not retried automatically.
 - Cancellation and deadlines are cooperative: the executor exposes a cancellation check and deadline to the trusted provider and checks both before the boundary and after return. A synchronous provider that ignores these signals cannot be forcibly interrupted by this slice; adapter-level bounded I/O and cancellation remain mandatory. MCP transport and external provider adapters are not implemented by this slice.
 
-This is a local synthetic-provider vertical slice, not evidence of a production browser, CUA, MCP, or remote tool provider. Dedicated GitHub-hosted validation is pending.
+This is a local synthetic-provider vertical slice, not evidence of a production browser, CUA, MCP, or remote tool provider. The executor's dedicated GitHub-hosted tests and the full required post-merge CI are successful. The next Phase 2 work is the provider-neutral tool-result round-trip and bounded native tool-call orchestration; MCP transport remains Phase 3.
 
 **Scope**
 - Implement the minimum canonical Tool Registry and Tool Executor. There is no implemented standalone Capability Registry today: Agent capability references are persisted as identifiers, while principal grants and policy allowlists are enforced by `PolicyRuntime`. The Tool Registry becomes the authoritative catalog for tool identity, version, schema and required capability; do not add a second generic capability subsystem.
