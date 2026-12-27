@@ -101,7 +101,12 @@ class CuaDriverBoundedMcpLinuxTests(unittest.TestCase):
             )
             if window is None:
                 try:
-                    app_listing = provider._call("list_apps", {})
+                    raw_apps = provider._runtime.call_tool("list_apps", {}, timeout_seconds=5)
+                    app_listing = {
+                        "is_error": raw_apps.is_error,
+                        "content": str(raw_apps.content)[:3000],
+                        "structured": str(raw_apps.structured_content)[:3000],
+                    }
                 except Exception as error:
                     app_listing = {"error": type(error).__name__ + ": " + str(error)}
                 try:
