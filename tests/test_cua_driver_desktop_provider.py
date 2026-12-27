@@ -217,8 +217,9 @@ class CuaDriverDesktopProviderTests(unittest.TestCase):
         registry = ToolRegistry()
         self.provider.register_tools(registry)
         snapshot = registry.freeze()
-        self.assertTrue(snapshot.resolve_tool("desktop_click_v1").requires_approval)
-        self.assertEqual(snapshot.resolve_tool("desktop_click_v1").resource_kind, ResourceKind.DESKTOP)
+        for name in ("desktop_click_v1", "desktop_set_value_v1", "desktop_press_key_v1"):
+            self.assertTrue(snapshot.resolve_tool(name).requires_approval)
+            self.assertEqual(snapshot.resolve_tool(name).resource_kind, ResourceKind.DESKTOP)
         self.assertEqual(
             {definition.name for definition in snapshot.definitions},
             {"desktop_inspect_v1", "desktop_click_v1", "desktop_set_value_v1", "desktop_press_key_v1"},
