@@ -59,6 +59,7 @@ class WindowsRawInputMonitor:
             self._reader = threading.Thread(target=self._read, daemon=True)
             self._reader.start()
             deadline = self._clock() + startup_timeout
+            ready = False
             while self._clock() < deadline:
                 try:
                     raw = self._queue.get(timeout=min(0.05, max(0, deadline - self._clock())))
@@ -72,18 +73,35 @@ class WindowsRawInputMonitor:
                     break
                 if parsed.kind == "ready":
                     self._device_count = parsed.device_count
+                    ready = True
                     break
                 if parsed.kind == "error":
                     self._error = "raw_input_registration_failed"
                     break
-            else:
-                self._error = "helper_startup_timeout"
-            if self._error is None and not self._queue.empty():
-                pass
-            elif self._error is None and self._process.poll() is not None:
-                self._error = "helper_process_exited"
+            if not ready and self._error is None:
+                self._error = (
+                    "helper_process_exited"
+                    if self._process.poll() is not None
+                    else "helper_startup_timeout"
+                )
+            if self._error is not None:
+                self._stop_process()
         except Exception:
             self._error = "helper_startup_failed"
+            self._stop_process()
+
+    def _stop_process(self) -> None:
+        if self._process is None:
+            return
+        try:
+            self._process.terminate()
+            self._process.wait(timeout=1)
+        except Exception:
+            try:
+                self._process.kill()
+                self._process.wait(timeout=1)
+            except Exception:
+                pass
 
     @staticmethod
     def _parse(raw: object) -> _Message | None:
@@ -150,16 +168,7 @@ class WindowsRawInputMonitor:
         if self._closed:
             return
         self._closed = True
-        if self._process is not None:
-            try:
-                self._process.terminate()
-                self._process.wait(timeout=1)
-            except Exception:
-                try:
-                    self._process.kill()
-                    self._process.wait(timeout=1)
-                except Exception:
-                    pass
+        self._stop_process()
 
     def __enter__(self):
         return self
@@ -255,24 +264,26 @@ def _helper_main() -> int:
             if item.dwType in (RIM_TYPEMOUSE, RIM_TYPEKEYBOARD)
         )
 
+    device_count = 0
+
     def emit(kind: str) -> None:
-        try:
-            count = count_devices()
-        except OSError:
-            count = 0
-            kind = "error"
-        sys.stdout.write(json.dumps({"type": kind, "device_count": count}) + "\n")
+        sys.stdout.write(json.dumps({"type": kind, "device_count": device_count}) + "\n")
         sys.stdout.flush()
 
     @WNDPROC
     def wndproc(hwnd, message, wparam, lparam):
+        nonlocal device_count
         if message == WM_INPUT:
             # The message itself proves input activity. Do not read RAWINPUT payload.
             emit("activity")
             # Required cleanup for foreground WM_INPUT; does not inject or suppress input.
             return user32.DefWindowProcW(hwnd, message, wparam, lparam)
         if message == WM_INPUT_DEVICE_CHANGE:
-            emit("devices_changed")
+            try:
+                device_count = count_devices()
+                emit("devices_changed")
+            except OSError:
+                emit("error")
             return 0
         if message == WM_CLOSE:
             user32.DestroyWindow(hwnd)
@@ -309,6 +320,12 @@ def _helper_main() -> int:
         emit("error")
         raise error
 
+    try:
+        device_count = count_devices()
+    except OSError:
+        user32.DestroyWindow(hwnd)
+        emit("error")
+        return 6
     emit("ready")
     message = wintypes.MSG()
     while True:
