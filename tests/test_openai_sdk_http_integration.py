@@ -11,7 +11,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from age_new.context_compiler import CompiledContext
 from age_new.domain.ids import ModelId
 from age_new.model_registry import (
-    InferenceRequest, InferenceStreamEventType, ModelCapability, ModelDescriptor, ModelModality,
+    InferenceRequest, InferenceStreamEventType, ModelCapability, ModelDescriptor, ModelModality, StructuredOutputSpec,
 )
 from age_new.openai_compatible_provider import (
     OpenAICompatibleAPI, OpenAICompatibleEndpointProfile,
@@ -91,7 +91,28 @@ class _FixtureHandler(BaseHTTPRequestHandler):
             self.wfile.write(encoded)
             return
 
-        if self.path.endswith("/chat/completions"):
+        if body.get("response_format", {}).get("type") == "json_schema":
+            output_text = '{"answer":"sdk http fixture","confidence":0.97}'
+            if self.path.endswith("/chat/completions"):
+                payload = {
+                    "id": "chat-structured-http-fixture",
+                    "choices": [{"message": {"role": "assistant", "content": output_text}, "finish_reason": "stop"}],
+                    "usage": {"prompt_tokens": 7, "completion_tokens": 5, "total_tokens": 12},
+                }
+            else:
+                payload = {
+                    "id": "responses-structured-http-fixture", "status": "completed",
+                    "output_text": output_text, "output": [],
+                    "usage": {"input_tokens": 8, "output_tokens": 5, "total_tokens": 13},
+                }
+        elif body.get("text", {}).get("format", {}).get("type") == "json_schema":
+            output_text = '{"answer":"sdk http fixture","confidence":0.97}'
+            payload = {
+                "id": "responses-structured-http-fixture", "status": "completed",
+                "output_text": output_text, "output": [],
+                "usage": {"input_tokens": 8, "output_tokens": 5, "total_tokens": 13},
+            }
+        elif self.path.endswith("/chat/completions"):
             payload = {
                 "id": "chatcmpl-local-fixture",
                 "object": "chat.completion",
@@ -260,6 +281,55 @@ class OpenAISDKHTTPIntegrationTests(unittest.TestCase):
         self.assertEqual(events[-1].provider_request_ref, "resp-stream-fixture")
         self.assertEqual(events[-1].usage.total_tokens, 13)
         self.assertTrue(_FixtureHandler.requests[-1]["body"]["stream"])
+
+    def _structured_spec(self):
+        return StructuredOutputSpec.from_schema("fixture_answer", {
+            "type": "object",
+            "properties": {
+                "answer": {"type": "string"},
+                "confidence": {"type": "number", "minimum": 0, "maximum": 1},
+            },
+            "required": ["answer", "confidence"],
+            "additionalProperties": False,
+        })
+
+    def _structured_model(self):
+        return ModelDescriptor(
+            self.model.model_id, self.model.provider_ref, self.model.provider_model_ref,
+            self.model.context_window_tokens, self.model.max_output_tokens, self.model.tokenizer_id,
+            (ModelCapability.TEXT_GENERATION, ModelCapability.STRUCTURED_OUTPUT),
+            self.model.input_modalities, self.model.output_modalities,
+        )
+
+    def _structured_request(self):
+        return InferenceRequest(
+            self.request.request_ref, self.model.model_id, self.context, 128,
+            required_capabilities=(ModelCapability.TEXT_GENERATION, ModelCapability.STRUCTURED_OUTPUT),
+            structured_output=self._structured_spec(),
+        )
+
+    def test_installed_sdk_chat_structured_output_against_local_http_fixture(self):
+        profile = OpenAICompatibleEndpointProfile.from_base_url(
+            self.base_url, OpenAICompatibleAPI.CHAT_COMPLETIONS,
+            capabilities=(ModelCapability.TEXT_GENERATION, ModelCapability.STRUCTURED_OUTPUT),
+        )
+        provider = OpenAISDKProvider("sdk-http-provider", profile)
+        result = provider.generate(self._structured_model(), self._structured_request())
+        sent = _FixtureHandler.requests[-1]["body"]
+        self.assertTrue(sent["response_format"]["json_schema"]["strict"])
+        self.assertEqual(json.loads(result.output_text)["answer"], "sdk http fixture")
+
+    def test_installed_sdk_responses_structured_output_against_local_http_fixture(self):
+        profile = OpenAICompatibleEndpointProfile.from_base_url(
+            self.base_url, OpenAICompatibleAPI.RESPONSES,
+            capabilities=(ModelCapability.TEXT_GENERATION, ModelCapability.STRUCTURED_OUTPUT),
+        )
+        provider = OpenAISDKProvider("sdk-http-provider", profile)
+        result = provider.generate(self._structured_model(), self._structured_request())
+        sent = _FixtureHandler.requests[-1]["body"]
+        self.assertTrue(sent["text"]["format"]["strict"])
+        self.assertEqual(json.loads(result.output_text)["answer"], "sdk http fixture")
+
 
 
 if __name__ == "__main__":
