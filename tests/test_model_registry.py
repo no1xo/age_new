@@ -1,4 +1,5 @@
 import unittest
+import hashlib
 from datetime import datetime, timedelta, timezone
 
 from age_new.context_compiler import CompiledContext
@@ -270,15 +271,21 @@ class ModelRegistryTests(unittest.TestCase):
             "sha256:" + "b" * 64,
         )
         history = ToolCallRound("", (proposal,), (result,))
+        history_text = history.budget_text()
+        compiled_history_context = self.context(
+            input_tokens=11,
+            supplemental_input_tokens=1,
+            supplemental_input_sha256=hashlib.sha256(history_text.encode("utf-8")).hexdigest(),
+        )
         request = InferenceRequest(
-            "request-history", self.model.model_id, self.context(), 20,
+            "request-history", self.model.model_id, compiled_history_context, 20,
             required_capabilities=(ModelCapability.TEXT_GENERATION, ModelCapability.TOOL_CALLING),
             tools=(tool,), tool_history=(history,),
         )
         self.assertEqual(request.tool_history, (history,))
         with self.assertRaises(ValueError):
             InferenceRequest(
-                "request-history-2", self.model.model_id, self.context(), 20,
+                "request-history-2", self.model.model_id, compiled_history_context, 20,
                 required_capabilities=(ModelCapability.TEXT_GENERATION,),
                 tools=(tool,), tool_history=(history,),
             )
