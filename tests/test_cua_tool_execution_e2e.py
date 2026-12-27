@@ -58,7 +58,8 @@ Gtk.main()
     platform.system() == "Linux"
     and bool(os.environ.get("AGE_NEW_CUA_REAL_E2E"))
     and bool(os.environ.get("DISPLAY"))
-    and bool(os.environ.get("AGE_NEW_CUA_DRIVER_BINARY")),
+    and bool(os.environ.get("AGE_NEW_CUA_DRIVER_BINARY"))
+    and bool(os.environ.get("AGE_NEW_CUA_DRIVER_BINARY_SHA256")),
     "requires the verified Cua Driver binary and X11/AT-SPI desktop",
 )
 class CuaToolExecutionE2ETests(unittest.TestCase):
@@ -148,6 +149,7 @@ class CuaToolExecutionE2ETests(unittest.TestCase):
             provider = CuaDriverDesktopProvider(
                 allowed_executables=("/usr/bin/python3",),
                 binary_path=os.environ["AGE_NEW_CUA_DRIVER_BINARY"],
+                expected_binary_sha256=os.environ["AGE_NEW_CUA_DRIVER_BINARY_SHA256"],
                 action_timeout_seconds=20,
             )
             try:
@@ -314,7 +316,7 @@ class CuaToolExecutionE2ETests(unittest.TestCase):
                 approved_actions.add(("click", unknown_digest))
                 original_observe = provider._observe
 
-                def lose_post_action_observation(_session):
+                def lose_post_action_observation(_session, **_kwargs):
                     raise TimeoutError("simulated loss after CUA dispatched the click")
 
                 provider._observe = lose_post_action_observation

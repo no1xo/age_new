@@ -1,7 +1,7 @@
 """Deterministic tests for the locally constrained Cua Driver MCP adapter."""
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
-from importlib.util import find_spec
+from hashlib import sha256
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -85,6 +85,11 @@ class _FakeRuntime:
                     "label": "Password", "role": "text", "value": "do-not-expose",
                     "actions": [], "enabled": True, "is_password": True,
                 },
+                {
+                    "element_index": 3, "element_token": "s1234abcd:99",
+                    "label": "Password reset", "role": "button", "value": "",
+                    "actions": ["click"], "enabled": True, "is_password": True,
+                },
             ]
             return SimpleNamespace(is_error=False, structured_content={
                 "title": "Fixture", "elements": elements,
@@ -123,6 +128,7 @@ class CuaDriverDesktopProviderTests(unittest.TestCase):
             allowed_executables=(sys.executable,),
             runtime_factory=factory,
             binary_path=sys.executable,
+            expected_binary_sha256=sha256(Path(sys.executable).read_bytes()).hexdigest(),
         )
         self.runtime = self.runtime_holder["runtime"]
         self.execution = ExecutionSessionId("cua-provider-test-execution")
@@ -145,15 +151,20 @@ class CuaDriverDesktopProviderTests(unittest.TestCase):
         )
 
     @contextmanager
-    def _guard(self, entered):
+    def _guard(self, entered, revalidate=None):
+        if revalidate is not None:
+            revalidate()
         entered.append(True)
         yield
 
-    @unittest.skipUnless(find_spec("jsonschema") is not None, "install the optional tools extra")
+    @unittest.skipUnless(os.environ.get("AGE_NEW_RUN_TOOL_SCHEMA_TESTS") == "1", "run in the dedicated tools-extra CI job")
     def test_bounded_manifest_and_local_tool_allowlist(self):
         self.assertEqual(self.runtime.args, ["mcp", "--direct", "--legacy-mcp", "--text-only"])
         self.assertEqual(self.runtime.env["CUA_DRIVER_PERMISSION_MODE"], "bounded")
         self.assertEqual(self.runtime.env["CUA_DRIVER_CAPABILITY_MANIFEST_APPROVED"], "1")
+        self.assertEqual(self.runtime.env["CUA_TELEMETRY"], "0")
+        self.assertEqual(self.runtime.env["DO_NOT_TRACK"], "1")
+        self.assertTrue(self.runtime.env["CUA_HOME"].startswith(str(self.provider._tempdir.name)))
         self.assertNotIn("OPENAI_API_KEY", self.runtime.env)
         self.assertNotIn("AWS_SECRET_ACCESS_KEY", self.runtime.env)
         self.assertIn("desktop:\n    display: false", self.runtime.manifest)
@@ -180,15 +191,33 @@ class CuaDriverDesktopProviderTests(unittest.TestCase):
         session_id = self.provider.open_session(
             self.execution, pid=1234, window_id=7, session_id="a" * 32,
         )
+        inspect_entered = []
+        inspect_revalidated = []
         initial = self.provider.execute(
             self._invocation("desktop_inspect_v1", {"session_id": session_id}),
-            before_side_effect=lambda: None,
-            side_effect_guard=lambda: self._guard([]),
+            before_side_effect=lambda: self.fail("inspection must revalidate through its resource guard"),
+            side_effect_guard=lambda: self._guard(inspect_entered, lambda: inspect_revalidated.append(True)),
         )
+        self.assertEqual(inspect_entered, [True])
+        self.assertEqual(inspect_revalidated, [True])
         password = next(item for item in initial["elements"] if item["label"] == "Password")
         self.assertTrue(password["sensitive"])
         self.assertEqual(password["value"], "[REDACTED]")
         self.assertIsNone(password["target_ref"])
+        sensitive_button = next(item for item in initial["elements"] if item["label"] == "Password reset")
+        self.assertTrue(sensitive_button["sensitive"])
+        self.assertIsNone(sensitive_button["target_ref"])
+        with self.assertRaises(PermissionError):
+            self.provider.execute(
+                self._invocation("desktop_click_v1", {
+                    "session_id": session_id,
+                    "expected_revision": initial["revision"],
+                    "expected_snapshot_hash": initial["snapshot_hash"],
+                    "target_ref": "slot-4",
+                }, initial),
+                before_side_effect=lambda: self.fail("sensitive button reached policy boundary"),
+                side_effect_guard=lambda: self.fail("sensitive button entered click guard"),
+            )
 
         target = next(item for item in initial["elements"] if item["label"] == "Increment")
         args = {
@@ -198,17 +227,26 @@ class CuaDriverDesktopProviderTests(unittest.TestCase):
             "target_ref": target["target_ref"],
         }
         entered = []
+        revalidated = []
         result = self.provider.execute(
             self._invocation("desktop_click_v1", args, initial),
-            before_side_effect=lambda: None,
-            side_effect_guard=lambda: self._guard(entered),
+            before_side_effect=lambda: self.fail("click revalidation is owned by the guard"),
+            side_effect_guard=lambda: self._guard(entered, lambda: revalidated.append(True)),
         )
         self.assertEqual(entered, [True])
+        self.assertEqual(revalidated, [True])
         click = next(call for call in self.runtime.calls if call[0] == "click")
         self.assertEqual(click[1]["element_token"], "s1234abcd:2")
         self.assertTrue(result["verified_change"])
         self.assertEqual(result["observation"]["revision"], 2)
         self.assertTrue(any(item["label"] == "Count: 1" for item in result["observation"]["elements"]))
+        second_session = self.provider.open_session(
+            self.execution, pid=1234, window_id=7, session_id="b" * 32,
+        )
+        self.assertEqual(
+            self.provider.resource_id({"session_id": second_session}),
+            self.provider.resource_id({"session_id": session_id}),
+        )
 
         with self.assertRaisesRegex(RuntimeError, "trusted Task context"):
             self.provider.execute(
