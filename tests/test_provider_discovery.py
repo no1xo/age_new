@@ -168,7 +168,7 @@ class ProviderDiscoveryHTTPTests(unittest.TestCase):
         self.assertEqual(self.server.paths, ["/v1/models"])
         self.assertEqual(self.server.auth_headers, ["Bearer test-secret"])
         registry = ModelRegistry()
-        self.assertEqual(registry.list_models(), ())
+        self.assertEqual(registry.list(), ())
 
     def test_official_sdk_provider_uses_same_non_invasive_discovery_contract(self):
         provider = OpenAISDKProvider(
