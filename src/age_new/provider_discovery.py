@@ -24,7 +24,11 @@ class ProviderCapabilityDeclaration:
     tokenizer_id: str
 
     def __post_init__(self) -> None:
-        if self.schema_version != 1:
+        if (
+            isinstance(self.schema_version, bool)
+            or not isinstance(self.schema_version, int)
+            or self.schema_version != 1
+        ):
             raise ValueError("unsupported Age New capability metadata schema version")
         capabilities = tuple(self.capabilities)
         inputs = tuple(self.input_modalities)
@@ -152,6 +156,8 @@ def parse_provider_model_inventory(
 ) -> ProviderModelInventory:
     if isinstance(max_models, bool) or not isinstance(max_models, int) or max_models < 1:
         raise ValueError("max_models must be a positive integer")
+    if not isinstance(payload, bytes):
+        raise TypeError("payload must be bytes")
     try:
         document = json.loads(payload.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError, RecursionError):
