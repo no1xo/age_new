@@ -1,4 +1,5 @@
 import unittest
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 
 from age_new.browser_bridge import (
@@ -57,7 +58,7 @@ class BrowserCommandBrokerTests(unittest.TestCase):
             task_id=TaskId("task-1"), agent_id=AgentId("agent-1"),
             execution_session_id=ExecutionSessionId("execution-1"),
             task_lease_id=LeaseId("task-lease-1"), task_fencing_token=1,
-            resource_id=ResourceId("age-work-browser:" + str(obs.browser_session_id)),
+            resource_id=ResourceId("age-work-browser-tab:" + str(obs.tab_id)),
             resource_lease_id=ResourceLeaseId("resource-lease-1"), resource_fencing_token=1,
             policy_decision_id=PolicyDecisionId("policy-decision-1"),
             action_kind=BrowserActionKind.CLICK, target_ref="slot-1", arguments={},
@@ -85,6 +86,7 @@ class BrowserCommandBrokerTests(unittest.TestCase):
         self.assertEqual(command["operation_id"], "operation-1")
         self.assertEqual(command["task_fencing_token"], 1)
         self.assertEqual(command["policy_decision_id"], "policy-decision-1")
+        self.assertEqual(command["observed_at"], self.now.isoformat())
         self.assertEqual(calls, ["authorized"])
         self.assertEqual(self.broker.state_for("operation-1"), BrowserCommandState.CLAIMED)
 
@@ -102,6 +104,57 @@ class BrowserCommandBrokerTests(unittest.TestCase):
         with self.assertRaises(BrowserCommandNotDispatched):
             self.broker.wait_for_result("operation-1")
         self.assertEqual(self.broker.state_for("operation-1"), BrowserCommandState.NOT_DISPATCHED)
+
+    def test_new_document_session_supersedes_unclaimed_command_for_same_tab(self):
+        self.broker.enqueue(self._request(), self.before, lambda: self.fail("must not authorize"))
+        new_observation = replace(
+            self.before.observation,
+            browser_session_id=BrowserSessionId("e" * 32),
+            page_id=PageId("document-18"),
+            sequence=1,
+            revision=1,
+        )
+        accepted = AcceptedBrowserObservation(
+            new_observation, "event-new-document", self.source_id, self.now + timedelta(milliseconds=1),
+        )
+        self.broker.record_observation(accepted)
+        self.assertEqual(
+            self.broker.state_for("operation-1"), BrowserCommandState.NOT_DISPATCHED,
+        )
+        self.broker.enqueue(
+            self._request(accepted, "operation-2"), accepted, lambda: None,
+        )
+        self.assertEqual(
+            self.broker.state_for("operation-2"), BrowserCommandState.PENDING,
+        )
+
+    def test_new_document_session_after_claim_makes_old_result_unknown_and_keeps_tab_locked(self):
+        self.broker.enqueue(self._request(), self.before, lambda: None)
+        self._poll()
+        new_observation = replace(
+            self.before.observation,
+            browser_session_id=BrowserSessionId("e" * 32),
+            page_id=PageId("document-18"),
+            sequence=1,
+            revision=1,
+        )
+        accepted = AcceptedBrowserObservation(
+            new_observation, "event-new-document", self.source_id, self.now + timedelta(milliseconds=1),
+        )
+        self.broker.record_observation(accepted)
+        result = self.broker.complete(
+            operation_id="operation-1", action_id="action-operation-1",
+            tab_id=str(self.tab_id), browser_session_id=str(self.session_id),
+            page_id=str(self.page_id), dispatch_state="succeeded",
+            observation_event_id="event-new-document",
+        )
+        self.assertEqual(result.state, BrowserCommandState.OUTCOME_UNKNOWN)
+        with self.assertRaises(BrowserCommandOutcomeUnknown):
+            self.broker.wait_for_result("operation-1")
+        with self.assertRaises(BrowserCommandNotDispatched):
+            self.broker.enqueue(
+                self._request(accepted, "operation-2"), accepted, lambda: None,
+            )
 
     def test_context_reset_and_detach_revoke_unclaimed_command(self):
         self.broker.enqueue(self._request(), self.before, lambda: self.fail("must not authorize"))
