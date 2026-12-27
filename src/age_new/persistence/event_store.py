@@ -157,6 +157,29 @@ class EventStore:
         ).fetchone()
         return self._from_row(row) if row is not None else None
 
+    def list_tool_operation_prepared(
+        self,
+        connection: sqlite3.Connection,
+        task_id: TaskId,
+        operation_id: str,
+    ) -> tuple[DomainEvent, ...]:
+        if not isinstance(task_id, TaskId):
+            raise TypeError("task_id must be TaskId")
+        if not isinstance(operation_id, str) or not operation_id.strip():
+            raise ValueError("operation_id must be a non-empty string")
+        rows = connection.execute(
+            """
+            SELECT * FROM events
+            WHERE task_id = ?
+              AND event_type = 'tool.operation_prepared'
+              AND json_extract(payload_json, '$.operation_id') = ?
+            ORDER BY sequence ASC
+            LIMIT 2
+            """,
+            (str(task_id), operation_id),
+        ).fetchall()
+        return tuple(self._from_row(row) for row in rows)
+
     def list_for_task(
         self,
         connection: sqlite3.Connection,

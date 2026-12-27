@@ -2,12 +2,14 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from collections.abc import Mapping
 from datetime import datetime, timezone
 from enum import StrEnum
 import re
 import sqlite3
 
 from age_new.domain.ids import AttemptId, OperationId, TaskId
+from age_new.domain.events import DomainEvent
 
 
 class OperationStatus(StrEnum):
@@ -79,6 +81,59 @@ class OperationRecord:
     updated_at: datetime
     last_event_sequence: int | None = None
     policy_decision_ref: str | None = None
+
+
+class OperationEnvelopeIntegrityError(RuntimeError):
+    """A prepared-operation event is missing or does not match its journal row."""
+
+
+@dataclass(frozen=True, slots=True)
+class OperationExecutionEnvelope:
+    operation: OperationRecord
+    prepared_event: DomainEvent
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.operation, OperationRecord):
+            raise TypeError("operation must be OperationRecord")
+        if not isinstance(self.prepared_event, DomainEvent):
+            raise TypeError("prepared_event must be DomainEvent")
+        if self.prepared_event.event_type != "tool.operation_prepared":
+            raise OperationEnvelopeIntegrityError("operation envelope event has an unexpected type")
+        if self.prepared_event.task_id != self.operation.task_id:
+            raise OperationEnvelopeIntegrityError("operation envelope Task binding does not match the journal")
+        payload = self.prepared_event.payload
+        expected = {
+            "operation_id": str(self.operation.operation_id),
+            "idempotency_key": self.operation.idempotency_key,
+            "arguments_sha256": self.operation.request_hash,
+            "policy_decision_ref": self.operation.policy_decision_ref,
+        }
+        for field_name, expected_value in expected.items():
+            if payload.get(field_name) != expected_value:
+                raise OperationEnvelopeIntegrityError(
+                    "operation envelope does not match journal field: " + field_name
+                )
+        payload_attempt_id = payload.get("attempt_id")
+        if payload_attempt_id is not None and payload_attempt_id != str(self.operation.attempt_id):
+            raise OperationEnvelopeIntegrityError("operation envelope attempt binding does not match journal")
+        tool_name = payload.get("tool_name")
+        tool_version = payload.get("tool_version")
+        if not isinstance(tool_name, str) or not isinstance(tool_version, str):
+            raise OperationEnvelopeIntegrityError("operation envelope is missing tool identity")
+        if self.operation.operation_type != f"tool:{tool_name}@{tool_version}":
+            raise OperationEnvelopeIntegrityError("operation envelope tool identity does not match journal")
+
+    @property
+    def payload(self) -> Mapping[str, object]:
+        return self.prepared_event.payload
+
+    @property
+    def event_id(self) -> str:
+        return str(self.prepared_event.event_id)
+
+    @property
+    def event_sequence(self) -> int:
+        return self.prepared_event.sequence
 
 
 class OperationJournal:

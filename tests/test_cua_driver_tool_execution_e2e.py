@@ -268,19 +268,18 @@ class CuaDriverToolExecutionE2ETests(unittest.TestCase):
                 )
                 with database.transaction() as unit:
                     operations = unit.list_task_operations(task_id)
-                    events = unit.events.list_for_task(unit.connection, task_id)
+                    click_operation = next(
+                        item for item in operations if item.idempotency_key == "cua-e2e-click"
+                    )
+                    execution_envelope = unit.get_operation_execution_envelope(
+                        click_operation.operation_id,
+                    )
                 self.assertEqual(len(operations), 2)
                 self.assertTrue(all(item.status is OperationStatus.SUCCEEDED for item in operations))
-
-                click_operation = next(
-                    item for item in operations if item.idempotency_key == "cua-e2e-click"
-                )
-                prepared = next(
-                    event for event in events
-                    if event.event_type == "tool.operation_prepared"
-                    and event.payload.get("operation_id") == str(click_operation.operation_id)
-                )
-                envelope = prepared.payload
+                self.assertIsNotNone(execution_envelope)
+                self.assertEqual(execution_envelope.operation, click_operation)
+                self.assertLessEqual(execution_envelope.event_sequence, click_operation.last_event_sequence)
+                envelope = execution_envelope.payload
                 click_registration = snapshot.resolve_tool("desktop_click_v1")
                 self.assertEqual(envelope["arguments_sha256"], click_operation.request_hash)
                 self.assertEqual(envelope["provider_ref"], click_registration.provider_ref)
