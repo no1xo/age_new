@@ -95,7 +95,17 @@ class OpenAISDKProvider:
         if self.profile.api is OpenAICompatibleAPI.CHAT_COMPLETIONS:
             kwargs: dict[str, Any] = {
                 "model": descriptor.provider_model_ref,
-                "messages": [{"role": "user", "content": request.context.text}],
+                "messages": [{
+                    "role": "user",
+                    "content": (
+                        [{"type": "text", "text": request.context.text}]
+                        + [{
+                            "type": "image_url",
+                            "image_url": {"url": image.data_url, "detail": image.detail},
+                        } for image in request.images]
+                        if request.images else request.context.text
+                    ),
+                }],
                 "max_tokens": request.max_output_tokens,
                 "stream": False,
                 "timeout": timeout,
