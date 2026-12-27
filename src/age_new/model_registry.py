@@ -252,6 +252,7 @@ class ToolCallProposal:
     call_id: str
     name: str
     arguments_json: str
+    provider_item_ref: str | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.call_id, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", self.call_id):
@@ -275,6 +276,11 @@ class ToolCallProposal:
             ensure_ascii=False, allow_nan=False,
         )
         object.__setattr__(self, "arguments_json", canonical)
+        if self.provider_item_ref is not None and (
+            not isinstance(self.provider_item_ref, str)
+            or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", self.provider_item_ref)
+        ):
+            raise ValueError("provider_item_ref must contain 1-128 safe characters when supplied")
 
 
 class ToolCallResultStatus(StrEnum):
@@ -336,6 +342,7 @@ class ToolCallRound:
     assistant_text: str
     tool_calls: tuple[ToolCallProposal, ...]
     tool_results: tuple[ToolCallResult, ...]
+    provider_request_ref: str | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.assistant_text, str):
@@ -353,6 +360,11 @@ class ToolCallRound:
                 raise ValueError("tool result must match its proposal call ID and name")
         object.__setattr__(self, "tool_calls", calls)
         object.__setattr__(self, "tool_results", results)
+        if self.provider_request_ref is not None and (
+            not isinstance(self.provider_request_ref, str)
+            or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", self.provider_request_ref)
+        ):
+            raise ValueError("provider_request_ref must contain 1-128 safe characters when supplied")
 
     def budget_text(self) -> str:
         """Conservative provider-neutral representation for context token accounting."""
