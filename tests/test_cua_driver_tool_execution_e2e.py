@@ -61,7 +61,7 @@ class CuaDriverToolExecutionE2ETests(unittest.TestCase):
                             ("operation-succeeded", "post-action-observation"),
                         ),
                     ),
-                    permissions=("desktop.inspect", "desktop.click"),
+                    permissions=("desktop.inspect", "desktop.click", "desktop.set_value", "desktop.press_key"),
                 ),
                 workflow_id=WorkflowId("workflow-cua-tool-e2e"),
                 created_at=now,
@@ -152,7 +152,9 @@ class CuaDriverToolExecutionE2ETests(unittest.TestCase):
                 registry = ToolRegistry()
                 provider.register_tools(registry)
                 snapshot = registry.freeze()
-                capabilities = frozenset({"desktop.inspect", "desktop.click"})
+                capabilities = frozenset({
+                    "desktop.inspect", "desktop.click", "desktop.set_value", "desktop.press_key",
+                })
                 principal = PolicyPrincipal(
                     principal_id="cua-tool-e2e-principal",
                     workspace_id=str(workspace_id),
@@ -166,7 +168,7 @@ class CuaDriverToolExecutionE2ETests(unittest.TestCase):
                     return (
                         reference == "test-approval:" + request.arguments_sha256
                         and (request.action, request.arguments_sha256) in approved_actions
-                        and request.capability == "desktop.click"
+                        and request.capability in {"desktop.click", "desktop.set_value", "desktop.press_key"}
                         and request.resource_lease_id == active_resource["lease_id"]
                     )
 
@@ -266,39 +268,130 @@ class CuaDriverToolExecutionE2ETests(unittest.TestCase):
                     sum(name == "click" for name, _ in runtime_holder["runtime"].calls),
                     1,
                 )
+
+                latest = clicked.result["observation"]
+                search_target = next(item for item in latest["elements"] if item["label"] == "Search")
+                typed_value = "search-query-42"
+                set_value_arguments = {
+                    "session_id": session_id,
+                    "expected_revision": latest["revision"],
+                    "expected_snapshot_hash": latest["snapshot_hash"],
+                    "target_ref": search_target["target_ref"],
+                    "value": typed_value,
+                }
+                set_value_proposal = proposal(
+                    "cua-e2e-set-value", "desktop_set_value_v1", set_value_arguments,
+                )
+                set_value_digest = snapshot.arguments_sha256(set_value_proposal)
+                approved_actions.add(("set_value", set_value_digest))
+                set_value_context = ToolExecutionContext(
+                    principal=principal,
+                    task_lease_id=task_lease.lease_id,
+                    task_fencing_token=task_lease.fencing_token,
+                    resource_lease_id=write_lease.lease.lease_id,
+                    resource_fencing_token=write_lease.lease.fencing_token,
+                    approval_reference="test-approval:" + set_value_digest,
+                    observation_id=latest["observation_id"],
+                    observation_version=latest["revision"],
+                    observed_at=datetime.fromisoformat(latest["observed_at"]),
+                )
+                set_value_result = executor.execute(
+                    set_value_proposal, set_value_context, idempotency_key="cua-e2e-set-value",
+                )
+                self.assertEqual(set_value_result.status, OperationStatus.SUCCEEDED)
+                self.assertTrue(set_value_result.result["verified_value"])
+                self.assertNotIn(typed_value, json.dumps(set_value_result.result))
+                redacted_field = next(
+                    item for item in set_value_result.result["observation"]["elements"]
+                    if item["label"] == "Search"
+                )
+                self.assertEqual(redacted_field["value"], "[REDACTED]")
+
+                latest = set_value_result.result["observation"]
+                press_key_arguments = {
+                    "session_id": session_id,
+                    "expected_revision": latest["revision"],
+                    "expected_snapshot_hash": latest["snapshot_hash"],
+                    "target_ref": redacted_field["target_ref"],
+                    "key": "enter",
+                    "modifiers": ["primary"],
+                }
+                press_key_proposal = proposal(
+                    "cua-e2e-press-key", "desktop_press_key_v1", press_key_arguments,
+                )
+                press_key_digest = snapshot.arguments_sha256(press_key_proposal)
+                approved_actions.add(("press_key", press_key_digest))
+                press_key_context = ToolExecutionContext(
+                    principal=principal,
+                    task_lease_id=task_lease.lease_id,
+                    task_fencing_token=task_lease.fencing_token,
+                    resource_lease_id=write_lease.lease.lease_id,
+                    resource_fencing_token=write_lease.lease.fencing_token,
+                    approval_reference="test-approval:" + press_key_digest,
+                    observation_id=latest["observation_id"],
+                    observation_version=latest["revision"],
+                    observed_at=datetime.fromisoformat(latest["observed_at"]),
+                )
+                pressed = executor.execute(
+                    press_key_proposal, press_key_context, idempotency_key="cua-e2e-press-key",
+                )
+                self.assertEqual(pressed.status, OperationStatus.SUCCEEDED)
+                self.assertEqual(pressed.result["driver_effect"], "confirmed")
+                self.assertEqual(
+                    sum(name == "set_value" for name, _ in runtime_holder["runtime"].calls),
+                    1,
+                )
+                self.assertEqual(
+                    sum(name == "press_key" for name, _ in runtime_holder["runtime"].calls),
+                    1,
+                )
+
                 with database.transaction() as unit:
                     operations = unit.list_task_operations(task_id)
-                    click_operation = next(
-                        item for item in operations if item.idempotency_key == "cua-e2e-click"
-                    )
-                    execution_envelope = unit.get_operation_execution_envelope(
-                        click_operation.operation_id,
-                    )
-                self.assertEqual(len(operations), 2)
+                    envelope_operations = {
+                        key: next(item for item in operations if item.idempotency_key == key)
+                        for key in ("cua-e2e-click", "cua-e2e-set-value", "cua-e2e-press-key")
+                    }
+                    execution_envelopes = {
+                        key: unit.get_operation_execution_envelope(operation.operation_id)
+                        for key, operation in envelope_operations.items()
+                    }
+                self.assertEqual(len(operations), 4)
                 self.assertTrue(all(item.status is OperationStatus.SUCCEEDED for item in operations))
-                self.assertIsNotNone(execution_envelope)
-                self.assertEqual(execution_envelope.operation, click_operation)
-                self.assertLessEqual(execution_envelope.event_sequence, click_operation.last_event_sequence)
-                envelope = execution_envelope.payload
-                click_registration = snapshot.resolve_tool("desktop_click_v1")
-                self.assertEqual(envelope["arguments_sha256"], click_operation.request_hash)
-                self.assertEqual(envelope["provider_ref"], click_registration.provider_ref)
-                self.assertEqual(envelope["provider_config_digest"], click_registration.provider_config_digest)
-                self.assertEqual(envelope["capability"], "desktop.click")
-                self.assertEqual(envelope["action"], "click")
-                self.assertEqual(envelope["resource_id"], str(resource_id))
-                self.assertEqual(envelope["resource_kind"], ResourceKind.DESKTOP.value)
-                self.assertEqual(envelope["resource_lease_id"], str(write_lease.lease.lease_id))
-                self.assertEqual(envelope["resource_fencing_token"], write_lease.lease.fencing_token)
-                self.assertEqual(envelope["observation_id"], observation["observation_id"])
-                self.assertEqual(envelope["observation_version"], observation["revision"])
-                self.assertEqual(
-                    envelope["approval_reference_sha256"],
-                    sha256(("test-approval:" + click_digest).encode("utf-8")).hexdigest(),
+
+                expected_envelopes = (
+                    ("cua-e2e-click", "desktop_click_v1", "desktop.click", "click", click_digest, click_context),
+                    ("cua-e2e-set-value", "desktop_set_value_v1", "desktop.set_value", "set_value", set_value_digest, set_value_context),
+                    ("cua-e2e-press-key", "desktop_press_key_v1", "desktop.press_key", "press_key", press_key_digest, press_key_context),
                 )
-                self.assertNotIn("approval_reference", envelope)
-                self.assertNotIn("target_ref", envelope)
-                self.assertNotIn("session_id", envelope)
+                for key, tool_name, capability, action, digest, context in expected_envelopes:
+                    operation = envelope_operations[key]
+                    execution_envelope = execution_envelopes[key]
+                    self.assertIsNotNone(execution_envelope)
+                    self.assertEqual(execution_envelope.operation, operation)
+                    self.assertLessEqual(execution_envelope.event_sequence, operation.last_event_sequence)
+                    envelope = execution_envelope.payload
+                    registration = snapshot.resolve_tool(tool_name)
+                    self.assertEqual(envelope["arguments_sha256"], operation.request_hash)
+                    self.assertEqual(envelope["provider_ref"], registration.provider_ref)
+                    self.assertEqual(envelope["provider_config_digest"], registration.provider_config_digest)
+                    self.assertEqual(envelope["capability"], capability)
+                    self.assertEqual(envelope["action"], action)
+                    self.assertEqual(envelope["resource_id"], str(resource_id))
+                    self.assertEqual(envelope["resource_kind"], ResourceKind.DESKTOP.value)
+                    self.assertEqual(envelope["resource_lease_id"], str(write_lease.lease.lease_id))
+                    self.assertEqual(envelope["resource_fencing_token"], write_lease.lease.fencing_token)
+                    self.assertEqual(envelope["observation_id"], context.observation_id)
+                    self.assertEqual(envelope["observation_version"], context.observation_version)
+                    self.assertEqual(
+                        envelope["approval_reference_sha256"],
+                        sha256(context.approval_reference.encode("utf-8")).hexdigest(),
+                    )
+                    self.assertNotIn("approval_reference", envelope)
+                    self.assertNotIn("target_ref", envelope)
+                    self.assertNotIn("session_id", envelope)
+                    self.assertNotIn("value", envelope)
+                    self.assertNotIn("key", envelope)
             finally:
                 for record in reversed(acquired):
                     resource_manager.release(record.lease.lease_id, record.lease.fencing_token)
