@@ -217,7 +217,7 @@ class PlaywrightBrowserProvider:
         navigate["properties"].update({
             "url": {"type": "string", "minLength": 8, "maxLength": 2048},
             "expected_revision": {"type": "integer", "minimum": 1},
-            "expected_snapshot_hash": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
+            "expected_snapshot_hash": {"type": "string", "minLength": 64, "maxLength": 64},
         })
         navigate["required"].append("url")
         inspect = json.loads(json.dumps(common))
