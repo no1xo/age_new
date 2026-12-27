@@ -480,6 +480,10 @@ class InferenceStreamEvent:
 class ModelProvider(Protocol):
     provider_ref: str
 
+    @property
+    def capabilities(self) -> tuple[ModelCapability, ...]:
+        """Endpoint/provider capabilities available to the routing layer."""
+
     def generate(self, descriptor: ModelDescriptor, request: InferenceRequest) -> InferenceResponse:
         """Submit one inference request and return normalized provider usage."""
 
