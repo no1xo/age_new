@@ -16,6 +16,7 @@ from age_new.domain.events import DomainEvent
 from age_new.domain.ids import ResourceId
 from age_new.domain.resource_leases import ResourceAccessMode, ResourceKind
 from age_new.persistence import SQLiteDatabase
+from age_new.persistence.operation_journal import IdempotencyConflict
 from age_new.policy_runtime import PolicyPrincipal, PolicyRules, PolicyRuntime
 from age_new.resource_lease_manager import ResourceLeaseManager, ResourceLeaseRequest
 from age_new.task_assignment import TaskAssignmentService
@@ -255,6 +256,17 @@ class ToolExecutorTests(unittest.TestCase):
             self.assertTrue(replay.replayed)
             self.assertEqual(replay.result, result.result)
             self.assertEqual(replay.operation_id, result.operation_id)
+            self.assertEqual(provider.calls, 1)
+            self.assertEqual(provider.effects, 1)
+            changed_proposal = ToolCallProposal(
+                "call-tool-1-changed", "workspace_write_v1",
+                '{"path":"result.txt","content":"different payload"}',
+            )
+            with self.assertRaises(IdempotencyConflict):
+                executor.execute(
+                    changed_proposal, context,
+                    idempotency_key="task-tool-call-1",
+                )
             self.assertEqual(provider.calls, 1)
             self.assertEqual(provider.effects, 1)
 
