@@ -29,6 +29,7 @@ from age_new.tool_registry import ToolRegistry
 from age_new.cua_driver_desktop_provider import CuaDriverDesktopProvider
 
 
+@unittest.skipUnless(find_spec("jsonschema") is not None, "install the optional tools extra")
 class CuaDriverToolExecutionE2ETests(unittest.TestCase):
     def test_inspect_and_approved_click_run_through_policy_fencing_and_journal(self):
         with tempfile.TemporaryDirectory() as temporary:
