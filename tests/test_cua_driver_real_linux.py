@@ -25,7 +25,9 @@ window = Gtk.Window(title="Age New CUA Fixture")
 window.set_wmclass("AgeNewCuaFixture", "AgeNewCuaFixture")
 window.set_default_size(360, 160)
 box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
-label = Gtk.Label(label="Count: 0")
+label = Gtk.Entry()
+label.set_text("Count: 0")
+label.set_editable(False)
 button = Gtk.Button(label="Increment")
 state = {"count": 0}
 state_path = os.environ["AGE_NEW_CUA_FIXTURE_STATE"]
@@ -166,16 +168,12 @@ class CuaDriverBoundedMcpLinuxTests(unittest.TestCase):
                 side_effect_guard=lambda: _guard(),
             )
             self.assertEqual(result["action"], "click")
-            self.assertEqual(result["status"], "dispatched")
-            actual_count = Path(state_path).read_text(encoding="utf-8")
-            if result["verified_change"]:
-                self.assertEqual(actual_count, "1", result)
-            else:
-                # GitHub-hosted Xvfb cannot hot-add the uinput pointer that
-                # GTK/XInput2 needs for a true background click. CUA must
-                # report that route as unverifiable, never as a verified click.
-                self.assertEqual(result["driver_effect"], "unverifiable", result)
-                self.assertEqual(actual_count, "0", result)
+            self.assertTrue(result["verified_change"], result)
+            self.assertEqual(Path(state_path).read_text(encoding="utf-8"), "1")
+            self.assertTrue(
+                any("Count: 1" in item["value"] for item in result["observation"]["elements"]),
+                result["observation"]["elements"],
+            )
 
             other = subprocess.Popen(
                 ["/usr/bin/xmessage", "-title", "Unapproved CUA Target", "must remain out of scope"],
