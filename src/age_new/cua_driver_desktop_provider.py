@@ -798,6 +798,11 @@ class CuaDriverDesktopProvider:
                     and after_slot is not None
                     and after_slot["value"] == value
                 )
+                if after_slot is not None:
+                    field_key = (
+                        after_slot["role"].strip().lower(),
+                        after_slot["label"].strip().casefold(),
+                    )
             except Exception:
                 # The remote call may have crossed the side-effect boundary even
                 # when its response is missing. Never persist a possible field value.
@@ -888,6 +893,15 @@ class CuaDriverDesktopProvider:
                 )
                 observed_change = after["snapshot_hash"] != fresh["snapshot_hash"]
                 if redact_target_value:
+                    after_slot = next(
+                        (item for item in after["payload"]["elements"] if item["target_ref"] == target_ref),
+                        None,
+                    )
+                    if after_slot is not None:
+                        field_key = (
+                            after_slot["role"].strip().lower(),
+                            after_slot["label"].strip().casefold(),
+                        )
                     session.redacted_fields.add(field_key)
                 observed = self._observe(
                     session, timeout=self._remaining(invocation), cancelled=invocation.is_cancelled,
