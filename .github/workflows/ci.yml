@@ -261,6 +261,7 @@ jobs:
           BIN="$(find "$RUNNER_TEMP/cua-driver/extracted" -type f -name cua-driver -print -quit)"
           test -n "$BIN" && test -x "$BIN"
           echo "AGE_NEW_CUA_DRIVER_BINARY=$BIN" >> "$GITHUB_ENV"
+          echo "AGE_NEW_CUA_DRIVER_BINARY_SHA256=$(sha256sum "$BIN" | awk '{print $1}')" >> "$GITHUB_ENV"
       - name: Install X11, Openbox, D-Bus and AT-SPI desktop test dependencies
         run: |
           sudo apt-get update
@@ -274,6 +275,7 @@ jobs:
         env:
           PYTHONPATH: src
           AGE_NEW_CUA_REAL_E2E: "1"
+          AGE_NEW_RUN_TOOL_SCHEMA_TESTS: "1"
           GTK_A11Y: "1"
         run: dbus-run-session -- xvfb-run -a sh -c 'openbox >/dev/null 2>&1 & python -m unittest tests.test_cua_driver_desktop_provider tests.test_cua_driver_real_linux -v'
 

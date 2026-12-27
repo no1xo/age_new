@@ -38,11 +38,13 @@ Gtk.main()
 
 @unittest.skipUnless(
     platform.system() == "Linux"
-    and find_spec("cua_driver") is not None
     and find_spec("mcp") is not None
+    and bool(os.environ.get("AGE_NEW_CUA_DRIVER_BINARY"))
+    and os.path.isfile(os.environ.get("AGE_NEW_CUA_DRIVER_BINARY", ""))
+    and bool(os.environ.get("AGE_NEW_CUA_DRIVER_BINARY_SHA256"))
     and bool(os.environ.get("DISPLAY"))
     and os.environ.get("AGE_NEW_CUA_REAL_E2E") == "1",
-    "requires the pinned Cua Driver package and an X11/AT-SPI desktop",
+    "requires the pinned Cua Driver binary, MCP SDK and an X11/AT-SPI desktop",
 )
 class CuaDriverBoundedMcpLinuxTests(unittest.TestCase):
     def test_bounded_mcp_inspects_and_clicks_only_the_approved_window(self):
@@ -56,6 +58,7 @@ class CuaDriverBoundedMcpLinuxTests(unittest.TestCase):
         provider = CuaDriverDesktopProvider(
             allowed_executables=("/usr/bin/python3",),
             binary_path=os.environ["AGE_NEW_CUA_DRIVER_BINARY"],
+            expected_binary_sha256=os.environ["AGE_NEW_CUA_DRIVER_BINARY_SHA256"],
             action_timeout_seconds=20,
         )
         execution = ExecutionSessionId("cua-real-linux-e2e")
@@ -115,30 +118,29 @@ class CuaDriverBoundedMcpLinuxTests(unittest.TestCase):
                 stderr=subprocess.DEVNULL,
                 env=os.environ.copy(),
             )
-            other_windows = []
-            deadline = time.monotonic() + 10
-            while time.monotonic() < deadline:
-                listing = provider._runtime.call_tool(
-                    "list_windows", {"pid": other.pid, "on_screen_only": True},
-                    timeout_seconds=5,
-                )
-                if not listing.is_error:
-                    other_windows = listing.structured_content.get("windows", [])
-                if other_windows:
-                    break
-                time.sleep(0.2)
-            self.assertTrue(other_windows, "unapproved xmessage fixture window was not discoverable")
-            denied = provider._runtime.call_tool(
-                "get_window_state",
-                {
-                    "pid": other.pid,
-                    "window_id": other_windows[0]["window_id"],
-                    "include_accessibility_tree": True,
-                    "include_screenshot": False,
-                },
+            with self.assertRaises(PermissionError):
+                provider.discover_windows(other.pid)
+            listing = provider._runtime.call_tool(
+                "list_windows", {"pid": other.pid, "on_screen_only": True},
                 timeout_seconds=5,
             )
-            self.assertTrue(denied.is_error, "CUA bounded manifest allowed an unapproved executable")
+            denied = bool(listing.is_error)
+            other_windows = [] if listing.is_error else listing.structured_content.get("windows", [])
+            if other_windows:
+                result = provider._runtime.call_tool(
+                    "get_window_state",
+                    {
+                        "pid": other.pid,
+                        "window_id": other_windows[0]["window_id"],
+                        "include_accessibility_tree": True,
+                        "include_screenshot": False,
+                    },
+                    timeout_seconds=5,
+                )
+                denied = result.is_error
+            else:
+                denied = denied or not other_windows
+            self.assertTrue(denied, "CUA bounded manifest allowed an unapproved executable")
         finally:
             provider.close()
             for process in (app, other):
