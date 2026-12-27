@@ -18,6 +18,7 @@ from age_new.domain import (
     PageId, ResourceLeaseId, TabId,
 )
 from age_new.domain.ids import OperationId
+from age_new.domain.resource_leases import ResourceKind
 from age_new.tool_executor import ToolExecutionNotDispatched, ToolInvocation
 from age_new.tool_registry import ToolRegistry
 
@@ -60,7 +61,7 @@ class AgeWorkBrowserProviderTests(unittest.TestCase):
             arguments_sha256=hashlib.sha256(json.dumps(arguments, sort_keys=True).encode()).hexdigest(),
             operation_id=OperationId("operation-age-work-1"),
             task_id="task-21", agent_id="agent-21",
-            resource_id=f"age-work-browser-tab:{self.observation.tab_id}",
+            resource_id="chromium-browser",
             deadline_at=self.now + timedelta(seconds=20), is_cancelled=lambda: False,
             execution_session_id="execution-21", tab_id=str(self.observation.tab_id),
             origin=self.observation.origin.value, observation_id="event-before",
@@ -80,9 +81,14 @@ class AgeWorkBrowserProviderTests(unittest.TestCase):
             snapshot.resolve_tool("age_work_browser_click_v1").capability,
             "browser.click",
         )
+        self.assertEqual(self.provider.resource_kind, ResourceKind.DESKTOP)
+        self.assertEqual(
+            snapshot.resolve_tool("age_work_browser_click_v1").resource_kind,
+            ResourceKind.DESKTOP,
+        )
         self.assertEqual(
             self.provider.resource_id({"tab_id": "chrome-tab-21"}).value,
-            "age-work-browser-tab:chrome-tab-21",
+            "chromium-browser",
         )
         with self.assertRaises(ValueError):
             self.provider.resource_id({"tab_id": "chrome-tab-invalid"})
