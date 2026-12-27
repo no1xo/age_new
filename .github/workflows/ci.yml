@@ -74,11 +74,25 @@ jobs:
         with:
           python-version: "3.11"
       - name: Install the optional official OpenAI SDK extra
-        run: python -m pip install -e ".[openai]"
+        run: python -m pip install -e ".[openai,structured-output]"
       - name: Exercise the installed SDK against a local HTTP fixture
         env:
           PYTHONPATH: src
         run: python -m unittest tests.test_openai_sdk_http_integration -v
+
+  structured-output-validation:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install the optional JSON Schema validation extra
+        run: python -m pip install -e ".[structured-output]"
+      - name: Validate structured output adapters and contracts
+        env:
+          PYTHONPATH: src
+        run: python -m unittest tests.test_openai_structured_output -v
 
   age-work-bridge-integration:
     runs-on: ubuntu-latest

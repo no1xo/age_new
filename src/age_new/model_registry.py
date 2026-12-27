@@ -164,6 +164,71 @@ class ToolDefinition:
 
 
 @dataclass(frozen=True, slots=True)
+class StructuredOutputSpec:
+    """Provider-neutral strict JSON Schema response contract."""
+
+    name: str
+    schema_json: str
+    strict: bool = True
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.name, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", self.name):
+            raise ValueError("structured output name must contain 1-64 safe characters")
+        if not isinstance(self.schema_json, str):
+            raise TypeError("schema_json must be a JSON string")
+        if len(self.schema_json.encode("utf-8")) > 65536:
+            raise ValueError("structured output schema exceeds 64 KiB")
+        try:
+            schema = json.loads(self.schema_json)
+        except json.JSONDecodeError:
+            raise ValueError("structured output schema must be valid JSON") from None
+        if not isinstance(schema, dict) or schema.get("type") != "object":
+            raise ValueError("structured output schema must have a top-level object type")
+        if not isinstance(self.strict, bool):
+            raise TypeError("strict must be bool")
+        if self.strict:
+            def validate_strict_objects(node: object, depth: int = 0) -> None:
+                if depth > 64:
+                    raise ValueError("structured output schema exceeds the maximum nesting depth")
+                if isinstance(node, dict):
+                    if node.get("type") == "object" or "properties" in node:
+                        properties = node.get("properties", {})
+                        required = node.get("required", [])
+                        if not isinstance(properties, dict):
+                            raise ValueError("strict object schema properties must be an object")
+                        if (
+                            not isinstance(required, list)
+                            or any(not isinstance(item, str) for item in required)
+                            or len(required) != len(set(required))
+                            or set(required) != set(properties)
+                        ):
+                            raise ValueError("strict object schemas must require every declared property")
+                        if node.get("additionalProperties") is not False:
+                            raise ValueError("strict object schemas must set additionalProperties to false")
+                    for child in node.values():
+                        validate_strict_objects(child, depth + 1)
+                elif isinstance(node, list):
+                    for child in node:
+                        validate_strict_objects(child, depth + 1)
+            validate_strict_objects(schema)
+        canonical = json.dumps(schema, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+        object.__setattr__(self, "schema_json", canonical)
+
+    @classmethod
+    def from_schema(cls, name: str, schema: dict, *, strict: bool = True) -> "StructuredOutputSpec":
+        if not isinstance(schema, dict):
+            raise TypeError("schema must be a JSON object")
+        return cls(
+            name=name,
+            schema_json=json.dumps(schema, sort_keys=True, separators=(",", ":"), ensure_ascii=False),
+            strict=strict,
+        )
+
+    def schema(self) -> dict:
+        return json.loads(self.schema_json)
+
+
+@dataclass(frozen=True, slots=True)
 class ToolCallProposal:
     """Untrusted model proposal. It is data only and must never execute in a provider."""
 
@@ -199,6 +264,7 @@ class InferenceRequest:
     cancellation_token: CancellationToken | None = None
     tools: tuple[ToolDefinition, ...] = ()
     tool_choice: str = "auto"
+    structured_output: StructuredOutputSpec | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.request_ref, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", self.request_ref):
@@ -229,6 +295,14 @@ class InferenceRequest:
         if self.tool_choice == "required" and not tools:
             raise ValueError("required tool choice needs at least one tool")
         object.__setattr__(self, "tools", tools)
+        if self.structured_output is not None and not isinstance(self.structured_output, StructuredOutputSpec):
+            raise TypeError("structured_output must be StructuredOutputSpec or None")
+        if self.structured_output is not None and ModelCapability.STRUCTURED_OUTPUT not in required:
+            raise ValueError("structured output declarations require the structured_output capability")
+        if ModelCapability.STRUCTURED_OUTPUT in required and self.structured_output is None:
+            raise ValueError("structured_output capability requires a response schema")
+        if self.structured_output is not None and tools:
+            raise ValueError("structured output and tool declarations cannot be combined")
         if self.deadline_at is not None:
             if self.deadline_at.tzinfo is None or self.deadline_at.utcoffset() is None:
                 raise ValueError("deadline_at must be timezone-aware")
@@ -247,6 +321,7 @@ class InferenceResponse:
     usage: TokenUsageRecord
     received_at: datetime
     tool_calls: tuple[ToolCallProposal, ...] = ()
+    structured_output: dict | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.request_ref, str) or not self.request_ref.strip():
@@ -267,6 +342,8 @@ class InferenceResponse:
         if not self.output_text and not tool_calls:
             raise ValueError("inference response must contain text or at least one tool-call proposal")
         object.__setattr__(self, "tool_calls", tool_calls)
+        if self.structured_output is not None and not isinstance(self.structured_output, dict):
+            raise TypeError("structured_output must be a JSON object or None")
         if not isinstance(self.usage, TokenUsageRecord):
             raise TypeError("usage must be TokenUsageRecord")
         if self.usage.source is not TokenUsageSource.PROVIDER_REPORTED:
@@ -395,6 +472,9 @@ class InferenceDispatcher:
             raise ValueError("compiled context budget exceeds the selected model context window")
         if request.context.tokenizer_id != descriptor.tokenizer_id:
             raise ValueError("compiled context tokenizer does not match the selected model configuration")
+        if request.structured_output is not None:
+            from age_new.structured_output import validate_schema
+            validate_schema(request.structured_output)
         provider = self.providers.resolve(descriptor.provider_ref)
         if self.circuit_breaker is not None:
             self.circuit_breaker.before_call(descriptor.provider_ref)
@@ -419,6 +499,13 @@ class InferenceDispatcher:
             raise ValueError("provider usage identity does not match the submitted request")
         if response.usage.output_tokens > request.max_output_tokens:
             raise ValueError("provider-reported output usage exceeds the requested output limit")
+        if request.structured_output is not None:
+            if response.structured_output is None:
+                raise ValueError("provider omitted the requested structured output")
+            from age_new.structured_output import validate_instance
+            validate_instance(response.structured_output, request.structured_output)
+        elif response.structured_output is not None:
+            raise ValueError("provider returned structured output when none was requested")
         declared_tool_names = {tool.name for tool in request.tools}
         if response.tool_calls and not request.tools:
             raise ValueError("provider returned tool calls when none were declared")
@@ -442,6 +529,8 @@ class InferenceDispatcher:
             raise ValueError("selected model does not satisfy required capabilities")
         if ModelCapability.STREAMING not in descriptor.capabilities:
             raise ValueError("selected model does not advertise streaming")
+        if request.structured_output is not None:
+            raise ValueError("structured output streaming is not supported")
         if request.max_output_tokens > descriptor.max_output_tokens:
             raise ValueError("requested output exceeds the model's configured output limit")
         budgeted_window = (

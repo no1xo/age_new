@@ -11,3 +11,4 @@ requires-python = ">=3.11"
 [project.optional-dependencies]
 tiktoken = ["tiktoken>=0.7,<1"]
 openai = ["openai>=1.66,<3"]
+structured-output = ["jsonschema>=4.23,<5"]

@@ -128,8 +128,8 @@ class OpenAICompatibleEndpointProfile:
             raise ValueError("capabilities must contain typed ModelCapability values")
         if len(capabilities) != len(set(capabilities)):
             raise ValueError("capabilities must be unique")
-        if any(item not in {ModelCapability.TEXT_GENERATION, ModelCapability.TOOL_CALLING, ModelCapability.STREAMING} for item in capabilities):
-            raise ValueError("this adapter version supports text_generation, tool_calling and streaming only")
+        if any(item not in {ModelCapability.TEXT_GENERATION, ModelCapability.TOOL_CALLING, ModelCapability.STREAMING, ModelCapability.STRUCTURED_OUTPUT} for item in capabilities):
+            raise ValueError("this adapter version supports text_generation, tool_calling, streaming and structured_output only")
         if ModelCapability.TEXT_GENERATION not in capabilities:
             raise ValueError("text_generation capability is required")
         object.__setattr__(self, "capabilities", capabilities)
@@ -142,10 +142,10 @@ class OpenAICompatibleEndpointProfile:
 
 
 class OpenAICompatibleProvider:
-    """Bounded OpenAI-compatible inference provider for text and SSE streaming.
+    """Bounded OpenAI-compatible provider for text, JSON Schema output and SSE streaming.
 
-    Native tool calls remain inert proposals; streaming tool calls, vision and
-    structured output are deliberately unsupported in this adapter version.
+    Native tool calls remain inert proposals; streaming tool calls and vision
+    are deliberately unsupported in this adapter version.
     """
 
     def __init__(self, provider_ref: str, profile: OpenAICompatibleEndpointProfile) -> None:
@@ -174,6 +174,12 @@ class OpenAICompatibleProvider:
                 "max_tokens": request.max_output_tokens,
                 "stream": False,
             }
+            if request.structured_output is not None:
+                spec = request.structured_output
+                body["response_format"] = {
+                    "type": "json_schema",
+                    "json_schema": {"name": spec.name, "strict": spec.strict, "schema": spec.schema()},
+                }
             if request.tools:
                 body["tools"] = [{
                     "type": "function",
@@ -187,6 +193,11 @@ class OpenAICompatibleProvider:
             "max_output_tokens": request.max_output_tokens,
             "stream": False,
         }
+        if request.structured_output is not None:
+            spec = request.structured_output
+            body["text"] = {
+                "format": {"type": "json_schema", "name": spec.name, "strict": spec.strict, "schema": spec.schema()},
+            }
         if request.tools:
             body["tools"] = [{
                 "type": "function", "name": tool.name, "description": tool.description,
@@ -250,6 +261,21 @@ class OpenAICompatibleProvider:
             raise
         except (KeyError, TypeError, ValueError):
             raise ProviderProtocolError("provider response is missing required fields or contains invalid tool calls") from None
+        structured_output = None
+        if request.structured_output is not None:
+            try:
+                if len(output_text.encode("utf-8")) > self.profile.max_response_bytes:
+                    raise ProviderProtocolError("provider structured output exceeds configured size limit")
+                structured_output = json.loads(output_text)
+            except (TypeError, json.JSONDecodeError, RecursionError):
+                raise ProviderProtocolError("provider structured output is not valid JSON") from None
+            if not isinstance(structured_output, dict):
+                raise ProviderProtocolError("provider structured output must be a JSON object")
+            from age_new.structured_output import StructuredOutputValidationError, validate_instance
+            try:
+                validate_instance(structured_output, request.structured_output)
+            except StructuredOutputValidationError:
+                raise ProviderProtocolError("provider structured output violates the declared JSON Schema") from None
         if tool_calls and not request.tools:
             raise ProviderProtocolError("provider returned tool calls when none were declared")
         declared = {tool.name for tool in request.tools}
@@ -271,7 +297,7 @@ class OpenAICompatibleProvider:
             request_ref=request.request_ref, model_id=request.model_id,
             provider_request_ref=provider_request_ref, output_text=output_text,
             finish_reason=finish_reason, usage=record, received_at=now,
-            tool_calls=tuple(tool_calls),
+            tool_calls=tuple(tool_calls), structured_output=structured_output,
         )
 
 
@@ -324,6 +350,8 @@ class OpenAICompatibleProvider:
             raise UnsupportedProviderCapability("endpoint profile does not support the requested capability")
         if request.tools:
             raise UnsupportedProviderCapability("streaming tool-call proposals are not supported")
+        if request.structured_output is not None:
+            raise UnsupportedProviderCapability("structured output streaming is not supported")
         if request.max_output_tokens > descriptor.max_output_tokens:
             raise ValueError("requested output exceeds the model descriptor limit")
         self._check_stream_liveness(request)
@@ -484,6 +512,11 @@ class OpenAICompatibleProvider:
             raise ValueError("model descriptor provider_ref does not match this adapter")
         if request.max_output_tokens > descriptor.max_output_tokens:
             raise ValueError("requested output exceeds the model descriptor limit")
+        if request.structured_output is not None:
+            if ModelCapability.STRUCTURED_OUTPUT not in descriptor.capabilities:
+                raise UnsupportedProviderCapability("model descriptor does not advertise structured output")
+            from age_new.structured_output import validate_schema
+            validate_schema(request.structured_output)
         if request.cancellation_token is not None:
             request.cancellation_token.raise_if_cancelled()
         now = datetime.now(timezone.utc)
