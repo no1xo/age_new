@@ -469,6 +469,10 @@ class CuaDriverDesktopProvider:
                 )
         if invocation.tool_name == "desktop_click_v1":
             return self._click(invocation, session, side_effect_guard)
+        if invocation.tool_name == "desktop_set_value_v1":
+            return self._set_value(invocation, session, side_effect_guard)
+        if invocation.tool_name == "desktop_press_key_v1":
+            return self._press_key(invocation, session, side_effect_guard)
         raise ValueError("unsupported Cua Driver desktop tool")
 
     def register_tools(self, registry: ToolRegistry) -> None:
@@ -490,9 +494,45 @@ class CuaDriverDesktopProvider:
             "required": ["session_id", "expected_revision", "expected_snapshot_hash", "target_ref"],
             "additionalProperties": False,
         }
+        set_value = {
+            "type": "object",
+            "properties": {
+                "session_id": {"type": "string", "minLength": 32, "maxLength": 32},
+                "expected_revision": {"type": "integer", "minimum": 1},
+                "expected_snapshot_hash": {"type": "string", "minLength": 64, "maxLength": 64},
+                "target_ref": {"type": "string", "minLength": 6, "maxLength": 16},
+                "value": {"type": "string", "maxLength": 4096},
+            },
+            "required": ["session_id", "expected_revision", "expected_snapshot_hash", "target_ref", "value"],
+            "additionalProperties": False,
+        }
+        press_key = {
+            "type": "object",
+            "properties": {
+                "session_id": {"type": "string", "minLength": 32, "maxLength": 32},
+                "expected_revision": {"type": "integer", "minimum": 1},
+                "expected_snapshot_hash": {"type": "string", "minLength": 64, "maxLength": 64},
+                "target_ref": {"type": "string", "minLength": 6, "maxLength": 16},
+                "key": {
+                    "type": "string",
+                    "pattern": _KEY_NAME_PATTERN.pattern,
+                    "maxLength": 12,
+                },
+                "modifiers": {
+                    "type": "array",
+                    "items": {"type": "string", "enum": ["primary", "shift"]},
+                    "maxItems": 2,
+                    "uniqueItems": True,
+                },
+            },
+            "required": ["session_id", "expected_revision", "expected_snapshot_hash", "target_ref", "key"],
+            "additionalProperties": False,
+        }
         for name, schema, capability, action, side_effect, approval in (
             ("desktop_inspect_v1", inspect, "desktop.inspect", "inspect", False, False),
             ("desktop_click_v1", click, "desktop.click", "click", True, True),
+            ("desktop_set_value_v1", set_value, "desktop.set_value", "set_value", True, True),
+            ("desktop_press_key_v1", press_key, "desktop.press_key", "press_key", True, True),
         ):
             registry.register_tool(ToolRegistration(
                 definition=ToolDefinition.from_schema(name, schema),
