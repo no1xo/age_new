@@ -9,6 +9,7 @@ from age_new.context_compiler import CompiledContext
 from age_new.domain.ids import ModelId
 from age_new.model_registry import (
     InferenceRequest, InferenceStreamEventType, ModelCapability, ModelDescriptor, ModelModality,
+    ToolCallProposal, ToolCallResult, ToolCallRound, ToolDefinition,
 )
 from age_new.openai_compatible_provider import (
     OpenAICompatibleAPI, OpenAICompatibleEndpointProfile,
@@ -86,6 +87,62 @@ class OpenAICompatibleProviderTests(unittest.TestCase):
             **kwargs,
         )
         return OpenAICompatibleProvider("openai-local", profile)
+
+    def _tool_history_request(self):
+        tool = ToolDefinition.from_schema(
+            "lookup", {
+                "type": "object", "properties": {"key": {"type": "string"}},
+                "required": ["key"], "additionalProperties": False,
+            },
+        )
+        proposal = ToolCallProposal("call-history-1", "lookup", '{"key":"alpha"}')
+        result_ref = "sha256:" + "a" * 64
+        result = ToolCallResult(
+            proposal.call_id, proposal.name,
+            json.dumps({"result": {"value": 7}, "result_ref": result_ref}),
+            result_ref,
+        )
+        history = ToolCallRound("Calling lookup.", (proposal,), (result,))
+        return InferenceRequest(
+            "request-history", self.model.model_id, self.context, 128,
+            required_capabilities=(ModelCapability.TEXT_GENERATION, ModelCapability.TOOL_CALLING),
+            tools=(tool,), tool_history=(history,),
+        )
+
+    def test_chat_completions_serializes_correlated_tool_history(self):
+        provider = self.provider(capabilities=(
+            ModelCapability.TEXT_GENERATION, ModelCapability.TOOL_CALLING,
+        ))
+        payload = provider._request_payload(self.model, self._tool_history_request())
+        self.assertEqual(payload["messages"][1]["role"], "assistant")
+        self.assertEqual(payload["messages"][1]["content"], "Calling lookup.")
+        self.assertEqual(
+            payload["messages"][1]["tool_calls"][0],
+            {
+                "id": "call-history-1",
+                "type": "function",
+                "function": {"name": "lookup", "arguments": '{"key":"alpha"}'},
+            },
+        )
+        self.assertEqual(payload["messages"][2]["role"], "tool")
+        self.assertEqual(payload["messages"][2]["tool_call_id"], "call-history-1")
+        self.assertIn('"result_ref":"sha256:' + "a" * 64, payload["messages"][2]["content"])
+
+    def test_responses_api_serializes_function_call_and_correlated_output(self):
+        provider = self.provider(
+            api=OpenAICompatibleAPI.RESPONSES,
+            endpoint_url=self.url.replace("/chat/completions", "/responses"),
+            capabilities=(ModelCapability.TEXT_GENERATION, ModelCapability.TOOL_CALLING),
+        )
+        payload = provider._request_payload(self.model, self._tool_history_request())
+        self.assertEqual(payload["input"][0], {"role": "user", "content": self.context.text})
+        self.assertEqual(payload["input"][1]["type"], "assistant")
+        self.assertEqual(payload["input"][2]["type"], "function_call")
+        self.assertEqual(payload["input"][2]["call_id"], "call-history-1")
+        self.assertEqual(payload["input"][2]["arguments"], '{"key":"alpha"}')
+        self.assertEqual(payload["input"][3]["type"], "function_call_output")
+        self.assertEqual(payload["input"][3]["call_id"], "call-history-1")
+        self.assertIn('"result_ref":"sha256:' + "a" * 64, payload["input"][3]["output"])
 
     def test_chat_completions_maps_request_and_normalizes_provider_usage(self):
         self.server.response_body = json.dumps({
