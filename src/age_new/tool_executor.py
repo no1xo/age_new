@@ -22,6 +22,7 @@ from age_new.model_registry import ToolCallProposal
 from age_new.persistence.artifact_catalog import ArtifactObjectState
 from age_new.persistence.database import SQLiteDatabase
 from age_new.persistence.operation_journal import (
+    IdempotencyConflict,
     OperationIntent,
     OperationRecord,
     OperationStatus,
@@ -275,31 +276,62 @@ class ToolExecutor:
             created_at=now,
             policy_decision_ref=decision.decision_id,
         )
+        operation_type = intent.operation_type
         with self.database.transaction() as unit:
-            prepared_event = DomainEvent.now(
-                event_type="tool.operation_prepared",
-                sequence=unit.next_task_event_sequence(task_lease.task_id),
-                payload={
-                    "call_id": proposal.call_id,
-                    "tool_name": registration.definition.name,
-                    "tool_version": registration.version,
-                    "provider_ref": registration.provider_ref,
-                    "provider_version": registration.provider_version,
-                    "arguments_sha256": arguments_digest,
-                    "policy_decision_ref": decision.decision_id,
-                },
-                workspace_id=workspace_id,
-                task_id=task_lease.task_id,
-                agent_id=task_lease.agent_id,
-                execution_session_id=task_lease.execution_session_id,
+            existing = next(
+                (
+                    item for item in unit.list_task_operations(task_lease.task_id)
+                    if item.idempotency_key == idempotency_key
+                ),
+                None,
             )
-            operation, created = unit.prepare_operation(
-                intent,
-                prepared_event,
-                lease_id=task_lease.lease_id,
-                fencing_token=task_lease.fencing_token,
-                lease_now=now,
-            )
+            if existing is not None:
+                self._validate_existing_identity(
+                    existing, operation_type, arguments_digest,
+                )
+                operation, created = existing, False
+            else:
+                prepared_event = DomainEvent.now(
+                    event_type="tool.operation_prepared",
+                    sequence=unit.next_task_event_sequence(task_lease.task_id),
+                    payload={
+                        "call_id": proposal.call_id,
+                        "tool_name": registration.definition.name,
+                        "tool_version": registration.version,
+                        "provider_ref": registration.provider_ref,
+                        "provider_version": registration.provider_version,
+                        "arguments_sha256": arguments_digest,
+                        "policy_decision_ref": decision.decision_id,
+                    },
+                    workspace_id=workspace_id,
+                    task_id=task_lease.task_id,
+                    agent_id=task_lease.agent_id,
+                    execution_session_id=task_lease.execution_session_id,
+                )
+                try:
+                    operation, created = unit.prepare_operation(
+                        intent,
+                        prepared_event,
+                        lease_id=task_lease.lease_id,
+                        fencing_token=task_lease.fencing_token,
+                        lease_now=now,
+                    )
+                except IdempotencyConflict:
+                    # A concurrent delivery may have prepared the same key
+                    # after our lookup. Re-read it and never invoke twice.
+                    existing = next(
+                        (
+                            item for item in unit.list_task_operations(task_lease.task_id)
+                            if item.idempotency_key == idempotency_key
+                        ),
+                        None,
+                    )
+                    if existing is None:
+                        raise
+                    self._validate_existing_identity(
+                        existing, operation_type, arguments_digest,
+                    )
+                    operation, created = existing, False
         if not created:
             return self._replay_or_block(operation, proposal, registration)
 
@@ -454,6 +486,20 @@ class ToolExecutor:
                 # completion itself cannot be committed.
                 pass
             raise ToolExecutionError(operation.operation_id, status) from None
+
+    @staticmethod
+    def _validate_existing_identity(
+        operation: OperationRecord,
+        operation_type: str,
+        arguments_digest: str,
+    ) -> None:
+        if (
+            operation.operation_type != operation_type
+            or operation.request_hash != arguments_digest
+        ):
+            raise IdempotencyConflict(
+                "idempotency key was previously used for a different tool request"
+            )
 
     def _complete_failure(
         self,
