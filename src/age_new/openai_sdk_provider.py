@@ -22,7 +22,7 @@ from age_new.model_registry import (
 )
 from age_new.provider_discovery import ProviderModelInventory
 from age_new.openai_tool_history import (
-    chat_completion_history_messages, responses_api_history_items,
+    chat_completion_history_messages, responses_api_followup_items,
 )
 from age_new.openai_compatible_provider import (
     OpenAICompatibleAPI,
@@ -134,7 +134,18 @@ class OpenAISDKProvider:
                 } for tool in request.tools]
                 kwargs["tool_choice"] = request.tool_choice
             return self.client.chat.completions.create(**kwargs)
-        if request.images:
+        previous_response_id = None
+        if request.tool_history:
+            if not self.profile.supports_previous_response_id:
+                raise UnsupportedProviderCapability(
+                    "Responses API tool history requires explicitly enabled previous_response_id support"
+                )
+            latest_round = request.tool_history[-1]
+            if not latest_round.provider_request_ref:
+                raise ProviderProtocolError("Responses API tool history is missing the exact prior response ID")
+            previous_response_id = latest_round.provider_request_ref
+            input_items = responses_api_followup_items(latest_round)
+        elif request.images:
             input_items = [{
                 "role": "user",
                 "content": (
@@ -144,12 +155,8 @@ class OpenAISDKProvider:
                     } for image in request.images]
                 ),
             }]
-        elif request.tool_history:
-            input_items = [{"role": "user", "content": request.context.text}]
         else:
             input_items = request.context.text
-        if isinstance(input_items, list):
-            input_items.extend(responses_api_history_items(request.tool_history))
         kwargs = {
             "model": descriptor.provider_model_ref,
             "input": input_items,
@@ -157,6 +164,8 @@ class OpenAISDKProvider:
             "stream": False,
             "timeout": timeout,
         }
+        if previous_response_id is not None:
+            kwargs["previous_response_id"] = previous_response_id
         if request.structured_output is not None:
             spec = request.structured_output
             kwargs["text"] = {
