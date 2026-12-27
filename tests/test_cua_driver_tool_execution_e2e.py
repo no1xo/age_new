@@ -4,7 +4,6 @@ from hashlib import sha256
 from importlib.util import find_spec
 import json
 import os
-from hashlib import sha256
 import sys
 import tempfile
 from pathlib import Path
@@ -15,21 +14,40 @@ from tests.test_cua_driver_desktop_provider import _FakeRuntime
 from age_new.agent_runtime import AgentRuntime
 from age_new.artifacts import LocalFilesystemArtifactStorage
 from age_new.domain import (
-    AcceptanceCriterion, AttemptId, ConversationId, ExecutionSessionId,
-    Task, TaskContract, TaskId, TaskState, TabId, WorkflowId, WorkspaceId,
+    AcceptanceCriterion, AgentState, AttemptId, ConversationId,
+    CriterionVerification, ExecutionSessionId, Task, TaskContract, TaskId,
+    TaskState, TabId, VerificationStatus, WorkflowId, WorkspaceId,
 )
+from age_new.domain.contexts import ContextAssembly
+from age_new.domain.graph import ScopeRef, ScopeType
+from age_new.domain.ids import ContextAssemblyId, ContextQueryId, ModelId
 from age_new.domain.events import DomainEvent
 from age_new.domain.resource_leases import ResourceAccessMode, ResourceKind
-from age_new.model_registry import ToolCallProposal
+from age_new.model_registry import (
+    InferenceDispatcher, InferenceRequest, InferenceResponse, ModelCapability,
+    ModelDescriptor, ModelModality, ModelRegistry, ProviderRegistry, ToolCallProposal,
+)
+from age_new.native_tool_calls import NativeToolCallCoordinator
 from age_new.persistence import SQLiteDatabase
 from age_new.persistence.operation_journal import OperationStatus
 from age_new.policy_runtime import PolicyPrincipal, PolicyRules, PolicyRuntime
 from age_new.resource_lease_manager import ResourceLeaseManager, ResourceLeaseRequest
 from age_new.task_assignment import TaskAssignmentService
 from age_new.task_leases import TaskLeaseManager
+from age_new.task_supervisor import TaskSupervisor
+from age_new.context_compiler import (
+    ContextBudget, ContextCompilationRequest, ContextCompiler, ContextLayer,
+    ContextSegment, TokenCount,
+)
+from age_new.token_usage import TokenUsageRecord, TokenUsageSource
 from age_new.tool_executor import ToolExecutionContext, ToolExecutor
 from age_new.tool_registry import ToolRegistry
 from age_new.cua_driver_desktop_provider import CuaDriverDesktopProvider
+
+
+class _WordCounter:
+    def count_tokens(self, text):
+        return TokenCount(len(text.split()), "cua-native-fixture-tokenizer", True)
 
 
 @unittest.skipUnless(find_spec("jsonschema") is not None, "install the optional tools extra")
@@ -392,6 +410,441 @@ class CuaDriverToolExecutionE2ETests(unittest.TestCase):
                     self.assertNotIn("session_id", envelope)
                     self.assertNotIn("value", envelope)
                     self.assertNotIn("key", envelope)
+            finally:
+                for record in reversed(acquired):
+                    resource_manager.release(record.lease.lease_id, record.lease.fencing_token)
+                provider.close()
+
+
+    def test_model_coordinator_routes_cua_inspect_and_click_through_policy_and_task_lifecycle(self):
+        """A model proposal reaches CUA only through the canonical native coordinator."""
+        capabilities = frozenset({"desktop.inspect", "desktop.click"})
+        now = datetime.now(timezone.utc)
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            database = SQLiteDatabase(root / "cua-native-model-e2e.sqlite3")
+            database.initialize()
+            workspace_id = WorkspaceId("workspace-cua-native-model")
+            task_id = TaskId("task-cua-native-model")
+            tab_id = TabId("tab-cua-native-model")
+            execution_id = ExecutionSessionId("session-cua-native-model")
+            agent = AgentRuntime(database).ensure_primary_agent(
+                workspace_id, tab_id, ConversationId("conversation-cua-native-model"),
+            )
+            task = Task(
+                TaskContract(
+                    task_id=task_id,
+                    workspace_id=workspace_id,
+                    goal="Inspect one allowlisted desktop window and click its approved control",
+                    scope="One allowlisted process, one exact native window and one accessibility element",
+                    acceptance_criteria=(AcceptanceCriterion(
+                        "desktop-click-readback",
+                        "The approved click changes the independently read-back window state",
+                        ("operation-succeeded", "post-action-observation"),
+                    ),),
+                    permissions=tuple(sorted(capabilities)),
+                ),
+                workflow_id=WorkflowId("workflow-cua-native-model"),
+                created_at=now,
+                updated_at=now,
+            )
+            with database.transaction() as unit:
+                unit.create_task(
+                    task,
+                    DomainEvent.now(
+                        event_type="task.created", sequence=1,
+                        payload={"state": task.state.value},
+                        workspace_id=workspace_id, task_id=task_id,
+                    ),
+                )
+                current = unit.get_task(task_id)
+                planned = current.task.transition(TaskState.PLANNED, at=now)
+                unit.update_task(
+                    planned,
+                    DomainEvent.now(
+                        event_type="task.state_changed",
+                        sequence=unit.next_task_event_sequence(task_id),
+                        payload={"state": planned.state.value},
+                        workspace_id=workspace_id, task_id=task_id,
+                    ),
+                    expected_version=current.version,
+                )
+                current = unit.get_task(task_id)
+                ready = current.task.transition(TaskState.READY, at=now)
+                unit.update_task(
+                    ready,
+                    DomainEvent.now(
+                        event_type="task.state_changed",
+                        sequence=unit.next_task_event_sequence(task_id),
+                        payload={"state": ready.state.value},
+                        workspace_id=workspace_id, task_id=task_id,
+                    ),
+                    expected_version=current.version,
+                )
+
+            assignment = TaskAssignmentService(database).assign(
+                task_id, agent.agent.contract.agent_id,
+                AttemptId("attempt-cua-native-model"), execution_id,
+                lease_ttl_seconds=180,
+            )
+            task_lease = assignment.lease.lease
+            runtime_holder = {}
+
+            def runtime_factory(command, args, env):
+                runtime = _FakeRuntime(command, args, env)
+                runtime_holder["runtime"] = runtime
+                return runtime
+
+            provider = CuaDriverDesktopProvider(
+                allowed_executables=(sys.executable,),
+                runtime_factory=runtime_factory,
+                binary_path=sys.executable,
+                expected_binary_sha256=sha256(Path(sys.executable).read_bytes()).hexdigest(),
+            )
+            provider._resolve_process_identity = lambda pid: (
+                str(Path(sys.executable).resolve()), None, 1234.5,
+            )
+            resource_manager = ResourceLeaseManager(database)
+            acquired = []
+            active_resource = {"record": None}
+            observed = {}
+            approved_actions = set()
+            try:
+                self.assertEqual(len(provider.discover_windows(1234)), 1)
+                session_id = provider.open_session(
+                    execution_id, pid=1234, window_id=7, session_id="d" * 32,
+                )
+                resource_id = provider.resource_id({"session_id": session_id})
+                self.assertIs(provider.resource_kind, ResourceKind.DESKTOP)
+
+                with database.transaction() as unit:
+                    current = unit.get_task(task_id)
+                    running = current.task.transition(TaskState.RUNNING, at=datetime.now(timezone.utc))
+                    unit.update_task(
+                        running,
+                        DomainEvent.now(
+                            event_type="task.state_changed",
+                            sequence=unit.next_task_event_sequence(task_id),
+                            payload={"state": running.state.value},
+                            workspace_id=workspace_id, task_id=task_id,
+                            agent_id=agent.agent.contract.agent_id,
+                            execution_session_id=execution_id,
+                        ),
+                        expected_version=current.version,
+                        lease_id=task_lease.lease_id,
+                        fencing_token=task_lease.fencing_token,
+                        lease_now=datetime.now(timezone.utc),
+                    )
+
+                registry = ToolRegistry()
+                provider.register_tools(registry)
+                snapshot = registry.freeze()
+                principal = PolicyPrincipal(
+                    principal_id="cua-native-model-principal",
+                    workspace_id=str(workspace_id),
+                    capabilities=capabilities,
+                    resource_scopes=frozenset({f"workspace:{workspace_id}"}),
+                )
+
+                def verify_approval(reference, request):
+                    return (
+                        reference == "test-approval:" + request.arguments_sha256
+                        and (request.action, request.arguments_sha256) in approved_actions
+                        and request.capability == "desktop.click"
+                        and active_resource["record"] is not None
+                        and request.resource_lease_id == str(active_resource["record"].lease.lease_id)
+                    )
+
+                policy = PolicyRuntime(
+                    PolicyRules(
+                        policy_version="cua-native-model-policy-v1",
+                        allowed_capabilities=capabilities,
+                        allowed_origins=frozenset(),
+                        max_observation_age_seconds=30,
+                        max_decision_age_seconds=10,
+                    ),
+                    approval_verifier=verify_approval,
+                )
+                executor = ToolExecutor(
+                    snapshot, policy, TaskLeaseManager(database),
+                    resource_manager, database,
+                    LocalFilesystemArtifactStorage(root / "artifacts", max_bytes=1_000_000),
+                )
+
+                def acquire_resource(mode):
+                    record = resource_manager.acquire(
+                        task_id,
+                        agent.agent.contract.agent_id,
+                        task_lease.attempt_id,
+                        task_lease.execution_session_id,
+                        task_lease.lease_id,
+                        task_lease.fencing_token,
+                        ResourceLeaseRequest(resource_id, provider.resource_kind, mode),
+                        ttl_seconds=120,
+                    )
+                    acquired.append(record)
+                    active_resource["record"] = record
+                    return record
+
+                def context_resolver(proposal):
+                    arguments = json.loads(proposal.arguments_json)
+                    if proposal.name == "desktop_inspect_v1":
+                        record = acquire_resource(ResourceAccessMode.SHARED_READ)
+                        return ToolExecutionContext(
+                            principal=principal,
+                            task_lease_id=task_lease.lease_id,
+                            task_fencing_token=task_lease.fencing_token,
+                            resource_lease_id=record.lease.lease_id,
+                            resource_fencing_token=record.lease.fencing_token,
+                        )
+                    if proposal.name != "desktop_click_v1":
+                        raise AssertionError("unexpected model-proposed CUA tool: " + proposal.name)
+                    previous = active_resource["record"]
+                    if previous is None or previous.lease.access_mode is not ResourceAccessMode.SHARED_READ:
+                        raise AssertionError("CUA click must replace the inspection read lease")
+                    resource_manager.release(previous.lease.lease_id, previous.lease.fencing_token)
+                    record = acquire_resource(ResourceAccessMode.EXCLUSIVE)
+                    observation = observed.get("value")
+                    if not isinstance(observation, dict):
+                        raise AssertionError("model did not receive the inspection result")
+                    target = next(item for item in observation["elements"] if item["label"] == "Increment")
+                    expected = {
+                        "session_id": session_id,
+                        "expected_revision": observation["revision"],
+                        "expected_snapshot_hash": observation["snapshot_hash"],
+                        "target_ref": target["target_ref"],
+                    }
+                    if arguments != expected:
+                        raise AssertionError("model click proposal is not bound to the inspected target")
+                    digest = snapshot.arguments_sha256(proposal)
+                    # This exact digest represents the test's pre-authorized action;
+                    # the model itself never supplies or creates approval authority.
+                    approved_actions.add(("click", digest))
+                    return ToolExecutionContext(
+                        principal=principal,
+                        task_lease_id=task_lease.lease_id,
+                        task_fencing_token=task_lease.fencing_token,
+                        resource_lease_id=record.lease.lease_id,
+                        resource_fencing_token=record.lease.fencing_token,
+                        approval_reference="test-approval:" + digest,
+                        observation_id=observation["observation_id"],
+                        observation_version=observation["revision"],
+                        observed_at=datetime.fromisoformat(observation["observed_at"]),
+                    )
+
+                model_id = ModelId("cua-native-model-fixture")
+                descriptor = ModelDescriptor(
+                    model_id=model_id,
+                    provider_ref="cua-deterministic-model",
+                    provider_model_ref="cua-fixture-model",
+                    context_window_tokens=2048,
+                    max_output_tokens=128,
+                    tokenizer_id="cua-native-fixture-tokenizer",
+                    capabilities=(ModelCapability.TEXT_GENERATION, ModelCapability.TOOL_CALLING),
+                    input_modalities=(ModelModality.TEXT,),
+                    output_modalities=(ModelModality.TEXT,),
+                )
+
+                class LocalModelFixture:
+                    provider_ref = "cua-deterministic-model"
+
+                    def __init__(self):
+                        self.calls = []
+
+                    def generate(self, selected_model, request):
+                        self.calls.append(request.request_ref)
+                        tool_calls = ()
+                        text = "The approved desktop action was independently verified."
+                        finish_reason = "stop"
+                        if not request.tool_history:
+                            tool_calls = (ToolCallProposal(
+                                "cua-model-inspect",
+                                "desktop_inspect_v1",
+                                json.dumps({"session_id": session_id}, sort_keys=True, separators=(",", ":")),
+                            ),)
+                            text = "Inspect the approved desktop window."
+                            finish_reason = "tool_calls"
+                        elif len(request.tool_history) == 1:
+                            previous = request.tool_history[-1].tool_results[0]
+                            payload = json.loads(previous.output_json)
+                            observation = payload.get("result")
+                            if not isinstance(observation, dict):
+                                raise RuntimeError("model_fixture_inspection_result_missing")
+                            observed["value"] = observation
+                            target = next(item for item in observation["elements"] if item["label"] == "Increment")
+                            arguments = {
+                                "session_id": session_id,
+                                "expected_revision": observation["revision"],
+                                "expected_snapshot_hash": observation["snapshot_hash"],
+                                "target_ref": target["target_ref"],
+                            }
+                            tool_calls = (ToolCallProposal(
+                                "cua-model-click",
+                                "desktop_click_v1",
+                                json.dumps(arguments, sort_keys=True, separators=(",", ":")),
+                            ),)
+                            text = "Click the approved control from the fresh inspection."
+                            finish_reason = "tool_calls"
+                        usage = TokenUsageRecord(
+                            provider_ref=self.provider_ref,
+                            model_ref=selected_model.provider_model_ref,
+                            request_ref=request.request_ref,
+                            input_tokens=request.context.input_tokens,
+                            output_tokens=12,
+                            total_tokens=request.context.input_tokens + 12,
+                            source=TokenUsageSource.PROVIDER_REPORTED,
+                            observed_at=datetime.now(timezone.utc),
+                        )
+                        return InferenceResponse(
+                            request_ref=request.request_ref,
+                            model_id=selected_model.model_id,
+                            provider_request_ref=f"cua-model-fixture-{len(self.calls)}",
+                            output_text=text,
+                            finish_reason=finish_reason,
+                            usage=usage,
+                            received_at=datetime.now(timezone.utc),
+                            tool_calls=tool_calls,
+                        )
+
+                local_model = LocalModelFixture()
+                models = ModelRegistry()
+                models.register(descriptor)
+                providers = ProviderRegistry()
+                providers.register(local_model)
+                dispatcher = InferenceDispatcher(models, providers)
+                scope = ScopeRef(ScopeType.WORKSPACE, workspace_id)
+                assembly = ContextAssembly(
+                    assembly_id=ContextAssemblyId("cua-native-model-assembly"),
+                    query_id=ContextQueryId("cua-native-model-query"),
+                    scopes=(scope,), facts=(),
+                    snapshot_version="cua-native-model-snapshot",
+                    assembled_at=now, complete=True,
+                )
+                compilation_request = ContextCompilationRequest(
+                    assembly,
+                    ContextBudget(2048, 128, 16),
+                    (ContextSegment(
+                        "task-goal", ContextLayer.TASK,
+                        "Inspect one allowlisted desktop window, then perform the explicitly approved click and verify a fresh observation.",
+                        required=True,
+                    ),),
+                )
+                counter = _WordCounter()
+                compiler = ContextCompiler()
+                request = InferenceRequest(
+                    request_ref="cua-native-model-request",
+                    model_id=model_id,
+                    context=compiler.compile(compilation_request, counter),
+                    max_output_tokens=128,
+                    required_capabilities=(ModelCapability.TEXT_GENERATION, ModelCapability.TOOL_CALLING),
+                    tools=snapshot.definitions,
+                )
+                coordinator = NativeToolCallCoordinator(
+                    executor, compiler, max_calls_per_response=1,
+                    max_rounds=2, max_total_calls=2,
+                )
+                run = coordinator.run(
+                    dispatcher, request, compilation_request, counter,
+                    context_resolver,
+                    request_ref_factory=lambda _previous, index: f"cua-native-model-followup-{index}",
+                )
+
+                self.assertEqual(len(local_model.calls), 3)
+                self.assertEqual(len(run.tool_rounds), 2)
+                self.assertEqual(
+                    [item.tool_calls[0].name for item in run.tool_rounds],
+                    ["desktop_inspect_v1", "desktop_click_v1"],
+                )
+                self.assertTrue(all(
+                    item.tool_results[0].status.value == "succeeded"
+                    for item in run.tool_rounds
+                ))
+                self.assertEqual(
+                    run.final_response.output_text,
+                    "The approved desktop action was independently verified.",
+                )
+                self.assertEqual(len(run.final_request.tool_history), 2)
+
+                click_payload = json.loads(run.tool_rounds[1].tool_results[0].output_json)
+                click_result = click_payload["result"]
+                self.assertTrue(click_result["verified_change"], click_result)
+                self.assertTrue(any(
+                    item["label"] == "Count: 1"
+                    for item in click_result["observation"]["elements"]
+                ))
+                self.assertEqual(
+                    sum(name == "click" for name, _ in runtime_holder["runtime"].calls),
+                    1,
+                )
+
+                with database.transaction() as unit:
+                    operations = unit.list_task_operations(task_id)
+                    final_resource = unit.get_resource_lease(active_resource["record"].lease.lease_id)
+                self.assertEqual(len(operations), 2)
+                self.assertTrue(all(item.status is OperationStatus.SUCCEEDED for item in operations))
+                self.assertTrue(all(item.policy_decision_ref for item in operations))
+                click_operation = operations[-1]
+                verification = CriterionVerification(
+                    "desktop-click-readback",
+                    VerificationStatus.PASSED,
+                    (
+                        f"operation:{click_operation.operation_id}",
+                        f"observation:{click_result['observation']['observation_id']}",
+                    ),
+                    "independent-cua-e2e-verifier",
+                    datetime.now(timezone.utc),
+                )
+                finished_at = datetime.now(timezone.utc)
+                with database.transaction() as unit:
+                    current = unit.get_task(task_id)
+                    verified = current.task.with_verification(verification)
+                    verified = verified.reconcile_side_effects()
+                    succeeded = verified.transition(TaskState.SUCCEEDED, at=finished_at)
+                    terminal_event = DomainEvent.now(
+                        event_type="task.state_changed",
+                        sequence=unit.next_task_event_sequence(task_id),
+                        payload={
+                            "state": succeeded.state.value,
+                            "verification_status": succeeded.verification_status.value,
+                            "side_effects_reconciled": succeeded.side_effects_reconciled,
+                        },
+                        workspace_id=workspace_id,
+                        task_id=task_id,
+                        agent_id=agent.agent.contract.agent_id,
+                        execution_session_id=execution_id,
+                    )
+                    unit.update_task(
+                        succeeded,
+                        terminal_event,
+                        expected_version=current.version,
+                        lease_id=task_lease.lease_id,
+                        fencing_token=task_lease.fencing_token,
+                        lease_now=finished_at,
+                    )
+                released = TaskLeaseManager(database).release(
+                    task_lease.lease_id, task_lease.fencing_token,
+                )
+                self.assertEqual(released.lease.status.value, "revoked")
+                supervisor = TaskSupervisor(database)
+                terminal = supervisor.handle_event(terminal_event.event_id)
+                duplicate = supervisor.handle_event(terminal_event.event_id)
+                self.assertEqual(terminal.decision.action.value, "terminal")
+                self.assertFalse(terminal.duplicate)
+                self.assertTrue(duplicate.duplicate)
+
+                with database.transaction() as unit:
+                    final_task = unit.get_task(task_id)
+                    final_agent = unit.get_agent(agent.agent.contract.agent_id)
+                    final_task_lease = unit.get_task_lease(task_lease.lease_id)
+                    final_resource = unit.get_resource_lease(active_resource["record"].lease.lease_id)
+                self.assertEqual(final_task.task.state, TaskState.SUCCEEDED)
+                self.assertEqual(final_task.task.verification_status, VerificationStatus.PASSED)
+                self.assertTrue(final_task.task.side_effects_reconciled)
+                self.assertEqual(final_agent.agent.state, AgentState.DORMANT)
+                self.assertEqual(final_task_lease.lease.status.value, "revoked")
+                self.assertEqual(final_resource.lease.status.value, "revoked")
+                self.assertEqual(final_resource.lease.resource_id, resource_id)
+                self.assertEqual(final_resource.lease.resource_kind, ResourceKind.DESKTOP)
             finally:
                 for record in reversed(acquired):
                     resource_manager.release(record.lease.lease_id, record.lease.fencing_token)
