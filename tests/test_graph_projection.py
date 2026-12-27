@@ -243,7 +243,7 @@ class GraphProjectionTests(unittest.TestCase):
     def test_workspace_scoped_causality_can_cross_task_boundaries(self):
         workspace_id = WorkspaceId("shared-workspace")
         parent = DomainEvent.now(
-            event_type="task.completed", sequence=90, payload={},
+            event_type="task.completed", sequence=1, payload={},
             workspace_id=workspace_id, task_id=TaskId("task-parent"),
         )
         child = DomainEvent.now(

@@ -108,7 +108,7 @@ class DurableTaskRepositoryTests(unittest.TestCase):
             unit_of_work.append_event(event)
         with self.assertRaises(sqlite3.IntegrityError):
             with self.database.transaction() as unit_of_work:
-                unit_of_work.create_task(task, event)
+                unit_of_work.create_task(task, replace(event, sequence=2))
         self.assertIsNone(self.read_task(task.contract.task_id))
 
     def test_duplicate_update_event_rolls_back_task_state(self):
@@ -120,7 +120,7 @@ class DurableTaskRepositoryTests(unittest.TestCase):
         with self.assertRaises(sqlite3.IntegrityError):
             with self.database.transaction() as unit_of_work:
                 unit_of_work.update_task(
-                    planned, original_event, expected_version=1
+                    planned, replace(original_event, sequence=2), expected_version=1
                 )
         stored = self.read_task(task.contract.task_id)
         self.assertEqual(stored.version, 1)
