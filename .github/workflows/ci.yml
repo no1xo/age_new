@@ -74,7 +74,6 @@ jobs:
   windows-raw-input-validation:
     timeout-minutes: 15
     runs-on: windows-latest
-    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -105,7 +104,6 @@ jobs:
   macos-iohid-input-validation:
     timeout-minutes: 15
     runs-on: macos-latest
-    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
