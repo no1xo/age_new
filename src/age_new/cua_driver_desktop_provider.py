@@ -14,6 +14,7 @@ from pathlib import Path
 import re
 import subprocess
 import tempfile
+import time
 from typing import Callable, Mapping
 from uuid import uuid4
 
@@ -410,6 +411,8 @@ class CuaDriverDesktopProvider:
         window_id: int,
         session_id: str | None = None,
     ) -> str:
+        if self._closed:
+            raise CuaDesktopProviderError("desktop provider is closed")
         if not isinstance(execution_session_id, ExecutionSessionId):
             raise TypeError("execution_session_id must be ExecutionSessionId")
         if isinstance(pid, bool) or not isinstance(pid, int) or pid < 1:
@@ -460,14 +463,25 @@ class CuaDriverDesktopProvider:
         self._closed = True
         sessions = tuple(self._sessions.values())
         self._sessions.clear()
+        for session in sessions:
+            session.closed = True
         try:
             if self._runtime is not None:
+                # Bound the entire best-effort session cleanup, not each session
+                # independently. Reserve the remaining shutdown path for closing
+                # the MCP runtime even when a remote end_session call stalls.
+                cleanup_deadline = time.monotonic() + self.action_timeout_seconds
                 for session in sessions:
-                    with suppress(Exception):
+                    remaining = cleanup_deadline - time.monotonic()
+                    if remaining < 0.1:
+                        break
+                    try:
                         self._runtime.call_tool(
                             "end_session", {"session": session.driver_session},
-                            timeout_seconds=self.action_timeout_seconds,
+                            timeout_seconds=min(self.action_timeout_seconds, remaining),
                         )
+                    except Exception:
+                        continue
                 self._runtime.close()
         finally:
             self._runtime = None
