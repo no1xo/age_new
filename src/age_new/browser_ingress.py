@@ -244,7 +244,7 @@ class BrowserObservationIngress:
             self._project_observation(unit, event, observation)
         return AcceptedBrowserObservation(
             observation=observation,
-            event_id=event.event_id,
+            event_id=str(event.event_id),
             observation_source_id=source_id,
             accepted_at=datetime.now(timezone.utc),
         )
