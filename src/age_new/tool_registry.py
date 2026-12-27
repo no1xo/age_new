@@ -45,7 +45,7 @@ class ToolArgumentValidationError(ToolRegistryError):
 
 
 class ToolProvider(Protocol):
-    """Trusted adapter identity; invocation behavior is implemented by the executor phase."""
+    """Trusted, startup-registered adapter identity and guarded invocation contract."""
 
     provider_ref: str
     provider_version: str
