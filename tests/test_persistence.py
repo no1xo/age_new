@@ -1,5 +1,4 @@
 import sqlite3
-from dataclasses import replace
 import tempfile
 from datetime import datetime, timedelta, timezone
 import unittest
@@ -533,7 +532,16 @@ class SQLitePersistenceTests(unittest.TestCase):
         with self.assertRaises(sqlite3.IntegrityError):
             with self.database.transaction() as unit_of_work:
                 unit_of_work.append_event(event)
-                unit_of_work.append_event(replace(event, sequence=2))
+                unit_of_work.append_event(DomainEvent(
+                    event_id=event.event_id,
+                    event_type=event.event_type,
+                    schema_version=event.schema_version,
+                    timestamp=event.timestamp,
+                    sequence=2,
+                    payload={"state": "Running", "details": {"attempt": 1}},
+                    workspace_id=event.workspace_id,
+                    task_id=event.task_id,
+                ))
         self.assertIsNone(
             self.query_one("SELECT event_id FROM events WHERE event_id = ?", (str(event.event_id),))
         )
