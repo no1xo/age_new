@@ -12,6 +12,7 @@ import ipaddress
 import json
 import os
 from pathlib import Path
+import sys
 import threading
 import time
 from types import MappingProxyType
@@ -111,7 +112,7 @@ class MCPClientRuntime:
                 auth,
             )
         except BaseException:
-            self._portal_context.__exit__(*__import__("sys").exc_info())
+            self._portal_context.__exit__(*sys.exc_info())
             self._closed = True
             raise
 
@@ -268,10 +269,16 @@ class MCPClientRuntime:
                         self._canonical_json(annotations, label="MCP tool annotations", max_bytes=16_384)
                         if annotations is not None else None
                     )
+                    title = getattr(tool, "title", None)
+                    description = getattr(tool, "description", None)
+                    if title is not None and not isinstance(title, str):
+                        raise MCPClientProtocolError("MCP tool title must be text when supplied")
+                    if description is not None and not isinstance(description, str):
+                        raise MCPClientProtocolError("MCP tool description must be text when supplied")
                     discovered.append(MCPDiscoveredTool(
                         name=name,
-                        title=getattr(tool, "title", None),
-                        description=getattr(tool, "description", None),
+                        title=title,
+                        description=description,
                         input_schema_json=input_schema_json,
                         output_schema_json=output_schema_json,
                         annotations_json=annotations_json,
@@ -306,6 +313,8 @@ class MCPClientRuntime:
         """Call a previously discovered tool once; timeout/cancel never triggers a retry."""
         with self._lock:
             self._ensure_open()
+            if not isinstance(name, str) or not name or len(name) > 256:
+                raise ValueError("MCP tool name must be non-empty text of at most 256 characters")
             if name not in self._discovered:
                 raise KeyError("MCP tool must be discovered before it can be called")
             if not isinstance(arguments, Mapping):
@@ -331,7 +340,12 @@ class MCPClientRuntime:
                 read_timeout_seconds=float(timeout),
             )
             while True:
-                if cancellation_check is not None and cancellation_check():
+                try:
+                    cancelled = cancellation_check is not None and cancellation_check()
+                except BaseException:
+                    future.cancel()
+                    raise
+                if cancelled:
                     future.cancel()
                     raise InterruptedError("MCP tool call was cancelled; remote outcome may be unknown")
                 remaining = deadline - time.monotonic()
@@ -341,6 +355,8 @@ class MCPClientRuntime:
                 try:
                     return future.result(timeout=min(0.05, remaining))
                 except FutureTimeoutError:
+                    if future.done():
+                        return future.result()
                     continue
 
     def close(self) -> None:
