@@ -738,6 +738,168 @@ class CuaDriverDesktopProvider:
             "evidence_ref": "cua-observation:" + observed["observation_id"],
         }
 
+    def _set_value(self, invocation, session: _DesktopSession, side_effect_guard):
+        self._validate_binding(invocation, session)
+        current = session.current
+        self._check_expected(invocation, session)
+        fresh = self._capture(
+            session, timeout=self._remaining(invocation), cancelled=invocation.is_cancelled,
+        )
+        if fresh["snapshot_hash"] != current.snapshot_hash:
+            raise CuaDesktopProviderError("desktop window changed after the accepted observation")
+        target_ref = invocation.arguments.get("target_ref")
+        slot = next((item for item in current.payload["elements"] if item["target_ref"] == target_ref), None)
+        if (
+            slot is None or slot["sensitive"] or not slot["editable"]
+            or not slot["enabled"]
+        ):
+            raise PermissionError("desktop value can only be set on enabled, non-sensitive editable fields")
+        token = fresh["element_tokens"].get(target_ref)
+        if token is None:
+            raise CuaDesktopProviderError("editable target is not enabled in the current desktop snapshot")
+        value = invocation.arguments.get("value")
+        if not isinstance(value, str) or len(value) > 4096 or "\x00" in value:
+            raise ValueError("desktop value must be a string of at most 4096 characters without NUL")
+        field_key = (slot["role"].strip().lower(), slot["label"].strip().casefold())
+        arguments = {
+            "pid": session.pid,
+            "element_token": token,
+            "session": session.driver_session,
+            "value": value,
+        }
+        with side_effect_guard():
+            if invocation.is_cancelled():
+                raise InterruptedError("desktop value action cancelled before dispatch")
+            try:
+                result = self._call(
+                    "set_value", arguments,
+                    timeout=self._remaining(invocation),
+                    cancelled=invocation.is_cancelled,
+                )
+                effect = result.get("effect")
+                after = self._capture(
+                    session,
+                    timeout=self._remaining(invocation),
+                    cancelled=invocation.is_cancelled,
+                    reveal_target_ref=target_ref,
+                )
+                after_slot = next(
+                    (item for item in after["payload"]["elements"] if item["target_ref"] == target_ref),
+                    None,
+                )
+                verified = (
+                    effect == "confirmed"
+                    and after_slot is not None
+                    and after_slot["value"] == value
+                )
+            except Exception:
+                # The remote call may have crossed the side-effect boundary even
+                # when its response is missing. Never persist a possible field value.
+                session.redacted_fields.add(field_key)
+                with suppress(Exception):
+                    self._observe(session, timeout=self._remaining(invocation), cancelled=invocation.is_cancelled)
+                raise
+            session.redacted_fields.add(field_key)
+            observed = self._observe(
+                session, timeout=self._remaining(invocation), cancelled=invocation.is_cancelled,
+            )
+            if not verified:
+                raise CuaDesktopProviderError(
+                    "desktop value outcome is unknown: CUA confirmation and exact independent readback are both required; do not retry blindly"
+                )
+        return {
+            "action": "set_value",
+            "status": "verified",
+            "driver_effect": "confirmed",
+            "verified_value": True,
+            "value_length": len(value),
+            "target_ref": target_ref,
+            "observation": observed,
+            "evidence_ref": "cua-observation:" + observed["observation_id"],
+        }
+
+    def _press_key(self, invocation, session: _DesktopSession, side_effect_guard):
+        self._validate_binding(invocation, session)
+        current = session.current
+        self._check_expected(invocation, session)
+        fresh = self._capture(
+            session, timeout=self._remaining(invocation), cancelled=invocation.is_cancelled,
+        )
+        if fresh["snapshot_hash"] != current.snapshot_hash:
+            raise CuaDesktopProviderError("desktop window changed after the accepted observation")
+        target_ref = invocation.arguments.get("target_ref")
+        slot = next((item for item in current.payload["elements"] if item["target_ref"] == target_ref), None)
+        if slot is None or slot["sensitive"] or not slot["enabled"]:
+            raise PermissionError("desktop key input requires an enabled, non-sensitive target element")
+        token = fresh["element_tokens"].get(target_ref)
+        if token is None:
+            raise CuaDesktopProviderError("key target is not enabled in the current desktop snapshot")
+        key = invocation.arguments.get("key")
+        if not isinstance(key, str) or not _KEY_NAME_PATTERN.fullmatch(key):
+            raise ValueError("desktop key is outside the bounded key vocabulary")
+        modifiers = invocation.arguments.get("modifiers", [])
+        if not isinstance(modifiers, list) or len(modifiers) > 2 or len(set(modifiers)) != len(modifiers):
+            raise ValueError("desktop key modifiers must be a unique bounded list")
+        if any(modifier not in {"primary", "shift"} for modifier in modifiers):
+            raise ValueError("only primary and shift modifiers are allowed")
+        lowered_key = key.lower()
+        modifier_set = set(modifiers)
+        if (
+            ("primary" in modifier_set and lowered_key in {"q", "w"})
+            or (lowered_key == "escape" and modifier_set == {"primary", "shift"})
+        ):
+            raise PermissionError("application or operating-system exit shortcuts are not exposed")
+        remote_modifiers = [
+            ("cmd" if platform.system() == "Darwin" else "ctrl") if item == "primary" else "shift"
+            for item in modifiers
+        ]
+        arguments = {
+            "pid": session.pid,
+            "element_token": token,
+            "session": session.driver_session,
+            "scope": "window",
+            "delivery_mode": "background",
+            "key": key,
+            "modifiers": remote_modifiers,
+        }
+        field_key = (slot["role"].strip().lower(), slot["label"].strip().casefold())
+        redact_target_value = slot["editable"]
+        with side_effect_guard():
+            if invocation.is_cancelled():
+                raise InterruptedError("desktop key action cancelled before dispatch")
+            try:
+                result = self._call(
+                    "press_key", arguments,
+                    timeout=self._remaining(invocation),
+                    cancelled=invocation.is_cancelled,
+                )
+                effect = result.get("effect")
+                if redact_target_value:
+                    session.redacted_fields.add(field_key)
+                observed = self._observe(
+                    session, timeout=self._remaining(invocation), cancelled=invocation.is_cancelled,
+                )
+            except Exception:
+                if redact_target_value:
+                    session.redacted_fields.add(field_key)
+                    with suppress(Exception):
+                        self._observe(session, timeout=self._remaining(invocation), cancelled=invocation.is_cancelled)
+                raise
+            if effect != "confirmed":
+                raise CuaDesktopProviderError(
+                    "desktop key outcome is unknown: CUA did not confirm window-scoped background delivery; do not retry blindly"
+                )
+        return {
+            "action": "press_key",
+            "status": "dispatched",
+            "driver_effect": "confirmed",
+            "observed_change": observed["snapshot_hash"] != current.snapshot_hash,
+            "key": key,
+            "modifiers": modifiers,
+            "observation": observed,
+            "evidence_ref": "cua-observation:" + observed["observation_id"],
+        }
+
     def _validate_binding(self, invocation, session: _DesktopSession) -> None:
         current = session.current
         if current is None:
