@@ -1,6 +1,7 @@
 import importlib.util
 import unittest
 
+from age_new.domain.ids import ResourceId
 from age_new.domain.resource_leases import ResourceKind
 from age_new.model_registry import ToolCallProposal, ToolDefinition
 from age_new.tool_registry import (
@@ -18,11 +19,15 @@ class _Provider:
     provider_ref = "workspace-provider"
     provider_version = "2.1.0"
     provider_config_digest = "a" * 64
+    resource_kind = ResourceKind.FILE
 
     def __init__(self):
         self.execute_calls = 0
 
-    def execute(self, invocation):
+    def resource_id(self, arguments):
+        return ResourceId("workspace-file:" + str(arguments["path"]))
+
+    def execute(self, invocation, *, before_side_effect, side_effect_guard):
         self.execute_calls += 1
         return {"ok": True}
 
@@ -51,6 +56,8 @@ def _registration(**overrides):
         "capability": "workspace.write",
         "action": "write_file",
         "resource_kind": ResourceKind.FILE,
+        "requires_approval": False,
+        "result_retention_class": "standard",
         "side_effect": True,
         "resource_scope_required": True,
         "idempotency_required": True,
@@ -79,6 +86,14 @@ class ToolRegistryTests(unittest.TestCase):
         self.assertEqual(snapshot.resolve_tool("workspace_write_v1"), registration)
         self.assertIs(snapshot.resolve_provider("workspace-provider"), self.provider)
         self.assertIs(snapshot.resolve_tool_provider("workspace_write_v1"), self.provider)
+        proposal = ToolCallProposal(
+            "call-resource", "workspace_write_v1",
+            '{"path":"reports/result.txt","overwrite":false}',
+        )
+        self.assertEqual(
+            snapshot.resource_id_for(proposal),
+            ResourceId("workspace-file:reports/result.txt"),
+        )
         self.provider.provider_version = "2.2.0"
         with self.assertRaises(ToolRegistryError):
             snapshot.resolve_tool_provider("workspace_write_v1")
@@ -165,6 +180,8 @@ class ToolRegistryTests(unittest.TestCase):
             _registration(idempotency_required=False)
         with self.assertRaises(ValueError):
             _registration(resource_kind=None)
+        with self.assertRaises(ValueError):
+            _registration(resource_scope_required=True, resource_kind=None)
 
     def test_schema_requires_strict_closed_objects_and_rejects_remote_refs(self):
         loose = {
