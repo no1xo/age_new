@@ -34,13 +34,13 @@ class _FixtureHandler(BaseHTTPRequestHandler):
         if body.get("stream"):
             if self.path.endswith("/chat/completions"):
                 events = [
-                    {"id": "chatcmpl-stream-fixture", "object": "chat.completion.chunk",
+                    {"id": "chatcmpl-stream-fixture", "object": "chat.completion.chunk", "created": 1760000000, "model": "fixture-model",
                      "choices": [{"index": 0, "delta": {"content": "chat "}, "finish_reason": None}]},
-                    {"id": "chatcmpl-stream-fixture", "object": "chat.completion.chunk",
+                    {"id": "chatcmpl-stream-fixture", "object": "chat.completion.chunk", "created": 1760000000, "model": "fixture-model",
                      "choices": [{"index": 0, "delta": {"content": "stream answer"}, "finish_reason": None}]},
-                    {"id": "chatcmpl-stream-fixture", "object": "chat.completion.chunk",
+                    {"id": "chatcmpl-stream-fixture", "object": "chat.completion.chunk", "created": 1760000000, "model": "fixture-model",
                      "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]},
-                    {"id": "chatcmpl-stream-fixture", "object": "chat.completion.chunk",
+                    {"id": "chatcmpl-stream-fixture", "object": "chat.completion.chunk", "created": 1760000000, "model": "fixture-model",
                      "choices": [], "usage": {"prompt_tokens": 7, "completion_tokens": 4, "total_tokens": 11}},
                 ]
                 encoded = b"".join(
@@ -67,7 +67,7 @@ class _FixtureHandler(BaseHTTPRequestHandler):
                     "metadata": {},
                 }
                 events = [
-                    {"type": "response.created", "response": {
+                    {"type": "response.created", "sequence_number": 0, "response": {
                         "id": "resp-stream-fixture", "object": "response",
                         "created_at": 1760000000, "status": "in_progress",
                         "error": None, "incomplete_details": None, "model": "fixture-model",
@@ -75,9 +75,9 @@ class _FixtureHandler(BaseHTTPRequestHandler):
                         "tools": [], "top_p": 1.0, "temperature": 1.0,
                         "truncation": "disabled", "usage": None, "metadata": {},
                     }},
-                    {"type": "response.output_text.delta", "delta": "responses "},
-                    {"type": "response.output_text.delta", "delta": "stream answer"},
-                    {"type": "response.completed", "response": completed},
+                    {"type": "response.output_text.delta", "content_index": 0, "item_id": "msg-stream-fixture", "output_index": 0, "sequence_number": 1, "delta": "responses "},
+                    {"type": "response.output_text.delta", "content_index": 0, "item_id": "msg-stream-fixture", "output_index": 0, "sequence_number": 2, "delta": "stream answer"},
+                    {"type": "response.completed", "sequence_number": 3, "response": completed},
                 ]
                 encoded = b"".join(
                     b"data: " + json.dumps(event).encode("utf-8") + b"\n\n"
