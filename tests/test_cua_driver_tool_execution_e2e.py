@@ -4,7 +4,6 @@ from hashlib import sha256
 from importlib.util import find_spec
 import json
 import os
-from hashlib import sha256
 import sys
 import tempfile
 from pathlib import Path
@@ -44,6 +43,11 @@ from age_new.token_usage import TokenUsageRecord, TokenUsageSource
 from age_new.tool_executor import ToolExecutionContext, ToolExecutor
 from age_new.tool_registry import ToolRegistry
 from age_new.cua_driver_desktop_provider import CuaDriverDesktopProvider
+
+
+class _WordCounter:
+    def count_tokens(self, text):
+        return TokenCount(len(text.split()), "cua-native-fixture-tokenizer", True)
 
 
 @unittest.skipUnless(find_spec("jsonschema") is not None, "install the optional tools extra")
