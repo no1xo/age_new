@@ -89,6 +89,18 @@ class ModelRoutingDecision:
     selection_policy: str
     rejection_counts: tuple[tuple[str, int], ...]
 
+    def __post_init__(self) -> None:
+        eligible = tuple(self.eligible_model_ids)
+        if not isinstance(self.selected_model, ModelDescriptor):
+            raise TypeError("selected_model must be ModelDescriptor")
+        if not eligible or any(not isinstance(item, ModelId) for item in eligible):
+            raise ValueError("eligible_model_ids must contain ModelId values")
+        if self.selected_model.model_id not in eligible or len(eligible) != len(set(eligible)):
+            raise ValueError("routing decision must include its selected model exactly once")
+        if not isinstance(self.selection_policy, str) or not self.selection_policy:
+            raise ValueError("selection_policy must be non-empty")
+        object.__setattr__(self, "eligible_model_ids", eligible)
+
 
 class InferenceRouter:
     """Select an active model only when both model and provider explicitly satisfy requirements.
@@ -114,6 +126,10 @@ class InferenceRouter:
         )
         rejection_counts: Counter[str] = Counter()
         candidates: list[ModelDescriptor] = []
+        if requirements.model_id is not None and not any(
+            item.model_id == requirements.model_id for item in descriptors
+        ):
+            rejection_counts["explicit_model_not_registered"] += 1
 
         for descriptor in descriptors:
             if requirements.model_id is not None and descriptor.model_id != requirements.model_id:
