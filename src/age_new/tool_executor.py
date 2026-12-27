@@ -244,9 +244,12 @@ class ToolExecutor:
                 context.task_fencing_token,
             )
             resource_lease = resource_record.lease
-            expected_mode = (
-                ResourceAccessMode.EXCLUSIVE
-                if registration.side_effect else ResourceAccessMode.SHARED_READ
+            access_mode_valid = (
+                resource_lease.access_mode is ResourceAccessMode.EXCLUSIVE
+                if registration.side_effect
+                else resource_lease.access_mode in (
+                    ResourceAccessMode.SHARED_READ, ResourceAccessMode.EXCLUSIVE,
+                )
             )
             if (
                 resource_id is None
@@ -257,7 +260,7 @@ class ToolExecutor:
                 or resource_lease.agent_id != task_lease.agent_id
                 or resource_lease.attempt_id != task_lease.attempt_id
                 or resource_lease.execution_session_id != task_lease.execution_session_id
-                or resource_lease.access_mode is not expected_mode
+                or not access_mode_valid
             ):
                 raise PermissionError("resource lease does not exactly match the registered tool scope")
         elif context.resource_lease_id is not None or registration.side_effect:

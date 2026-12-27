@@ -551,10 +551,10 @@ class CuaDriverDesktopProvider:
                 timeout=self._remaining(invocation),
                 cancelled=invocation.is_cancelled,
             )
-        effect = result.get("effect")
-        if effect == "refused":
-            raise CuaDesktopProviderError("Cua Driver refused the desktop click")
-        observed = self._observe(session)
+            effect = result.get("effect")
+            if effect == "refused":
+                raise CuaDesktopProviderError("Cua Driver refused the desktop click")
+            observed = self._observe(session)
         return {
             "action": "click",
             "status": "dispatched",
