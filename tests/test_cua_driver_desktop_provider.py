@@ -6,7 +6,9 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 import os
+import plistlib
 import sys
+import tempfile
 import unittest
 
 from age_new.domain.ids import ExecutionSessionId
@@ -171,6 +173,7 @@ class CuaDriverDesktopProviderTests(unittest.TestCase):
         self.assertIn("launch: false", self.runtime.manifest)
         self.assertIn("terminate: deny", self.runtime.manifest)
         self.assertIn("    - click\n", self.runtime.manifest)
+        self.assertNotIn("list_apps", self.runtime.manifest)
         self.assertNotIn("type_text", self.runtime.manifest)
         self.assertNotIn("clipboard_read", self.runtime.manifest)
         self.assertNotIn("launch_app", self.runtime.manifest)
@@ -283,6 +286,21 @@ class CuaDriverDesktopProviderTests(unittest.TestCase):
             self.provider.resource_id({"session_id": first}),
             self.provider.resource_id({"session_id": second}),
         )
+
+    def test_macos_bundle_id_is_read_from_the_application_info_plist(self):
+        with tempfile.TemporaryDirectory(prefix="age-new-cua-bundle-") as root:
+            app = Path(root) / "Example.app"
+            executable = app / "Contents" / "MacOS" / "Example"
+            executable.parent.mkdir(parents=True)
+            executable.write_text("fixture", encoding="utf-8")
+            info = app / "Contents" / "Info.plist"
+            with info.open("wb") as stream:
+                plistlib.dump({"CFBundleIdentifier": "com.example.app"}, stream)
+            with patch("age_new.cua_driver_desktop_provider.platform.system", return_value="Darwin"):
+                self.assertEqual(
+                    CuaDriverDesktopProvider._bundle_id_for_executable(str(executable)),
+                    "com.example.app",
+                )
 
     def test_unapproved_process_and_pid_reuse_are_rejected(self):
         with self.assertRaises(PermissionError):
