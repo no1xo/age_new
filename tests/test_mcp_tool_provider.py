@@ -28,10 +28,15 @@ from age_new.tool_registry import ToolRegistry
 @unittest.skipUnless(importlib.util.find_spec("mcp"), "install the optional mcp extra")
 class MCPToolProviderTests(unittest.TestCase):
     def setUp(self):
+        from mcp.types import ToolAnnotations
+
         self.server = MCPServer("age-new-mcp-provider-test")
         self.effects = []
 
-        @self.server.tool(structured_output=True)
+        @self.server.tool(
+            structured_output=True,
+            annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True),
+        )
         def lookup(query: str, limit: int = 5) -> dict:
             return {"query": query, "limit": limit}
 
@@ -87,6 +92,8 @@ class MCPToolProviderTests(unittest.TestCase):
 
     def test_read_only_mcp_tool_is_registered_and_called_through_provider_contract(self):
         descriptor = self.tools["lookup"]
+        self.assertFalse(descriptor.annotations["readOnlyHint"])
+        self.assertTrue(descriptor.annotations["destructiveHint"])
         binding = build_mcp_tool_binding(
             self.runtime,
             descriptor,
@@ -94,6 +101,7 @@ class MCPToolProviderTests(unittest.TestCase):
             server_id="workspace",
             auth_context_ref="tenant_readonly",
         )
+        self.assertFalse(binding.registration.side_effect)
         registry = ToolRegistry()
         registry.register_provider(binding.provider)
         registry.register_tool(binding.registration)
