@@ -19,6 +19,7 @@ class _FixtureHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         body = b"""<!doctype html><html><head><title>Age New Fixture</title></head>
         <body><label for="query">Query</label><input id="query" aria-label="Query">
+        <input type="password" aria-label="Password" value="fixture-secret">
         <button type="button">Continue</button><p id="status">ready</p></body></html>"""
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -93,6 +94,10 @@ class PlaywrightBrowserProviderTests(unittest.TestCase):
         self.assertEqual(result["origin"], self.origin)
         self.assertEqual(result["revision"], 1)
         self.assertTrue(any(slot["label"] == "Continue" for slot in result["slots"]))
+        password = next(slot for slot in result["slots"] if slot["label"] == "Password")
+        self.assertTrue(password["sensitive"])
+        self.assertEqual(password["text"], "[REDACTED]")
+        self.assertNotIn("fixture-secret", str(result))
         self.assertTrue(entered)
 
         observed_at = datetime.fromisoformat(result["observed_at"])
