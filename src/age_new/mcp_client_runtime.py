@@ -1,12 +1,13 @@
 """Bounded synchronous lifecycle bridge for the official asynchronous MCP client.
 
-The runtime owns one long-lived MCP Client session and serializes discovery/calls.
-Tool authorization and execution remain the responsibility of ToolRegistry and
-ToolExecutor; this module deliberately exposes no policy bypass.
+A single long-lived portal task owns the async Client context. Sync callers send
+commands to that task; they never enter, use, or exit the Client from unrelated
+AnyIO tasks. Tool authorization remains the responsibility of ToolRegistry and
+ToolExecutor.
 """
 from __future__ import annotations
 
-from concurrent.futures import TimeoutError as FutureTimeoutError
+from concurrent.futures import Future, TimeoutError as FutureTimeoutError
 from dataclasses import dataclass
 import ipaddress
 import json
@@ -58,6 +59,18 @@ class MCPDiscoveredTool:
         return json.loads(self.annotations_json) if self.annotations_json is not None else None
 
 
+@dataclass(slots=True)
+class _MCPCommand:
+    kind: str
+    future: Future
+    cursor: str | None = None
+    name: str | None = None
+    arguments: dict | None = None
+    timeout_seconds: float | None = None
+    cancel_flag: threading.Event | None = None
+    cancel_reason: str | None = None
+
+
 class MCPClientRuntime:
     """Persistent MCP client session with bounded pagination and cancellable calls."""
 
@@ -82,6 +95,7 @@ class MCPClientRuntime:
             raise ValueError("max_pages must be between 1 and 128")
 
         try:
+            from anyio import create_memory_object_stream
             from anyio.from_thread import start_blocking_portal
             from mcp import Client
             from mcp.client.stdio import StdioServerParameters
@@ -101,47 +115,24 @@ class MCPClientRuntime:
         self._lock = threading.RLock()
         self._closed = False
         self._discovered: Mapping[str, MCPDiscoveredTool] = MappingProxyType({})
+        self._create_memory_object_stream = create_memory_object_stream
         self._portal_context = start_blocking_portal()
         self._portal = self._portal_context.__enter__()
+        ready: Future = Future()
+        self._worker_future = self._portal.start_task_soon(
+            self._serve, Client, server, self._read_timeout_seconds, auth, ready,
+        )
         try:
-            self._client = self._portal.call(
-                self._open_client,
-                Client,
-                server,
-                self._read_timeout_seconds,
-                auth,
-            )
+            metadata = ready.result(timeout=self._read_timeout_seconds + 5.0)
         except BaseException:
-            self._portal_context.__exit__(*sys.exc_info())
+            self._worker_future.cancel()
             self._closed = True
+            self._portal_context.__exit__(*sys.exc_info())
             raise
 
-        capabilities = getattr(self._client, "server_capabilities", None)
-        if capabilities is None or getattr(capabilities, "tools", None) is None:
-            self.close()
-            raise MCPClientProtocolError("MCP server did not declare the tools capability")
-
-        self.server_info = self._model_dict(getattr(self._client, "server_info", None))
-        self.protocol_version = getattr(self._client, "protocol_version", None)
-        self.server_capabilities = self._model_dict(capabilities)
-
-    @staticmethod
-    async def _open_client(
-        client_type: type,
-        server: object,
-        read_timeout_seconds: float,
-        auth: object | None,
-    ) -> object:
-        options = {
-            "read_timeout_seconds": read_timeout_seconds,
-            "keep_open_on_network_error": True,
-            "validate_tool_results": True,
-        }
-        if auth is not None:
-            options["auth"] = auth
-        client = client_type(server, **options)
-        await client.__aenter__()
-        return client
+        self.server_info = metadata["server_info"]
+        self.protocol_version = metadata["protocol_version"]
+        self.server_capabilities = metadata["server_capabilities"]
 
     @staticmethod
     def _validate_server(server: object, stdio_type: type, server_type: type) -> None:
@@ -233,9 +224,125 @@ class MCPClientRuntime:
             raise ValueError(f"{label} exceeds its {max_bytes}-byte limit")
         return encoded
 
+    @staticmethod
+    async def _execute_call(client: object, command: _MCPCommand) -> None:
+        assert command.cancel_flag is not None
+        if command.cancel_flag.is_set():
+            error = (
+                MCPRequestTimeout("MCP tool call timed out; remote outcome may be unknown")
+                if command.cancel_reason == "timeout"
+                else InterruptedError("MCP tool call was cancelled; remote outcome may be unknown")
+            )
+            command.future.set_exception(error)
+            return
+
+        import anyio
+
+        done = anyio.Event()
+
+        async def invoke() -> None:
+            try:
+                result = await client.call_tool(
+                    command.name,
+                    command.arguments,
+                    read_timeout_seconds=command.timeout_seconds,
+                )
+            except BaseException as error:
+                if command.cancel_flag.is_set():
+                    if command.cancel_reason == "timeout":
+                        command.future.set_exception(
+                            MCPRequestTimeout("MCP tool call timed out; remote outcome may be unknown")
+                        )
+                    else:
+                        command.future.set_exception(
+                            InterruptedError("MCP tool call was cancelled; remote outcome may be unknown")
+                        )
+                elif any("Timeout" in base.__name__ for base in type(error).__mro__):
+                    command.future.set_exception(
+                        MCPRequestTimeout("MCP tool call timed out; remote outcome may be unknown")
+                    )
+                else:
+                    command.future.set_exception(error)
+            else:
+                command.future.set_result(result)
+            finally:
+                done.set()
+
+        async def watch_cancellation(task_group: object) -> None:
+            while not done.is_set():
+                if command.cancel_flag.is_set():
+                    task_group.cancel_scope.cancel()
+                    return
+                await anyio.sleep(0.02)
+
+        async with anyio.create_task_group() as task_group:
+            task_group.start_soon(invoke)
+            task_group.start_soon(watch_cancellation, task_group)
+
+    async def _serve(
+        self,
+        client_type: type,
+        server: object,
+        read_timeout_seconds: float,
+        auth: object | None,
+        ready: Future,
+    ) -> None:
+        import anyio
+
+        send_stream, receive_stream = self._create_memory_object_stream(0)
+        options = {
+            "read_timeout_seconds": read_timeout_seconds,
+            "keep_open_on_network_error": True,
+            "validate_tool_results": True,
+        }
+        if auth is not None:
+            options["auth"] = auth
+        try:
+            async with send_stream, receive_stream:
+                async with client_type(server, **options) as client:
+                    capabilities = getattr(client, "server_capabilities", None)
+                    if capabilities is None or getattr(capabilities, "tools", None) is None:
+                        raise MCPClientProtocolError("MCP server did not declare the tools capability")
+                    if not ready.done():
+                        ready.set_result({
+                            "server_info": self._model_dict(getattr(client, "server_info", None)),
+                            "protocol_version": getattr(client, "protocol_version", None),
+                            "server_capabilities": self._model_dict(capabilities),
+                        })
+                    async for command in receive_stream:
+                        if command.kind == "close":
+                            if not command.future.done():
+                                command.future.set_result(None)
+                            break
+                        try:
+                            if command.kind == "list_tools":
+                                result = await client.list_tools(cursor=command.cursor)
+                                command.future.set_result(result)
+                            elif command.kind == "call_tool":
+                                await self._execute_call(client, command)
+                            else:
+                                raise MCPClientProtocolError("unknown internal MCP client command")
+                        except BaseException as error:
+                            if not command.future.done():
+                                command.future.set_exception(error)
+        except BaseException as error:
+            if not ready.done():
+                ready.set_exception(error)
+            raise
+
+    async def _enqueue(self, command: _MCPCommand) -> None:
+        await self._send_stream.send(command)
+
     def _ensure_open(self) -> None:
         if self._closed:
             raise MCPClientClosed("MCP client runtime is closed")
+
+    def _submit(self, command: _MCPCommand, *, timeout_seconds: float) -> object:
+        self._portal.call(self._enqueue, command)
+        try:
+            return command.future.result(timeout=timeout_seconds)
+        except FutureTimeoutError:
+            raise MCPRequestTimeout("MCP client command timed out") from None
 
     def list_tools(self) -> tuple[MCPDiscoveredTool, ...]:
         """Discover all tool pages with hard bounds; annotations remain untrusted metadata."""
@@ -245,7 +352,10 @@ class MCPClientRuntime:
             seen_cursors: set[str] = set()
             discovered: list[MCPDiscoveredTool] = []
             for _ in range(self._max_pages):
-                page = self._portal.call(self._client.list_tools, cursor=cursor)
+                command = _MCPCommand("list_tools", Future(), cursor=cursor)
+                page = self._submit(
+                    command, timeout_seconds=self._read_timeout_seconds + 1.0,
+                )
                 page_tools = getattr(page, "tools", None)
                 if not isinstance(page_tools, (list, tuple)):
                     raise MCPClientProtocolError("MCP list_tools returned an invalid tools page")
@@ -331,32 +441,38 @@ class MCPClientRuntime:
                 raise ValueError("MCP call timeout must be between 0.1 and 300 seconds")
             if cancellation_check is not None and not callable(cancellation_check):
                 raise TypeError("cancellation_check must be callable")
-            parsed_arguments = json.loads(encoded_arguments)
-            deadline = time.monotonic() + float(timeout)
-            future = self._portal.start_task_soon(
-                self._client.call_tool,
-                name,
-                parsed_arguments,
-                read_timeout_seconds=float(timeout),
+
+            command = _MCPCommand(
+                "call_tool",
+                Future(),
+                name=name,
+                arguments=json.loads(encoded_arguments),
+                timeout_seconds=float(timeout),
+                cancel_flag=threading.Event(),
             )
+            self._portal.call(self._enqueue, command)
+            deadline = time.monotonic() + float(timeout)
             while True:
                 try:
                     cancelled = cancellation_check is not None and cancellation_check()
                 except BaseException:
-                    future.cancel()
+                    command.cancel_reason = "cancelled"
+                    command.cancel_flag.set()
                     raise
                 if cancelled:
-                    future.cancel()
+                    command.cancel_reason = "cancelled"
+                    command.cancel_flag.set()
                     raise InterruptedError("MCP tool call was cancelled; remote outcome may be unknown")
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
-                    future.cancel()
+                    command.cancel_reason = "timeout"
+                    command.cancel_flag.set()
                     raise MCPRequestTimeout("MCP tool call timed out; remote outcome may be unknown")
                 try:
-                    return future.result(timeout=min(0.05, remaining))
+                    return command.future.result(timeout=min(0.05, remaining))
                 except FutureTimeoutError:
-                    if future.done():
-                        return future.result()
+                    if command.future.done():
+                        return command.future.result()
                     continue
                 except Exception as error:
                     if any("Timeout" in base.__name__ for base in type(error).__mro__):
@@ -369,10 +485,13 @@ class MCPClientRuntime:
         with self._lock:
             if self._closed:
                 return
-            self._closed = True
+            command = _MCPCommand("close", Future())
             try:
-                self._portal.call(self._client.__aexit__, None, None, None)
+                self._portal.call(self._enqueue, command)
+                command.future.result(timeout=self._read_timeout_seconds + 5.0)
+                self._worker_future.result(timeout=self._read_timeout_seconds + 5.0)
             finally:
+                self._closed = True
                 self._portal_context.__exit__(None, None, None)
 
     def __enter__(self) -> MCPClientRuntime:
