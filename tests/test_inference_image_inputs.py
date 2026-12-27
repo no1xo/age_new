@@ -82,7 +82,7 @@ class ArtifactImageInputResolverTests(unittest.TestCase):
                 )
 
     def test_resolver_rejects_non_image_artifact_media_type(self):
-        other = self.storage.put(BytesIO(_PNG))
+        other = self.storage.put(BytesIO(_PNG + b"different artifact identity"))
         with self.database.transaction() as unit:
             self.catalog.register_object(
                 unit.connection, other,
