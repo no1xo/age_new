@@ -183,8 +183,19 @@ class PlaywrightBrowserProvider:
             if target_origin not in self.allowed_origins:
                 raise PermissionError("navigation origin is not in the adapter allowlist")
             current = session.state.current_observation
-            if current is not None and target_origin != current.origin.value:
-                raise PermissionError("cross-origin navigation requires a separately authorized session")
+            if current is not None:
+                if (
+                    invocation.arguments.get("expected_revision") != current.revision
+                    or invocation.arguments.get("expected_snapshot_hash") != current.snapshot_hash
+                ):
+                    raise BrowserObservationMismatch("navigation request does not match the current page revision")
+                if target_origin != current.origin.value:
+                    raise PermissionError("cross-origin navigation requires a separately authorized session")
+            elif any(
+                key in invocation.arguments
+                for key in ("expected_revision", "expected_snapshot_hash")
+            ):
+                raise BrowserObservationMismatch("initial navigation cannot claim an earlier observation")
             with side_effect_guard():
                 self._check_live(invocation)
                 session.page.goto(
