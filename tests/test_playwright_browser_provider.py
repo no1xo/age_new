@@ -18,7 +18,9 @@ from age_new.tool_registry import ToolRegistry
 class _FixtureHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         body = b"""<!doctype html><html><head><title>Age New Fixture</title></head>
-        <body><label for="query">Query</label><input id="query" aria-label="Query">
+        <body><form id="query-form" onsubmit="event.preventDefault(); document.getElementById('status').textContent='submitted';">
+        <label for="query">Query</label><input id="query" aria-label="Query">
+        <button type="submit">Submit query</button></form>
         <input type="password" aria-label="Password" value="fixture-secret">
         <button type="button">Continue</button><p id="status">ready</p></body></html>"""
         self.send_response(200)
@@ -195,15 +197,82 @@ class PlaywrightBrowserProviderTests(unittest.TestCase):
                 side_effect_guard=lambda: self._guard(lambda: None, []),
             )
 
+    def _observed_invocation(self, session_id, execution, *, tool_name, arguments):
+        session = self.provider._sessions[str(session_id)]
+        current = session.state.current_observation
+        return self._invocation(session_id, execution, tool_name=tool_name,
+            arguments={"session_id": str(session_id), "expected_revision": current.revision,
+                "expected_snapshot_hash": current.snapshot_hash, **arguments},
+            tab_id=str(session.tab_id), origin=current.origin.value,
+            observation_id=f"{session_id}:{current.sequence}", observation_version=current.revision,
+            observed_at=current.observed_at)
+
+    def test_fill_click_and_submit_are_observation_bound_and_guarded(self):
+        tab = TabId("playwright-actions-tab")
+        execution = ExecutionSessionId("playwright-actions-execution")
+        session_id = self.provider.open_session(tab, execution)
+        entered = []
+        observed = self.provider.execute(self._invocation(session_id, execution,
+            tool_name="browser_navigate_v1", arguments={"session_id": str(session_id), "url": self.url}),
+            before_side_effect=lambda: None, side_effect_guard=lambda: self._guard(lambda: None, entered))
+        filled = self.provider.execute(self._observed_invocation(session_id, execution, tool_name="browser_fill_v1",
+            arguments={"target_ref": "slot-1", "value": "query"}), before_side_effect=lambda: None,
+            side_effect_guard=lambda: self._guard(lambda: None, entered))
+        self.assertEqual(filled["action"], "fill")
+        self.assertGreater(filled["resulting_sequence"], observed["sequence"])
+        clicked = self.provider.execute(self._observed_invocation(session_id, execution, tool_name="browser_click_v1",
+            arguments={"target_ref": "slot-4"}), before_side_effect=lambda: None,
+            side_effect_guard=lambda: self._guard(lambda: None, entered))
+        self.assertEqual(clicked["action"], "click")
+        submitted = self.provider.execute(self._observed_invocation(session_id, execution, tool_name="browser_submit_v1",
+            arguments={"target_ref": "slot-2"}), before_side_effect=lambda: None,
+            side_effect_guard=lambda: self._guard(lambda: None, entered))
+        self.assertEqual(submitted["action"], "submit")
+        self.assertEqual(self.provider._sessions[str(session_id)].page.locator("#status").inner_text(), "submitted")
+        self.assertGreater(submitted["resulting_sequence"], clicked["resulting_sequence"])
+        self.assertTrue(submitted["evidence_ref"].startswith("browser-observation:"))
+        self.assertGreaterEqual(len(entered), 6)
+
+    def test_actions_reject_stale_snapshots_and_sensitive_targets(self):
+        tab = TabId("playwright-stale-actions-tab")
+        execution = ExecutionSessionId("playwright-stale-actions-execution")
+        session_id = self.provider.open_session(tab, execution)
+        observed = self.provider.execute(self._invocation(session_id, execution,
+            tool_name="browser_navigate_v1", arguments={"session_id": str(session_id), "url": self.url}),
+            before_side_effect=lambda: None, side_effect_guard=lambda: self._guard(lambda: None, []))
+        stale = self._observed_invocation(session_id, execution, tool_name="browser_fill_v1",
+            arguments={"target_ref": "slot-1", "value": "blocked"})
+        self.provider.execute(self._invocation(session_id, execution, tool_name="browser_inspect_v1",
+            arguments={"session_id": str(session_id), "expected_revision": observed["revision"],
+                "expected_snapshot_hash": observed["snapshot_hash"]}, tab_id=str(tab), origin=observed["origin"],
+            observation_id=observed["observation_id"], observation_version=observed["revision"],
+            observed_at=datetime.fromisoformat(observed["observed_at"])), before_side_effect=lambda: None,
+            side_effect_guard=lambda: self._guard(lambda: None, []))
+        with self.assertRaises(BrowserObservationMismatch):
+            self.provider.execute(stale, before_side_effect=lambda: None,
+                side_effect_guard=lambda: self._guard(lambda: None, []))
+        current = self.provider._sessions[str(session_id)].state.current_observation
+        sensitive = self._invocation(session_id, execution, tool_name="browser_fill_v1",
+            arguments={"session_id": str(session_id), "expected_revision": current.revision,
+                "expected_snapshot_hash": current.snapshot_hash, "target_ref": "slot-3", "value": "secret"},
+            tab_id=str(tab), origin=current.origin.value, observation_id=f"{session_id}:{current.sequence}",
+            observation_version=current.revision, observed_at=current.observed_at)
+        with self.assertRaises(PermissionError):
+            self.provider.execute(sensitive, before_side_effect=lambda: None,
+                side_effect_guard=lambda: self._guard(lambda: None, []))
+
     def test_registers_closed_policy_bound_browser_tools(self):
         registry = ToolRegistry()
         self.provider.register_tools(registry)
         snapshot = registry.freeze()
         self.assertEqual(
             {item.definition.name for item in snapshot.registrations},
-            {"browser_navigate_v1", "browser_inspect_v1"},
+            {"browser_navigate_v1", "browser_inspect_v1", "browser_click_v1", "browser_fill_v1", "browser_submit_v1"},
         )
         self.assertTrue(all(item.resource_scope_required for item in snapshot.registrations))
+        self.assertTrue(snapshot.resolve_tool("browser_submit_v1").requires_approval)
+        self.assertFalse(snapshot.resolve_tool("browser_click_v1").requires_approval)
+        self.assertFalse(snapshot.resolve_tool("browser_fill_v1").requires_approval)
 
 
 if __name__ == "__main__":

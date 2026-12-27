@@ -18,7 +18,7 @@ from age_new.browser_bridge import (
     BrowserSlot, BrowserSlotKind,
 )
 from age_new.domain.ids import (
-    BrowserSessionId, ExecutionSessionId, PageId, ResourceId, TabId,
+    BrowserActionId, BrowserSessionId, ExecutionSessionId, PageId, ResourceId, TabId,
 )
 from age_new.domain.resource_leases import ResourceKind
 from age_new.model_registry import ToolDefinition
@@ -53,6 +53,7 @@ class _BrowserSession:
     page_id: PageId
     sequence: int = 0
     observed_raw_url: str | None = None
+    navigation_origin: str | None = None
 
 
 class PlaywrightBrowserProvider:
@@ -116,7 +117,6 @@ class PlaywrightBrowserProvider:
                 service_workers="block",
             )
             context.set_default_timeout(self.action_timeout_ms)
-            context.route("**/*", self._route_request)
             page = context.new_page()
             session = _BrowserSession(
                 session_id=session_id,
@@ -128,6 +128,7 @@ class PlaywrightBrowserProvider:
                 state=BrowserSessionState(session_id, tab_id),
                 page_id=PageId.new(),
             )
+            context.route("**/*", lambda route: self._route_request(route, session))
             page.on("framenavigated", lambda frame: self._on_navigation(session, frame))
             page.on("popup", lambda popup: popup.close())
             self._sessions[str(session_id)] = session
@@ -196,13 +197,17 @@ class PlaywrightBrowserProvider:
                 for key in ("expected_revision", "expected_snapshot_hash")
             ):
                 raise BrowserObservationMismatch("initial navigation cannot claim an earlier observation")
-            with side_effect_guard():
-                self._check_live(invocation)
-                session.page.goto(
-                    target,
-                    wait_until="domcontentloaded",
-                    timeout=self._remaining_ms(invocation),
-                )
+            session.navigation_origin = target_origin
+            try:
+                with side_effect_guard():
+                    self._check_live(invocation)
+                    session.page.goto(
+                        target,
+                        wait_until="domcontentloaded",
+                        timeout=self._remaining_ms(invocation),
+                    )
+            finally:
+                session.navigation_origin = None
             with side_effect_guard():
                 self._check_live(invocation)
                 return self._observe(session)
@@ -217,10 +222,15 @@ class PlaywrightBrowserProvider:
             with side_effect_guard():
                 self._check_live(invocation)
                 return self._observe(session)
+        if tool_name in {"browser_click_v1", "browser_fill_v1", "browser_submit_v1"}:
+            return self._execute_action(
+                invocation, session, side_effect_guard=side_effect_guard,
+                action=tool_name.removeprefix("browser_").removesuffix("_v1"),
+            )
         raise ValueError("unsupported Playwright browser tool")
 
     def register_tools(self, registry: ToolRegistry) -> None:
-        """Register the adapter and its first bounded navigation/inspection tools."""
+        """Register bounded navigation, inspection and freshness-bound page actions."""
         registry.register_provider(self)
         common = {
             "type": "object",
@@ -243,9 +253,24 @@ class PlaywrightBrowserProvider:
             "expected_snapshot_hash": {"type": "string", "minLength": 64, "maxLength": 64},
         })
         inspect["required"].extend(["expected_revision", "expected_snapshot_hash"])
-        for name, schema, capability, action, side_effect, timeout in (
-            ("browser_navigate_v1", navigate, "browser.navigate", "navigate", True, 30),
-            ("browser_inspect_v1", inspect, "browser.inspect", "inspect", False, 10),
+        action_common = json.loads(json.dumps(common))
+        action_common["properties"].update({
+            "expected_revision": {"type": "integer", "minimum": 1},
+            "expected_snapshot_hash": {"type": "string", "minLength": 64, "maxLength": 64},
+            "target_ref": {"type": "string", "minLength": 6, "maxLength": 16},
+        })
+        action_common["required"].extend(["expected_revision", "expected_snapshot_hash", "target_ref"])
+        click = json.loads(json.dumps(action_common))
+        fill = json.loads(json.dumps(action_common))
+        fill["properties"]["value"] = {"type": "string", "maxLength": 8192}
+        fill["required"].append("value")
+        submit = json.loads(json.dumps(action_common))
+        for name, schema, capability, action, side_effect, requires_approval, timeout in (
+            ("browser_navigate_v1", navigate, "browser.navigate", "navigate", True, False, 30),
+            ("browser_inspect_v1", inspect, "browser.inspect", "inspect", False, False, 10),
+            ("browser_click_v1", click, "browser.click", "click", True, False, 20),
+            ("browser_fill_v1", fill, "browser.fill", "fill", True, False, 20),
+            ("browser_submit_v1", submit, "browser.submit", "submit", True, True, 30),
         ):
             registry.register_tool(ToolRegistration(
                 definition=ToolDefinition.from_schema(name, schema),
@@ -256,12 +281,12 @@ class PlaywrightBrowserProvider:
                 capability=capability,
                 action=action,
                 resource_kind=ResourceKind.BROWSER_TAB,
-                requires_approval=False,
+                requires_approval=requires_approval,
                 result_retention_class="standard",
                 side_effect=side_effect,
                 resource_scope_required=True,
                 idempotency_required=side_effect,
-                max_argument_bytes=4096,
+                max_argument_bytes=16_384,
                 max_result_bytes=262_144,
                 timeout_seconds=timeout,
             ))
@@ -282,7 +307,7 @@ class PlaywrightBrowserProvider:
             self._playwright = self._browser = None
             raise PlaywrightUnavailable("Playwright Chromium could not be started") from error
 
-    def _route_request(self, route) -> None:
+    def _route_request(self, route, session: _BrowserSession) -> None:
         try:
             origin = BrowserOrigin.from_url(route.request.url).value
         except ValueError:
@@ -291,6 +316,17 @@ class PlaywrightBrowserProvider:
         if origin not in self.allowed_origins:
             route.abort()
             return
+        try:
+            is_main_navigation = route.request.is_navigation_request() and route.request.frame == session.page.main_frame
+        except Exception:
+            route.abort()
+            return
+        if is_main_navigation:
+            current = session.state.current_observation
+            expected_origin = current.origin.value if current is not None else session.navigation_origin
+            if expected_origin is not None and origin != expected_origin:
+                route.abort()
+                return
         route.continue_()
 
     @staticmethod
@@ -361,14 +397,15 @@ class PlaywrightBrowserProvider:
             const labels = el.labels ? Array.from(el.labels).map(x => x.innerText || '').join(' ') : '';
             const label = (el.getAttribute('aria-label') || labels ||
               el.getAttribute('placeholder') || el.innerText || el.getAttribute('title') || '').trim();
-            return {tag, label: label.slice(0, 100), text: (el.innerText || '').trim().slice(0, 1000)};
+            const submit = Boolean(el.form) && ((tag === 'button' && el.type === 'submit') || (tag === 'input' && ['submit', 'image'].includes(el.type)));
+            return {tag, type: el.type || '', submit, label: label.slice(0, 100), text: (el.innerText || '').trim().slice(0, 1000)};
           }).filter(x => x.label.length > 0);
         }""")
         slots = []
         for raw in raw_slots:
             tag = raw["tag"]
             label = raw["label"]
-            sensitive = bool(
+            sensitive = raw["type"] == "password" or bool(
                 re.search(
                     r"(password|passcode|otp|one[- ]time|cvv|cvc|card|iban|secret|token|"
                     r"api.?key|ssn|social.?security|passport|national.?id|tax.?id|"
@@ -384,7 +421,7 @@ class PlaywrightBrowserProvider:
                 )
             )
             kind = BrowserSlotKind.INPUT if tag in {"input", "textarea", "select"} else BrowserSlotKind.ACTION
-            role = "input" if kind is BrowserSlotKind.INPUT else ("link" if tag == "a" else "button")
+            role = "input" if kind is BrowserSlotKind.INPUT else "submit" if raw["submit"] else "link" if tag == "a" else "button"
             slots.append(BrowserSlot(
                 slot_ref=f"slot-{len(slots) + 1}",
                 kind=kind,
@@ -445,6 +482,72 @@ class PlaywrightBrowserProvider:
                 for slot in observation.slots
             ],
         }
+
+    def _execute_action(self, invocation, session: _BrowserSession, *, side_effect_guard, action: str) -> dict:
+        self._validate_current_binding(invocation, session, required=True)
+        current = session.state.current_observation
+        if invocation.arguments.get("expected_revision") != current.revision or invocation.arguments.get("expected_snapshot_hash") != current.snapshot_hash:
+            raise BrowserObservationMismatch("action request does not match the current page revision")
+        target_ref = invocation.arguments.get("target_ref")
+        slot = next((item for item in current.slots if item.slot_ref == target_ref), None)
+        if slot is None:
+            raise BrowserObservationMismatch("action target is not present in the current observation")
+        if slot.sensitive:
+            raise PermissionError("sensitive browser targets cannot be changed through model-proposed actions")
+        if action == "fill":
+            if slot.kind is not BrowserSlotKind.INPUT:
+                raise ValueError("fill requires an observed input target")
+            value = invocation.arguments.get("value")
+            if not isinstance(value, str) or len(value) > 8192:
+                raise ValueError("fill value must be a string of at most 8192 characters")
+        elif action == "click":
+            if slot.kind is not BrowserSlotKind.ACTION or slot.role not in {"button", "link"}:
+                raise ValueError("click requires an observed non-submit button or link")
+        elif action == "submit":
+            if slot.kind is not BrowserSlotKind.ACTION or slot.role != "submit":
+                raise ValueError("submit requires an observed form submit control")
+        else:
+            raise ValueError("unsupported browser action")
+        with side_effect_guard():
+            self._check_live(invocation)
+            locator = self._resolve_target(session.page, slot)
+            if action == "fill":
+                tag_type = locator.evaluate("(el) => ({tag: el.tagName.toLowerCase(), type: (el.type || '').toLowerCase()})")
+                if tag_type["tag"] not in {"input", "textarea"} or tag_type["type"] in {
+                    "password", "email", "tel", "hidden", "file", "checkbox", "radio", "submit",
+                    "button", "image", "reset", "color", "range",
+                }:
+                    raise ValueError("fill target is not an allowed plain-text input")
+                locator.fill(value, timeout=self._remaining_ms(invocation))
+            else:
+                locator.click(timeout=self._remaining_ms(invocation))
+        with side_effect_guard():
+            self._check_live(invocation)
+            observation = self._observe(session)
+        return {
+            "action_id": str(BrowserActionId.new()), "action": action, "status": "succeeded",
+            "expected_revision": current.revision, "resulting_sequence": observation["sequence"],
+            "resulting_revision": observation["revision"], "resulting_snapshot_hash": observation["snapshot_hash"],
+            "evidence_ref": "browser-observation:" + observation["observation_id"], "observation": observation,
+        }
+
+    @staticmethod
+    def _resolve_target(page, slot: BrowserSlot):
+        if slot.kind is BrowserSlotKind.INPUT:
+            locator = page.get_by_label(slot.label, exact=True)
+            count = locator.count()
+            if count == 0:
+                locator = page.get_by_placeholder(slot.label, exact=True)
+                count = locator.count()
+        else:
+            role = "link" if slot.role == "link" else "button"
+            locator = page.get_by_role(role, name=slot.label, exact=True)
+            count = locator.count()
+        if count != 1:
+            raise BrowserObservationMismatch("accessible target must resolve to exactly one current element")
+        if not locator.is_visible() or not locator.is_enabled():
+            raise BrowserObservationMismatch("accessible target is not visible and enabled")
+        return locator
 
     @staticmethod
     def _safe_page_url(value: str) -> str:
