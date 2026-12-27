@@ -283,3 +283,8 @@ The pinned upstream source is Cua Driver `0.79.3`, tag commit `eef1c31fdd28bd0d8
 Wayland does not provide general arbitrary non-focused-window input. Its `libei` path targets compositor input focus, so the provider must treat unsupported background targeting as a refusal rather than claiming physical-input isolation. Windows and macOS have PID/window-targeted background routes as well as global HID/foreground routes; Age New must not automatically select global HID or foreground delivery for background work.
 
 **Acceptance still required:** physical user keyboard/mouse activity must be exercised concurrently with an agent task on each supported OS; focus, foreground-window and physical-cursor preservation must be independently observed; agent-process termination must verify cleanup/reclamation without stealing or dropping the user's input. Linux/X11 fixture CI is evidence for that fixture path only, not a substitute for physical macOS/Windows or Wayland acceptance.
+
+
+#### Durable tool-operation envelope (PR in progress, 2026-12-27)
+
+The canonical `tool.operation_prepared` event is being extended with a non-secret execution envelope: operation and idempotency identity, request hash, provider/configuration identity, capability/action, policy decision, exact resource and fencing lease, observation revision, and a hash of the approval reference. Raw arguments and approval tokens are deliberately excluded. This creates the durable provenance needed for future adapter-specific reconciliation; it does not itself reconcile, retry, or reopen an `OUTCOME_UNKNOWN` operation.

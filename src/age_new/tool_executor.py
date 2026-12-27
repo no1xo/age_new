@@ -319,13 +319,47 @@ class ToolExecutor:
                     event_type="tool.operation_prepared",
                     sequence=unit.next_task_event_sequence(task_lease.task_id),
                     payload={
+                        # Durable, non-secret execution envelope for later adapter reconciliation.
+                        # Raw tool arguments and approval references are deliberately not persisted.
+                        "operation_id": str(operation_id),
                         "call_id": proposal.call_id,
+                        "idempotency_key": idempotency_key,
                         "tool_name": registration.definition.name,
                         "tool_version": registration.version,
                         "provider_ref": registration.provider_ref,
                         "provider_version": registration.provider_version,
+                        "provider_config_digest": registration.provider_config_digest,
                         "arguments_sha256": arguments_digest,
+                        "capability": registration.capability,
+                        "action": registration.action,
+                        "side_effect": registration.side_effect,
+                        "requires_approval": registration.requires_approval,
+                        "policy_version": self.policy_runtime.rules.policy_version,
                         "policy_decision_ref": decision.decision_id,
+                        "approval_reference_sha256": (
+                            sha256(context.approval_reference.encode("utf-8")).hexdigest()
+                            if context.approval_reference is not None else None
+                        ),
+                        "task_lease_id": str(task_lease.lease_id),
+                        "task_fencing_token": task_lease.fencing_token,
+                        "resource_id": str(resource_id) if resource_id is not None else None,
+                        "resource_kind": (
+                            registration.resource_kind.value
+                            if registration.resource_kind is not None else None
+                        ),
+                        "resource_lease_id": (
+                            str(resource_record.lease.lease_id) if resource_record is not None else None
+                        ),
+                        "resource_fencing_token": (
+                            resource_record.lease.fencing_token if resource_record is not None else None
+                        ),
+                        "tab_id": str(context.tab_id) if context.tab_id is not None else None,
+                        "origin": context.origin,
+                        "observation_id": context.observation_id,
+                        "observation_version": context.observation_version,
+                        "observed_at": (
+                            context.observed_at.isoformat() if context.observed_at is not None else None
+                        ),
                     },
                     workspace_id=workspace_id,
                     task_id=task_lease.task_id,

@@ -1,5 +1,6 @@
 """CUA desktop vertical slice through ToolExecutor, PolicyRuntime and OperationJournal."""
 from datetime import datetime, timezone
+from hashlib import sha256
 from importlib.util import find_spec
 import json
 import os
@@ -267,8 +268,38 @@ class CuaDriverToolExecutionE2ETests(unittest.TestCase):
                 )
                 with database.transaction() as unit:
                     operations = unit.list_task_operations(task_id)
+                    events = unit.events.list_for_task(unit.connection, task_id)
                 self.assertEqual(len(operations), 2)
                 self.assertTrue(all(item.status is OperationStatus.SUCCEEDED for item in operations))
+
+                click_operation = next(
+                    item for item in operations if item.idempotency_key == "cua-e2e-click"
+                )
+                prepared = next(
+                    event for event in events
+                    if event.event_type == "tool.operation_prepared"
+                    and event.payload.get("operation_id") == str(click_operation.operation_id)
+                )
+                envelope = prepared.payload
+                click_registration = snapshot.resolve_tool("desktop_click_v1")
+                self.assertEqual(envelope["arguments_sha256"], click_operation.request_hash)
+                self.assertEqual(envelope["provider_ref"], click_registration.provider_ref)
+                self.assertEqual(envelope["provider_config_digest"], click_registration.provider_config_digest)
+                self.assertEqual(envelope["capability"], "desktop.click")
+                self.assertEqual(envelope["action"], "click")
+                self.assertEqual(envelope["resource_id"], str(resource_id))
+                self.assertEqual(envelope["resource_kind"], ResourceKind.DESKTOP.value)
+                self.assertEqual(envelope["resource_lease_id"], str(write_lease.lease.lease_id))
+                self.assertEqual(envelope["resource_fencing_token"], write_lease.lease.fencing_token)
+                self.assertEqual(envelope["observation_id"], observation["observation_id"])
+                self.assertEqual(envelope["observation_version"], observation["revision"])
+                self.assertEqual(
+                    envelope["approval_reference_sha256"],
+                    sha256(("test-approval:" + click_digest).encode("utf-8")).hexdigest(),
+                )
+                self.assertNotIn("approval_reference", envelope)
+                self.assertNotIn("target_ref", envelope)
+                self.assertNotIn("session_id", envelope)
             finally:
                 for record in reversed(acquired):
                     resource_manager.release(record.lease.lease_id, record.lease.fencing_token)
