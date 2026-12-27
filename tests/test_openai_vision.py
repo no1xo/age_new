@@ -148,6 +148,39 @@ class VisionProviderTests(unittest.TestCase):
             provider.generate(self.model, self.request)
         self.assertIsNone(self.server.request_body)
 
+    def test_image_count_limit_fails_before_network_call(self):
+        two_images = InferenceRequest(
+            self.request.request_ref, self.model.model_id, self.context, 128,
+            required_capabilities=(ModelCapability.TEXT_GENERATION, ModelCapability.VISION),
+            images=(self.image, self.image),
+        )
+        provider = OpenAICompatibleProvider(
+            "vision-provider",
+            self._profile(OpenAICompatibleAPI.CHAT_COMPLETIONS, max_images=1),
+        )
+        with self.assertRaises(UnsupportedProviderCapability):
+            provider.generate(self.model, two_images)
+        self.assertIsNone(self.server.request_body)
+
+    def test_aggregate_image_byte_limit_fails_before_network_call(self):
+        image_size = self.image.byte_size
+        provider = OpenAICompatibleProvider(
+            "vision-provider",
+            self._profile(
+                OpenAICompatibleAPI.CHAT_COMPLETIONS,
+                max_image_bytes=image_size,
+                max_total_image_bytes=image_size + 1,
+            ),
+        )
+        two_images = InferenceRequest(
+            self.request.request_ref, self.model.model_id, self.context, 128,
+            required_capabilities=(ModelCapability.TEXT_GENERATION, ModelCapability.VISION),
+            images=(self.image, self.image),
+        )
+        with self.assertRaises(UnsupportedProviderCapability):
+            provider.generate(self.model, two_images)
+        self.assertIsNone(self.server.request_body)
+
     def test_vision_profile_requires_explicit_resource_limits(self):
         with self.assertRaises(ValueError):
             OpenAICompatibleEndpointProfile.from_base_url(
