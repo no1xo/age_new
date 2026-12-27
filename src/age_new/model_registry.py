@@ -214,22 +214,22 @@ class StructuredOutputSpec:
                 raise ValueError("strict structured objects must set additionalProperties=false")
             if set(required) != set(properties) or len(required) != len(set(required)):
                 raise ValueError("strict structured objects must require every declared property")
-        schema_keys = {
-            "properties", "patternProperties", "items", "prefixItems", "anyOf",
-            "allOf", "oneOf", "not", "if", "then", "else", "$defs",
+        mapping_keys = {"properties", "patternProperties", "$defs"}
+        schema_keys = mapping_keys | {
+            "items", "prefixItems", "anyOf", "allOf", "oneOf", "not", "if", "then", "else",
         }
         for key in schema_keys:
             child = schema.get(key)
-            if isinstance(child, dict):
+            if key in mapping_keys and isinstance(child, dict):
                 for value in child.values():
-                    if isinstance(value, dict):
-                        StructuredOutputSpec._validate_strict_schema_shape(value)
-            elif isinstance(child, list):
-                for value in child:
                     if isinstance(value, dict):
                         StructuredOutputSpec._validate_strict_schema_shape(value)
             elif isinstance(child, dict):
                 StructuredOutputSpec._validate_strict_schema_shape(child)
+            elif isinstance(child, list):
+                for value in child:
+                    if isinstance(value, dict):
+                        StructuredOutputSpec._validate_strict_schema_shape(value)
 
     def schema(self) -> dict:
         return json.loads(self.schema_json)
