@@ -34,6 +34,9 @@ class _FakeRuntime:
         self.server = server
         self.options = options
 
+    def _bind_registry_identity(self, registry_digest, server_id, auth_context_ref):
+        self.registry_identity = (registry_digest, server_id, auth_context_ref)
+
 
 class MCPServerRegistryTests(unittest.TestCase):
     def test_registry_freezes_sorted_allowlist_and_rejects_mutation(self):
