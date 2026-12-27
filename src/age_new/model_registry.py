@@ -326,6 +326,7 @@ class InferenceRequest:
     tool_choice: str = "auto"
     structured_output: StructuredOutputSpec | None = None
     images: tuple[ImageInput, ...] = ()
+    image_token_budget: int = 0
 
     def __post_init__(self) -> None:
         if not isinstance(self.request_ref, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", self.request_ref):
@@ -371,6 +372,12 @@ class InferenceRequest:
             raise ValueError("image inputs require the vision capability")
         if ModelCapability.VISION in required and not images:
             raise ValueError("vision capability requires at least one image input")
+        if isinstance(self.image_token_budget, bool) or not isinstance(self.image_token_budget, int) or self.image_token_budget < 0:
+            raise ValueError("image_token_budget must be a non-negative integer")
+        if images and self.image_token_budget < 1:
+            raise ValueError("image inputs require an explicit positive model-specific token budget")
+        if not images and self.image_token_budget != 0:
+            raise ValueError("image_token_budget must be zero when no images are supplied")
         object.__setattr__(self, "images", images)
         if self.deadline_at is not None:
             if self.deadline_at.tzinfo is None or self.deadline_at.utcoffset() is None:
@@ -534,6 +541,7 @@ class InferenceDispatcher:
             raise ValueError("requested output exceeds the model's configured output limit")
         budgeted_window = (
             request.context.available_input_tokens
+            + request.image_token_budget
             + request.context.reserved_output_tokens
             + request.context.safety_margin_tokens
         )
