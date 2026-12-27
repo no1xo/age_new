@@ -66,6 +66,9 @@ class OpenAICompatibleEndpointProfile:
     api_key: str | None = field(default=None, repr=False, compare=False)
     timeout_seconds: float = 30.0
     max_response_bytes: int = 4 * 1024 * 1024
+    max_images: int | None = None
+    max_image_bytes: int | None = None
+    max_total_image_bytes: int | None = None
 
     @classmethod
     def from_base_url(
@@ -128,8 +131,8 @@ class OpenAICompatibleEndpointProfile:
             raise ValueError("capabilities must contain typed ModelCapability values")
         if len(capabilities) != len(set(capabilities)):
             raise ValueError("capabilities must be unique")
-        if any(item not in {ModelCapability.TEXT_GENERATION, ModelCapability.TOOL_CALLING, ModelCapability.STREAMING, ModelCapability.STRUCTURED_OUTPUT} for item in capabilities):
-            raise ValueError("this adapter version supports text_generation, tool_calling, streaming and structured_output only")
+        if any(item not in {ModelCapability.TEXT_GENERATION, ModelCapability.TOOL_CALLING, ModelCapability.STREAMING, ModelCapability.STRUCTURED_OUTPUT, ModelCapability.VISION} for item in capabilities):
+            raise ValueError("this adapter version supports text_generation, tool_calling, streaming, structured_output and vision only")
         if ModelCapability.TEXT_GENERATION not in capabilities:
             raise ValueError("text_generation capability is required")
         object.__setattr__(self, "capabilities", capabilities)
@@ -139,6 +142,37 @@ class OpenAICompatibleEndpointProfile:
             raise ValueError("timeout_seconds must be positive")
         if isinstance(self.max_response_bytes, bool) or not isinstance(self.max_response_bytes, int) or self.max_response_bytes < 1:
             raise ValueError("max_response_bytes must be a positive integer")
+        image_limits = (self.max_images, self.max_image_bytes, self.max_total_image_bytes)
+        if ModelCapability.VISION in capabilities:
+            if any(isinstance(value, bool) or not isinstance(value, int) or value < 1 for value in image_limits):
+                raise ValueError("vision profiles require explicit positive max_images, max_image_bytes and max_total_image_bytes")
+            if self.max_total_image_bytes < self.max_image_bytes:
+                raise ValueError("max_total_image_bytes must be at least max_image_bytes")
+        elif any(value is not None for value in image_limits):
+            raise ValueError("image limits may only be configured when vision capability is enabled")
+
+
+def validate_vision_request(
+    profile: OpenAICompatibleEndpointProfile,
+    descriptor: ModelDescriptor,
+    request: InferenceRequest,
+) -> None:
+    """Enforce explicit model, endpoint and deployment image limits."""
+    if not request.images:
+        return
+    if ModelCapability.VISION not in descriptor.capabilities or ModelModality.IMAGE not in descriptor.input_modalities:
+        raise UnsupportedProviderCapability("model descriptor does not support image input")
+    if ModelCapability.VISION not in profile.capabilities:
+        raise UnsupportedProviderCapability("endpoint profile does not support vision")
+    if len(request.images) > profile.max_images:
+        raise UnsupportedProviderCapability("request exceeds configured maximum image count")
+    total_bytes = 0
+    for image in request.images:
+        if image.byte_size > profile.max_image_bytes:
+            raise UnsupportedProviderCapability("an image exceeds configured per-image byte limit")
+        total_bytes += image.byte_size
+    if total_bytes > profile.max_total_image_bytes:
+        raise UnsupportedProviderCapability("request exceeds configured total image byte limit")
 
 
 class OpenAICompatibleProvider:
@@ -167,10 +201,21 @@ class OpenAICompatibleProvider:
             raise UnsupportedProviderCapability("endpoint profile does not support the requested capability")
         if request.tools and ModelCapability.TOOL_CALLING not in self.profile.capabilities:
             raise UnsupportedProviderCapability("endpoint profile does not support tool calling")
+        validate_vision_request(self.profile, descriptor, request)
         if self.profile.api is OpenAICompatibleAPI.CHAT_COMPLETIONS:
             body: dict[str, Any] = {
                 "model": descriptor.provider_model_ref,
-                "messages": [{"role": "user", "content": request.context.text}],
+                "messages": [{
+                    "role": "user",
+                    "content": (
+                        [{"type": "text", "text": request.context.text}]
+                        + [{
+                            "type": "image_url",
+                            "image_url": {"url": image.data_url, "detail": image.detail},
+                        } for image in request.images]
+                        if request.images else request.context.text
+                    ),
+                }],
                 "max_tokens": request.max_output_tokens,
                 "stream": False,
             }
@@ -189,7 +234,18 @@ class OpenAICompatibleProvider:
             return body
         body = {
             "model": descriptor.provider_model_ref,
-            "input": request.context.text,
+            "input": (
+                [{
+                    "role": "user",
+                    "content": (
+                        [{"type": "input_text", "text": request.context.text}]
+                        + [{
+                            "type": "input_image", "image_url": image.data_url, "detail": image.detail,
+                        } for image in request.images]
+                    ),
+                }]
+                if request.images else request.context.text
+            ),
             "max_output_tokens": request.max_output_tokens,
             "stream": False,
         }
@@ -352,6 +408,8 @@ class OpenAICompatibleProvider:
             raise UnsupportedProviderCapability("streaming tool-call proposals are not supported")
         if request.structured_output is not None:
             raise UnsupportedProviderCapability("structured output streaming is not supported")
+        if request.images:
+            raise UnsupportedProviderCapability("vision streaming is not supported")
         if request.max_output_tokens > descriptor.max_output_tokens:
             raise ValueError("requested output exceeds the model descriptor limit")
         self._check_stream_liveness(request)
