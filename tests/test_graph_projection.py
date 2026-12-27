@@ -242,9 +242,14 @@ class GraphProjectionTests(unittest.TestCase):
 
     def test_workspace_scoped_causality_can_cross_task_boundaries(self):
         workspace_id = WorkspaceId("shared-workspace")
+        parent_task_id = TaskId("task-parent")
+        parent_history = DomainEvent.now(
+            event_type="task.started", sequence=1, payload={},
+            workspace_id=workspace_id, task_id=parent_task_id,
+        )
         parent = DomainEvent.now(
-            event_type="task.completed", sequence=90, payload={},
-            workspace_id=workspace_id, task_id=TaskId("task-parent"),
+            event_type="task.completed", sequence=2, payload={},
+            workspace_id=workspace_id, task_id=parent_task_id,
         )
         child = DomainEvent.now(
             event_type="task.created", sequence=1, payload={},
@@ -252,6 +257,7 @@ class GraphProjectionTests(unittest.TestCase):
             parent_event_id=parent.event_id,
         )
         with self.database.transaction() as uow:
+            uow.append_event(parent_history)
             uow.append_event(parent)
             uow.append_event(child)
             scope = ScopeRef(ScopeType.WORKSPACE, workspace_id)
