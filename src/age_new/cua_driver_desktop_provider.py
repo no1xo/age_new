@@ -7,6 +7,9 @@ from datetime import datetime, timezone
 from hashlib import sha256
 import json
 import os
+import hmac
+import platform
+import plistlib
 from pathlib import Path
 import re
 import subprocess
@@ -41,7 +44,7 @@ _CHILD_ENV_ALLOWLIST = {
     "GTK_A11Y", "NO_AT_BRIDGE", "QT_ACCESSIBILITY",
 }
 _REQUIRED_REMOTE_TOOLS = {
-    "start_session", "end_session", "list_apps", "list_windows", "get_window_state", "click",
+    "start_session", "end_session", "list_windows", "get_window_state", "click",
 }
 
 
@@ -88,6 +91,7 @@ class CuaDriverDesktopProvider:
         max_elements: int = 40,
         runtime_factory: Callable | None = None,
         binary_path: str,
+        expected_binary_sha256: str,
     ) -> None:
         if isinstance(action_timeout_seconds, bool) or not isinstance(action_timeout_seconds, (int, float)) or not 1 <= action_timeout_seconds <= 30:
             raise ValueError("action_timeout_seconds must be between 1 and 30")
@@ -103,10 +107,13 @@ class CuaDriverDesktopProvider:
         self.allowed_bundle_ids = bundles
         self.action_timeout_seconds = float(action_timeout_seconds)
         self.max_elements = max_elements
+        if not isinstance(expected_binary_sha256, str) or not re.fullmatch(r"[a-f0-9]{64}", expected_binary_sha256):
+            raise ValueError("expected_binary_sha256 must be a lowercase SHA-256 digest")
         self._runtime_factory = runtime_factory
         self._binary_path = Path(binary_path)
+        self._expected_binary_sha256 = expected_binary_sha256
         self._sessions: dict[str, _DesktopSession] = {}
-        self._approved_processes: dict[int, tuple[str | None, str | None]] = {}
+        self._approved_processes: dict[int, tuple[str, str | None, float]] = {}
         self._closed = False
         self._runtime = None
         self._tempdir = tempfile.TemporaryDirectory(prefix="age-new-cua-bounded-")
@@ -118,6 +125,7 @@ class CuaDriverDesktopProvider:
             "allowed_executables": self.allowed_executables,
             "allowed_bundle_ids": self.allowed_bundle_ids,
             "binary_path": str(self._binary_path),
+            "expected_binary_sha256": self._expected_binary_sha256,
             "action_timeout_seconds": self.action_timeout_seconds,
             "max_elements": self.max_elements,
             "permission_mode": "bounded",
@@ -146,7 +154,7 @@ class CuaDriverDesktopProvider:
         path = Path(value)
         if not path.is_file():
             raise ValueError("allowed executable path must identify an existing file")
-        return str(path.resolve(strict=True))
+        return os.path.normcase(str(path.resolve(strict=True)))
 
     @staticmethod
     def _validate_bundle_id(value: str) -> str:
@@ -192,6 +200,12 @@ class CuaDriverDesktopProvider:
         binary = self._binary_path
         if not binary.is_absolute() or not binary.is_file() or not os.access(binary, os.X_OK):
             raise CuaDesktopProviderError("Cua Driver MCP executable must be an absolute executable file")
+        try:
+            binary_digest = sha256(binary.read_bytes()).hexdigest()
+        except OSError as error:
+            raise CuaDesktopProviderError("could not hash the configured Cua Driver binary") from error
+        if not hmac.compare_digest(binary_digest, self._expected_binary_sha256):
+            raise CuaDesktopProviderError("configured Cua Driver binary SHA-256 does not match the trusted pin")
         if self._runtime_factory is None:
             try:
                 version = subprocess.run(
@@ -208,7 +222,12 @@ class CuaDriverDesktopProvider:
             key: value for key, value in os.environ.items()
             if key.upper() in _CHILD_ENV_ALLOWLIST
         }
+        cua_home = Path(self._tempdir.name) / "cua-home"
+        cua_home.mkdir(mode=0o700, parents=True, exist_ok=True)
         env.update({
+            "CUA_HOME": str(cua_home),
+            "CUA_TELEMETRY": "0",
+            "DO_NOT_TRACK": "1",
             "CUA_DRIVER_PERMISSION_MODE": "bounded",
             "CUA_DRIVER_CAPABILITY_MANIFEST_FILE": str(self._manifest_path),
             "CUA_DRIVER_CAPABILITY_MANIFEST_APPROVED": "1",
@@ -238,7 +257,6 @@ class CuaDriverDesktopProvider:
     @staticmethod
     def _validate_remote_contract(discovered: Mapping[str, object]) -> None:
         required_properties = {
-            "list_apps": set(),
             "list_windows": {"pid", "on_screen_only"},
             "get_window_state": {
                 "pid", "window_id", "session", "include_accessibility_tree",
@@ -273,18 +291,58 @@ class CuaDriverDesktopProvider:
             raise CuaDesktopProviderError("Cua Driver MCP tool did not return structured JSON: " + name)
         return dict(structured)
 
+    @staticmethod
+    def _bundle_id_for_executable(executable: str) -> str | None:
+        if platform.system() != "Darwin":
+            return None
+        path = Path(executable)
+        for parent in (path, *path.parents):
+            if parent.suffix.lower() != ".app":
+                continue
+            info = parent / "Contents" / "Info.plist"
+            try:
+                with info.open("rb") as stream:
+                    value = plistlib.load(stream).get("CFBundleIdentifier")
+            except (OSError, ValueError, plistlib.InvalidFileException):
+                return None
+            return value if isinstance(value, str) and value else None
+        return None
+
+    def _resolve_process_identity(self, pid: int) -> tuple[str, str | None, float]:
+        """Resolve executable, bundle identity and process creation time on the host."""
+        try:
+            import psutil
+        except ImportError as error:
+            raise CuaDesktopProviderError(
+                "install the optional CUA extra to enable trusted process identity"
+            ) from error
+        try:
+            process = psutil.Process(pid)
+            created_before = process.create_time()
+            executable = process.exe()
+            created_after = psutil.Process(pid).create_time()
+        except (psutil.Error, OSError, ValueError) as error:
+            raise PermissionError("could not verify the desktop process identity") from error
+        if not executable or executable.endswith(" (deleted)") or created_before != created_after:
+            raise PermissionError("desktop process identity is unavailable or changed during inspection")
+        try:
+            resolved = os.path.normcase(str(Path(executable).resolve(strict=True)))
+        except (OSError, RuntimeError) as error:
+            raise PermissionError("could not resolve the desktop process executable") from error
+        bundle_id = self._bundle_id_for_executable(resolved)
+        if (
+            resolved not in self.allowed_executables
+            and (bundle_id is None or bundle_id not in self.allowed_bundle_ids)
+        ):
+            raise PermissionError("process executable or bundle ID is not in the host allowlist")
+        return resolved, bundle_id, float(created_after)
+
     def discover_windows(self, pid: int) -> list[dict[str, object]]:
         """Trusted host-side discovery; the model cannot choose a process or window."""
         if isinstance(pid, bool) or not isinstance(pid, int) or not 1 <= pid <= 4_294_967_295:
             raise ValueError("pid must be a positive 32-bit process identifier")
-        apps = self._call("list_apps", {}).get("apps", [])
-        app = next((item for item in apps if item.get("pid") == pid and item.get("running") is True), None)
-        if app is None or not self._app_is_allowed(app):
-            raise PermissionError("process is not an explicitly allowed CUA application")
-        self._approved_processes[pid] = (
-            app.get("launch_path"),
-            app.get("bundle_id"),
-        )
+        identity = self._resolve_process_identity(pid)
+        self._approved_processes[pid] = identity
         windows = self._call("list_windows", {"pid": pid, "on_screen_only": True}).get("windows", [])
         return [
             {
@@ -296,18 +354,6 @@ class CuaDriverDesktopProvider:
             if item.get("pid") == pid and isinstance(item.get("window_id"), int)
             and item["window_id"] > 0 and item.get("is_on_screen") is True
         ]
-
-    def _app_is_allowed(self, app: Mapping[str, object]) -> bool:
-        launch_path = app.get("launch_path")
-        if isinstance(launch_path, str) and launch_path:
-            try:
-                resolved = str(Path(launch_path).resolve(strict=True))
-            except (OSError, RuntimeError):
-                resolved = os.path.realpath(launch_path)
-            if resolved in self.allowed_executables:
-                return True
-        bundle_id = app.get("bundle_id")
-        return isinstance(bundle_id, str) and bundle_id in self.allowed_bundle_ids
 
     def open_session(
         self,
@@ -328,11 +374,7 @@ class CuaDriverDesktopProvider:
             raise ValueError("session_id must be a 32-character lowercase hex identifier")
         if pid not in self._approved_processes:
             raise PermissionError("process must be discovered and approved by the trusted host first")
-        apps = self._call("list_apps", {}).get("apps", [])
-        app = next((item for item in apps if item.get("pid") == pid and item.get("running") is True), None)
-        if app is None or not self._app_is_allowed(app):
-            raise PermissionError("desktop process identity changed or is no longer allowed")
-        current_identity = (app.get("launch_path"), app.get("bundle_id"))
+        current_identity = self._resolve_process_identity(pid)
         if current_identity != self._approved_processes[pid]:
             raise PermissionError("desktop PID was reused for a different application identity")
         windows = self._call("list_windows", {"pid": pid, "on_screen_only": True}).get("windows", [])
@@ -350,7 +392,11 @@ class CuaDriverDesktopProvider:
         # contend for one exclusive desktop resource.
         self._sessions[session_id] = _DesktopSession(
             session_id, execution_session_id, pid, window_id, driver_session,
-            ResourceId(f"cua-desktop-window:{pid}:{window_id}"),
+            ResourceId(
+                "cua-desktop-window:"
+                f"{pid}:{window_id}:"
+                + sha256(json.dumps(current_identity, separators=(",", ":")).encode()).hexdigest()[:16]
+            ),
         )
         return session_id
 
@@ -392,7 +438,14 @@ class CuaDriverDesktopProvider:
         if session.closed:
             raise CuaDesktopProviderError("desktop session is closed")
         if invocation.tool_name == "desktop_inspect_v1":
-            return self._observe(session)
+            # Resource-scoped reads must enter the same fenced guard as actions;
+            # ToolExecutor validates the lease and policy decision at this boundary.
+            with side_effect_guard():
+                if invocation.is_cancelled():
+                    raise InterruptedError("desktop inspection cancelled before read")
+                return self._observe(
+                    session, timeout=self._remaining(invocation), cancelled=invocation.is_cancelled,
+                )
         if invocation.tool_name == "desktop_click_v1":
             return self._click(invocation, session, side_effect_guard)
         raise ValueError("unsupported Cua Driver desktop tool")
@@ -439,8 +492,8 @@ class CuaDriverDesktopProvider:
                 timeout_seconds=30 if side_effect else 15,
             ))
 
-    def _observe(self, session: _DesktopSession) -> dict:
-        captured = self._capture(session)
+    def _observe(self, session: _DesktopSession, *, timeout: float | None = None, cancelled=None) -> dict:
+        captured = self._capture(session, timeout=timeout, cancelled=cancelled)
         previous = session.current
         sequence = 1 if previous is None else previous.sequence + 1
         revision = 1 if previous is None else previous.revision + 1
@@ -462,7 +515,7 @@ class CuaDriverDesktopProvider:
             "snapshot_hash": captured["snapshot_hash"],
         }
 
-    def _capture(self, session: _DesktopSession) -> dict:
+    def _capture(self, session: _DesktopSession, *, timeout: float | None = None, cancelled=None) -> dict:
         state = self._call("get_window_state", {
             "pid": session.pid,
             "window_id": session.window_id,
@@ -475,7 +528,7 @@ class CuaDriverDesktopProvider:
             "max_image_dimension": 2048,
             "tree_format": "elements",
             "timeout_ms": 5000,
-        })
+        }, timeout=timeout, cancelled=cancelled)
         if state.get("degraded") is True or state.get("truncated") is True or state.get("elements_complete") is False:
             raise CuaDesktopProviderError("Cua Driver returned a degraded or truncated accessibility snapshot")
         elements = state.get("elements")
@@ -494,13 +547,16 @@ class CuaDriverDesktopProvider:
             )
             value = "[REDACTED]" if sensitive else raw_value
             actions = element.get("actions") if isinstance(element.get("actions"), list) else []
-            clickable = "click" in {str(item).lower() for item in actions} or role.lower() in {
-                "button", "link", "checkbox", "radio", "tab", "menuitem", "togglebutton",
+            clickable = role.lower() in {
+                "button", "push button", "link", "checkbox", "check box", "radio",
+                "radio button", "tab", "menu item", "menuitem", "toggle button", "togglebutton",
             }
             enabled = element.get("enabled") is not False
+            token = element.get("element_token")
+            valid_token = isinstance(token, str) and re.fullmatch(r"s[0-9a-f]{8}:[0-9]+", token)
             slot_ref = f"slot-{len(slots) + 1}"
             slot = {
-                "target_ref": slot_ref if clickable and enabled and isinstance(element.get("element_token"), str) else None,
+                "target_ref": slot_ref if clickable and enabled and not sensitive and valid_token else None,
                 "role": role,
                 "label": label,
                 "value": value,
@@ -508,18 +564,34 @@ class CuaDriverDesktopProvider:
                 "enabled": enabled,
             }
             slots.append(slot)
-            token = element.get("element_token")
-            if (
-                slot["target_ref"] is not None
-                and isinstance(token, str)
-                and re.fullmatch(r"s[0-9a-f]{8}:[0-9]+", token)
-            ):
+            if slot["target_ref"] is not None and isinstance(token, str):
                 tokens[slot_ref] = token
         if not slots:
             raise CuaDesktopProviderError("Cua Driver snapshot has no structured accessible elements")
+        raw_observations = state.get("observations", [])
+        if state.get("observations_truncated") is True:
+            raise CuaDesktopProviderError("Cua Driver returned truncated display-only observations")
+        observations = []
+        if isinstance(raw_observations, list):
+            for item in raw_observations[:self.max_elements]:
+                if not isinstance(item, Mapping):
+                    continue
+                label = str(item.get("label") or "")[:100]
+                role = str(item.get("role") or "unknown")[:32]
+                raw_value = str(item.get("value") or "")[:500]
+                sensitive = item.get("is_password") is True or bool(
+                    _LABEL_SECRET.search(label) or _VALUE_SECRET.search(raw_value)
+                )
+                observations.append({
+                    "role": role,
+                    "label": label,
+                    "value": "[REDACTED]" if sensitive else raw_value,
+                    "sensitive": sensitive,
+                })
         payload = {
             "window_title": str(state.get("title") or state.get("window_title") or "")[:200],
             "elements": slots,
+            "observations": observations,
         }
         digest = sha256(json.dumps(
             {"pid": session.pid, "window_id": session.window_id, **payload},
@@ -531,10 +603,18 @@ class CuaDriverDesktopProvider:
         self._validate_binding(invocation, session)
         current = session.current
         self._check_expected(invocation, session)
-        fresh = self._capture(session)
+        fresh = self._capture(
+            session, timeout=self._remaining(invocation), cancelled=invocation.is_cancelled,
+        )
         if fresh["snapshot_hash"] != current.snapshot_hash:
             raise CuaDesktopProviderError("desktop window changed after the accepted observation")
         target_ref = invocation.arguments.get("target_ref")
+        slot = next((item for item in current.payload["elements"] if item["target_ref"] == target_ref), None)
+        if slot is None or slot["sensitive"] or slot["role"].strip().lower() not in {
+            "button", "push button", "link", "checkbox", "check box", "radio",
+            "radio button", "tab", "menu item", "menuitem", "toggle button", "togglebutton",
+        }:
+            raise PermissionError("sensitive or non-interactive desktop elements cannot be clicked")
         token = fresh["element_tokens"].get(target_ref)
         if token is None:
             raise CuaDesktopProviderError("click target is not enabled in the current desktop snapshot")
@@ -554,15 +634,20 @@ class CuaDriverDesktopProvider:
                 timeout=self._remaining(invocation),
                 cancelled=invocation.is_cancelled,
             )
-        effect = result.get("effect")
-        if effect == "refused":
-            raise CuaDesktopProviderError("Cua Driver refused the desktop click")
-        observed = self._observe(session)
+            effect = result.get("effect")
+            observed = self._observe(
+                session, timeout=self._remaining(invocation), cancelled=invocation.is_cancelled,
+            )
+            verified_change = observed["snapshot_hash"] != current.snapshot_hash
+            if effect != "confirmed" or not verified_change:
+                raise CuaDesktopProviderError(
+                    "desktop click outcome is unknown: driver confirmation and independent state change are both required"
+                )
         return {
             "action": "click",
-            "status": "dispatched",
-            "driver_effect": effect if isinstance(effect, str) else "unreported",
-            "verified_change": observed["snapshot_hash"] != current.snapshot_hash,
+            "status": "verified",
+            "driver_effect": "confirmed",
+            "verified_change": True,
             "observation": observed,
             "evidence_ref": "cua-observation:" + observed["observation_id"],
         }

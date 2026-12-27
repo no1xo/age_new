@@ -294,7 +294,7 @@ class ArtifactCatalogTests(unittest.TestCase):
                 )
             }
 
-        self.assertEqual(version, 18)
+        self.assertEqual(version, 19)
         self.assertIn("artifact_objects", tables)
         self.assertIn("artifact_references", tables)
 

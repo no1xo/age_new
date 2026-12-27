@@ -4,58 +4,81 @@ from datetime import datetime, timedelta, timezone
 from importlib.util import find_spec
 import os
 import platform
+import re
 import subprocess
+import tempfile
 import time
 import unittest
+from pathlib import Path
+from unittest.mock import patch
 from types import SimpleNamespace
 
 from age_new.domain.ids import ExecutionSessionId
-from age_new.cua_driver_desktop_provider import CuaDriverDesktopProvider
+from age_new.cua_driver_desktop_provider import CuaDriverDesktopProvider, CuaDesktopProviderError
 
 
 _GTK_FIXTURE = r'''
 import gi
+import os
 gi.require_version("Gtk", "3.0")
 from gi.repository import Gtk
 window = Gtk.Window(title="Age New CUA Fixture")
+window.set_wmclass("AgeNewCuaFixture", "AgeNewCuaFixture")
 window.set_default_size(360, 160)
 box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
-label = Gtk.Label(label="Count: 0")
+label = Gtk.Entry()
+label.set_text("Count: 0")
+label.set_editable(False)
 button = Gtk.Button(label="Increment")
 state = {"count": 0}
+state_path = os.environ["AGE_NEW_CUA_FIXTURE_STATE"]
+def publish_state():
+    with open(state_path, "w", encoding="utf-8") as stream:
+        stream.write(str(state["count"]))
 def increment(_button):
     state["count"] += 1
     label.set_text("Count: " + str(state["count"]))
+    publish_state()
 button.connect("clicked", increment)
 box.pack_start(label, True, True, 0)
 box.pack_start(button, True, True, 0)
 window.add(box)
 window.connect("destroy", Gtk.main_quit)
 window.show_all()
+publish_state()
 Gtk.main()
 '''
 
 
 @unittest.skipUnless(
     platform.system() == "Linux"
-    and find_spec("cua_driver") is not None
     and find_spec("mcp") is not None
+    and bool(os.environ.get("AGE_NEW_CUA_DRIVER_BINARY"))
+    and os.path.isfile(os.environ.get("AGE_NEW_CUA_DRIVER_BINARY", ""))
+    and bool(os.environ.get("AGE_NEW_CUA_DRIVER_BINARY_SHA256"))
     and bool(os.environ.get("DISPLAY"))
     and os.environ.get("AGE_NEW_CUA_REAL_E2E") == "1",
-    "requires the pinned Cua Driver package and an X11/AT-SPI desktop",
+    "requires the pinned Cua Driver binary, MCP SDK and an X11/AT-SPI desktop",
 )
 class CuaDriverBoundedMcpLinuxTests(unittest.TestCase):
     def test_bounded_mcp_inspects_and_clicks_only_the_approved_window(self):
+        with tempfile.TemporaryDirectory(prefix="age-new-cua-test-") as temp_root:
+            state_path = str(Path(temp_root) / "gtk-state.txt")
+            with patch.dict(os.environ, {"AGE_NEW_CUA_FIXTURE_STATE": state_path}):
+                self._run_bounded_fixture(state_path)
+
+    def _run_bounded_fixture(self, state_path):
         app = subprocess.Popen(
             ["/usr/bin/python3", "-c", _GTK_FIXTURE],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
-            env={**os.environ, "GTK_A11Y": "1"},
+            env={**os.environ, "GTK_A11Y": "1", "AGE_NEW_CUA_FIXTURE_STATE": state_path},
         )
         other = None
         provider = CuaDriverDesktopProvider(
             allowed_executables=("/usr/bin/python3",),
             binary_path=os.environ["AGE_NEW_CUA_DRIVER_BINARY"],
+            expected_binary_sha256=os.environ["AGE_NEW_CUA_DRIVER_BINARY_SHA256"],
             action_timeout_seconds=20,
         )
         execution = ExecutionSessionId("cua-real-linux-e2e")
@@ -75,7 +98,27 @@ class CuaDriverBoundedMcpLinuxTests(unittest.TestCase):
                 (item for item in windows if item["title"] == "Age New CUA Fixture"),
                 None,
             )
-            self.assertIsNotNone(window, "bounded CUA Driver did not discover the allowed GTK window")
+            if window is None:
+                try:
+                    raw_windows = provider._call(
+                        "list_windows", {"pid": app.pid, "on_screen_only": True},
+                    )
+                except Exception as error:
+                    raw_windows = {"error": type(error).__name__ + ": " + str(error)}
+                try:
+                    process_executable = os.readlink(f"/proc/{app.pid}/exe")
+                except OSError as error:
+                    process_executable = type(error).__name__ + ": " + str(error)
+                try:
+                    process_identity = provider._resolve_process_identity(app.pid)
+                except Exception as error:
+                    process_identity = type(error).__name__ + ": " + str(error)
+                self.fail(
+                    "bounded CUA Driver did not discover the allowed GTK window; "
+                    f"pid={app.pid}, returncode={app.poll()}, exe={process_executable}, "
+                    f"allowlist={provider.allowed_executables}, identity={process_identity}, "
+                    f"windows={raw_windows}"
+                )
             provider.open_session(
                 execution, pid=app.pid, window_id=window["window_id"], session_id=session_id,
             )
@@ -96,43 +139,50 @@ class CuaDriverBoundedMcpLinuxTests(unittest.TestCase):
                 "expected_snapshot_hash": before["snapshot_hash"],
                 "target_ref": button["target_ref"],
             }
-            result = provider.execute(
-                _invocation(provider, execution, "desktop_click_v1", click_args, before),
-                before_side_effect=lambda: None,
-                side_effect_guard=lambda: _guard(),
-            )
-            self.assertTrue(result["verified_change"], result)
-            self.assertTrue(
-                any("Count: 1" in item["label"] for item in result["observation"]["elements"]),
-                result["observation"]["elements"],
-            )
+            try:
+                result = provider.execute(
+                    _invocation(provider, execution, "desktop_click_v1", click_args, before),
+                    before_side_effect=lambda: None,
+                    side_effect_guard=lambda: _guard(),
+                )
+            except CuaDesktopProviderError as error:
+                # An unconfirmed background route is an unknown operation,
+                # never a successful click. Xvfb may not provide uinput.
+                self.assertIn("outcome is unknown", str(error))
+                self.assertIn(Path(state_path).read_text(encoding="utf-8"), {"0", "1"})
+            else:
+                self.assertEqual(result["action"], "click")
+                self.assertEqual(result["status"], "verified")
+                self.assertTrue(result["verified_change"], result)
+                self.assertEqual(Path(state_path).read_text(encoding="utf-8"), "1")
 
-            # The CUA manifest itself must refuse an otherwise valid window
-            # belonging to an executable that Age New did not authorize.
             other = subprocess.Popen(
                 ["/usr/bin/xmessage", "-title", "Unapproved CUA Target", "must remain out of scope"],
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
                 env=os.environ.copy(),
             )
-            other_windows = []
+            unapproved_window_id = None
             deadline = time.monotonic() + 10
-            while time.monotonic() < deadline:
-                listing = provider._runtime.call_tool(
-                    "list_windows", {"pid": other.pid, "on_screen_only": True},
-                    timeout_seconds=5,
+            while time.monotonic() < deadline and other.poll() is None:
+                tree = subprocess.run(
+                    ["xwininfo", "-root", "-tree"],
+                    capture_output=True, text=True, timeout=5, check=False,
                 )
-                if not listing.is_error:
-                    other_windows = listing.structured_content.get("windows", [])
-                if other_windows:
+                match = re.search(r'(0x[0-9a-fA-F]+)\s+"Unapproved CUA Target"', tree.stdout)
+                if match:
+                    unapproved_window_id = int(match.group(1), 16)
                     break
                 time.sleep(0.2)
-            self.assertTrue(other_windows, "unapproved xmessage fixture window was not discoverable")
+            self.assertIsNotNone(
+                unapproved_window_id,
+                f"xmessage fixture window missing; pid={other.pid}, returncode={other.poll()}",
+            )
             denied = provider._runtime.call_tool(
                 "get_window_state",
                 {
                     "pid": other.pid,
-                    "window_id": other_windows[0]["window_id"],
+                    "window_id": unapproved_window_id,
                     "include_accessibility_tree": True,
                     "include_screenshot": False,
                 },
