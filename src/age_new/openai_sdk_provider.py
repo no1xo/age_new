@@ -105,6 +105,12 @@ class OpenAISDKProvider:
                     "function": {"name": tool.name, "description": tool.description, "parameters": tool.schema()},
                 } for tool in request.tools]
                 kwargs["tool_choice"] = request.tool_choice
+            if request.structured_output is not None:
+                spec = request.structured_output
+                kwargs["response_format"] = {"type": "json_schema", "json_schema": {
+                    "name": spec.name, "description": spec.description,
+                    "strict": True, "schema": spec.schema(),
+                }}
             return self.client.chat.completions.create(**kwargs)
         kwargs = {
             "model": descriptor.provider_model_ref,
@@ -119,6 +125,12 @@ class OpenAISDKProvider:
                 "parameters": tool.schema(), "strict": False,
             } for tool in request.tools]
             kwargs["tool_choice"] = request.tool_choice
+        if request.structured_output is not None:
+            spec = request.structured_output
+            kwargs["text"] = {"format": {
+                "type": "json_schema", "name": spec.name,
+                "description": spec.description, "strict": True, "schema": spec.schema(),
+            }}
         return self.client.responses.create(**kwargs)
 
     @staticmethod
@@ -199,6 +211,11 @@ class OpenAISDKProvider:
         if not isinstance(provider_request_ref, str) or not provider_request_ref.strip():
             raise ProviderProtocolError("provider response has no request identifier")
 
+        if request.structured_output is not None:
+            try:
+                request.structured_output.validate_text(output_text)
+            except ValueError:
+                raise ProviderProtocolError("provider structured output does not satisfy the declared JSON Schema") from None
         now = datetime.now(timezone.utc)
         usage_record = TokenUsageRecord(
             provider_ref=self.provider_ref, model_ref=descriptor.provider_model_ref,
