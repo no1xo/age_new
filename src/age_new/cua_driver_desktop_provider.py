@@ -558,9 +558,30 @@ class CuaDriverDesktopProvider:
                 tokens[slot_ref] = token
         if not slots:
             raise CuaDesktopProviderError("Cua Driver snapshot has no structured accessible elements")
+        raw_observations = state.get("observations", [])
+        if state.get("observations_truncated") is True:
+            raise CuaDesktopProviderError("Cua Driver returned truncated display-only observations")
+        observations = []
+        if isinstance(raw_observations, list):
+            for item in raw_observations[:self.max_elements]:
+                if not isinstance(item, Mapping):
+                    continue
+                label = str(item.get("label") or "")[:100]
+                role = str(item.get("role") or "unknown")[:32]
+                raw_value = str(item.get("value") or "")[:500]
+                sensitive = item.get("is_password") is True or bool(
+                    _LABEL_SECRET.search(label) or _VALUE_SECRET.search(raw_value)
+                )
+                observations.append({
+                    "role": role,
+                    "label": label,
+                    "value": "[REDACTED]" if sensitive else raw_value,
+                    "sensitive": sensitive,
+                })
         payload = {
             "window_title": str(state.get("title") or state.get("window_title") or "")[:200],
             "elements": slots,
+            "observations": observations,
         }
         digest = sha256(json.dumps(
             {"pid": session.pid, "window_id": session.window_id, **payload},
@@ -604,16 +625,19 @@ class CuaDriverDesktopProvider:
                 cancelled=invocation.is_cancelled,
             )
             effect = result.get("effect")
-            if effect == "refused":
-                raise CuaDesktopProviderError("Cua Driver refused the desktop click")
             observed = self._observe(
                 session, timeout=self._remaining(invocation), cancelled=invocation.is_cancelled,
             )
+            verified_change = observed["snapshot_hash"] != current.snapshot_hash
+            if effect != "confirmed" or not verified_change:
+                raise CuaDesktopProviderError(
+                    "desktop click outcome is unknown: driver confirmation and independent state change are both required"
+                )
         return {
             "action": "click",
-            "status": "dispatched",
-            "driver_effect": effect if isinstance(effect, str) else "unreported",
-            "verified_change": observed["snapshot_hash"] != current.snapshot_hash,
+            "status": "verified",
+            "driver_effect": "confirmed",
+            "verified_change": True,
             "observation": observed,
             "evidence_ref": "cua-observation:" + observed["observation_id"],
         }

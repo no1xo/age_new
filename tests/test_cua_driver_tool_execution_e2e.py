@@ -257,6 +257,10 @@ class CuaDriverToolExecutionE2ETests(unittest.TestCase):
                     any(item["label"] == "Count: 1" for item in clicked.result["observation"]["elements"]),
                     clicked.result["observation"]["elements"],
                 )
+                self.assertTrue(
+                    any(item["label"] == "Count: 1" for item in clicked.result["observation"]["observations"]),
+                    clicked.result["observation"]["observations"],
+                )
                 self.assertEqual(
                     sum(name == "click" for name, _ in runtime_holder["runtime"].calls),
                     1,

@@ -93,6 +93,10 @@ class _FakeRuntime:
             ]
             return SimpleNamespace(is_error=False, structured_content={
                 "title": "Fixture", "elements": elements,
+                "observations": [
+                    {"role": "label", "label": f"Count: {self.count}", "value": str(self.count)},
+                    {"role": "text", "label": "Session token", "value": "Bearer abcdefghijklmnop"},
+                ],
                 "elements_complete": True, "degraded": False, "truncated": False,
             })
         if name == "click":
@@ -204,6 +208,9 @@ class CuaDriverDesktopProviderTests(unittest.TestCase):
         password = next(item for item in initial["elements"] if item["label"] == "Password")
         self.assertTrue(password["sensitive"])
         self.assertEqual(password["value"], "[REDACTED]")
+        token_observation = next(item for item in initial["observations"] if item["label"] == "Session token")
+        self.assertTrue(token_observation["sensitive"])
+        self.assertEqual(token_observation["value"], "[REDACTED]")
         self.assertIsNone(password["target_ref"])
         sensitive_button = next(item for item in initial["elements"] if item["label"] == "Password reset")
         self.assertTrue(sensitive_button["sensitive"])
