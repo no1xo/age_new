@@ -290,6 +290,7 @@ class MCPClientRuntime:
         import anyio
 
         send_stream, receive_stream = self._create_memory_object_stream(0)
+        self._send_stream = send_stream
         options = {
             "read_timeout_seconds": read_timeout_seconds,
             "keep_open_on_network_error": True,
