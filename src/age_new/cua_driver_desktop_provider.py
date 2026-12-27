@@ -602,7 +602,7 @@ class CuaDriverDesktopProvider:
             "snapshot_hash": captured["snapshot_hash"],
         }
 
-    def _capture(self, session: _DesktopSession, *, timeout: float | None = None, cancelled=None) -> dict:
+    def _capture(self, session: _DesktopSession, *, timeout: float | None = None, cancelled=None, reveal_target_ref: str | None = None) -> dict:
         state = self._call("get_window_state", {
             "pid": session.pid,
             "window_id": session.window_id,
@@ -621,6 +621,18 @@ class CuaDriverDesktopProvider:
         elements = state.get("elements")
         if not isinstance(elements, list) or not elements:
             raise CuaDesktopProviderError("Cua Driver returned no structured accessibility elements")
+        reveal_field_key = None
+        if reveal_target_ref is not None and session.current is not None:
+            reveal_slot = next(
+                (item for item in session.current.payload["elements"]
+                 if item["target_ref"] == reveal_target_ref),
+                None,
+            )
+            if reveal_slot is not None:
+                reveal_field_key = (
+                    reveal_slot["role"].strip().lower(),
+                    reveal_slot["label"].strip().casefold(),
+                )
         slots = []
         tokens = {}
         for element in elements[:self.max_elements]:
@@ -632,22 +644,34 @@ class CuaDriverDesktopProvider:
             sensitive = element.get("is_password") is True or bool(
                 _LABEL_SECRET.search(label) or _VALUE_SECRET.search(raw_value)
             )
-            value = "[REDACTED]" if sensitive else raw_value
+            field_key = (role.strip().lower(), label.strip().casefold())
+            session_redacted = (
+                any(redacted_label == field_key[1] for _, redacted_label in session.redacted_fields)
+                and field_key[1] != (reveal_field_key[1] if reveal_field_key is not None else None)
+            )
+            value_redacted = sensitive or session_redacted
+            value = "[REDACTED]" if value_redacted else raw_value
             actions = element.get("actions") if isinstance(element.get("actions"), list) else []
-            clickable = role.lower() in {
-                "button", "push button", "link", "checkbox", "check box", "radio",
-                "radio button", "tab", "menu item", "menuitem", "toggle button", "togglebutton",
+            action_names = {
+                str(action).strip().lower().replace(" ", "_") for action in actions
             }
+            role_key = role.strip().lower()
+            clickable = role_key in _CLICKABLE_ROLES
+            editable = role_key in _EDITABLE_ROLES and (
+                role_key != "text" or bool(action_names & {"set_value", "setvalue", "insert_text"})
+            )
             enabled = element.get("enabled") is not False
             token = element.get("element_token")
             valid_token = isinstance(token, str) and re.fullmatch(r"s[0-9a-f]{8}:[0-9]+", token)
             slot_ref = f"slot-{len(slots) + 1}"
             slot = {
-                "target_ref": slot_ref if clickable and enabled and not sensitive and valid_token else None,
+                "target_ref": slot_ref if (clickable or editable) and enabled and not sensitive and valid_token else None,
                 "role": role,
                 "label": label,
                 "value": value,
                 "sensitive": sensitive,
+                "value_redacted": value_redacted,
+                "editable": editable,
                 "enabled": enabled,
             }
             slots.append(slot)
@@ -669,11 +693,18 @@ class CuaDriverDesktopProvider:
                 sensitive = item.get("is_password") is True or bool(
                     _LABEL_SECRET.search(label) or _VALUE_SECRET.search(raw_value)
                 )
+                field_key = (role.strip().lower(), label.strip().casefold())
+                session_redacted = (
+                    any(redacted_label == field_key[1] for _, redacted_label in session.redacted_fields)
+                    and field_key[1] != (reveal_field_key[1] if reveal_field_key is not None else None)
+                )
+                value_redacted = sensitive or session_redacted
                 observations.append({
                     "role": role,
                     "label": label,
-                    "value": "[REDACTED]" if sensitive else raw_value,
+                    "value": "[REDACTED]" if value_redacted else raw_value,
                     "sensitive": sensitive,
+                    "value_redacted": value_redacted,
                 })
         payload = {
             "window_title": str(state.get("title") or state.get("window_title") or "")[:200],
