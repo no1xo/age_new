@@ -22,6 +22,7 @@ from age_new.domain.ids import (
 )
 from age_new.domain.resource_leases import ResourceKind
 from age_new.model_registry import ToolDefinition
+from age_new.tool_artifacts import ToolArtifactOutput, ToolResultWithArtifacts
 from age_new.tool_registry import ToolRegistration, ToolRegistry
 
 
@@ -211,6 +212,10 @@ class PlaywrightBrowserProvider:
             with side_effect_guard():
                 self._check_live(invocation)
                 return self._observe(session)
+        if tool_name == "browser_screenshot_v1":
+            return self._execute_screenshot(
+                invocation, session, side_effect_guard=side_effect_guard,
+            )
         if tool_name == "browser_inspect_v1":
             self._validate_current_binding(invocation, session, required=True)
             current = session.state.current_observation
@@ -253,6 +258,12 @@ class PlaywrightBrowserProvider:
             "expected_snapshot_hash": {"type": "string", "minLength": 64, "maxLength": 64},
         })
         inspect["required"].extend(["expected_revision", "expected_snapshot_hash"])
+        screenshot = json.loads(json.dumps(common))
+        screenshot["properties"].update({
+            "expected_revision": {"type": "integer", "minimum": 1},
+            "expected_snapshot_hash": {"type": "string", "minLength": 64, "maxLength": 64},
+        })
+        screenshot["required"].extend(["expected_revision", "expected_snapshot_hash"])
         action_common = json.loads(json.dumps(common))
         action_common["properties"].update({
             "expected_revision": {"type": "integer", "minimum": 1},
@@ -268,6 +279,7 @@ class PlaywrightBrowserProvider:
         for name, schema, capability, action, side_effect, requires_approval, timeout in (
             ("browser_navigate_v1", navigate, "browser.navigate", "navigate", True, False, 30),
             ("browser_inspect_v1", inspect, "browser.inspect", "inspect", False, False, 10),
+            ("browser_screenshot_v1", screenshot, "browser.screenshot", "screenshot", True, True, 30),
             ("browser_click_v1", click, "browser.click", "click", True, False, 20),
             ("browser_fill_v1", fill, "browser.fill", "fill", True, False, 20),
             ("browser_submit_v1", submit, "browser.submit", "submit", True, True, 30),
@@ -287,7 +299,7 @@ class PlaywrightBrowserProvider:
                 resource_scope_required=True,
                 idempotency_required=side_effect,
                 max_argument_bytes=16_384,
-                max_result_bytes=262_144,
+                max_result_bytes=5_242_880 if name == "browser_screenshot_v1" else 262_144,
                 timeout_seconds=timeout,
             ))
 
@@ -482,6 +494,37 @@ class PlaywrightBrowserProvider:
                 for slot in observation.slots
             ],
         }
+
+    def _execute_screenshot(self, invocation, session: _BrowserSession, *, side_effect_guard) -> ToolResultWithArtifacts:
+        self._validate_current_binding(invocation, session, required=True)
+        current = session.state.current_observation
+        if (
+            invocation.arguments.get("expected_revision") != current.revision
+            or invocation.arguments.get("expected_snapshot_hash") != current.snapshot_hash
+        ):
+            raise BrowserObservationMismatch("screenshot request does not match the current page revision")
+        with side_effect_guard():
+            self._check_live(invocation)
+            png = session.page.screenshot(
+                type="png", full_page=False, animations="disabled",
+                timeout=self._remaining_ms(invocation),
+            )
+            self._check_live(invocation)
+        if not png.startswith(b"\\x89PNG\\r\\n\\x1a\\n"):
+            raise PlaywrightBrowserError("Chromium returned an invalid PNG screenshot")
+        if len(png) > 5_242_880:
+            raise ValueError("browser screenshot exceeds the 5 MiB artifact limit")
+        return ToolResultWithArtifacts(
+            result={
+                "session_id": str(session.session_id),
+                "tab_id": str(session.tab_id),
+                "observation_id": f"{session.session_id}:{current.sequence}",
+                "revision": current.revision,
+                "snapshot_hash": current.snapshot_hash,
+                "captured": True,
+            },
+            artifacts=(ToolArtifactOutput(png, "image/png", "browser-screenshot.png"),),
+        )
 
     def _execute_action(self, invocation, session: _BrowserSession, *, side_effect_guard, action: str) -> dict:
         self._validate_current_binding(invocation, session, required=True)
