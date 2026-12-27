@@ -220,6 +220,7 @@ class MCPToolProvider:
         provider_ref: str,
         provider_version: str,
         provider_config_digest: str,
+        server_config_digest: str | None = None,
     ) -> None:
         self.runtime = runtime
         self.discovered_tool = discovered_tool
@@ -231,6 +232,7 @@ class MCPToolProvider:
         self.provider_ref = provider_ref
         self.provider_version = provider_version
         self.provider_config_digest = provider_config_digest
+        self.server_config_digest = server_config_digest
         self.resource_kind = policy.resource_kind
 
     def _require_pinned_discovery(self) -> None:
@@ -336,6 +338,7 @@ def build_mcp_tool_binding(
     *,
     server_id: str,
     auth_context_ref: str,
+    server_config_digest: str | None = None,
 ) -> MCPToolBinding:
     """Create one provider/definition/registration using only local policy authority."""
     if not isinstance(runtime, MCPClientRuntime):
@@ -352,6 +355,8 @@ def build_mcp_tool_binding(
             raise MCPToolPolicyError(f"{name} must be a canonical non-secret identifier")
     if runtime.get_discovered_tool(discovered_tool.name) != discovered_tool:
         raise MCPToolSchemaChanged("MCP tool must come from the runtime's current discovery snapshot")
+    if server_config_digest is not None and not re.fullmatch(r"[0-9a-f]{64}", server_config_digest):
+        raise MCPToolPolicyError("server_config_digest must be a SHA-256 digest when supplied")
 
     normalized_schema = _normalize_closed_schema(discovered_tool.input_schema)
     description = (discovered_tool.description or discovered_tool.title or discovered_tool.name)[:1024]
@@ -385,6 +390,7 @@ def build_mcp_tool_binding(
     config = {
         "server_id": server_id,
         "auth_context_ref": auth_context_ref,
+        "server_config_digest": server_config_digest,
         "server_info": server_info,
         "server_protocol_version": runtime.protocol_version,
         "tool_name": discovered_tool.name,
@@ -415,6 +421,7 @@ def build_mcp_tool_binding(
         provider_ref=provider_ref,
         provider_version=provider_version,
         provider_config_digest=provider_config_digest,
+        server_config_digest=server_config_digest,
     )
     registration = ToolRegistration(
         definition=definition,
