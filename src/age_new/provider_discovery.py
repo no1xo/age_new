@@ -101,10 +101,13 @@ class ProviderModelInventoryEntry:
 class ProviderModelInventory:
     """Read-only model inventory; discovery never registers models or enables capabilities."""
 
+    provider_ref: str
     models: tuple[ProviderModelInventoryEntry, ...]
     provider_request_ref: str | None = None
 
     def __post_init__(self) -> None:
+        if not isinstance(self.provider_ref, str) or not self.provider_ref.strip():
+            raise ValueError("provider_ref must be a non-empty string")
         models = tuple(self.models)
         if any(not isinstance(item, ProviderModelInventoryEntry) for item in models):
             raise TypeError("models must contain ProviderModelInventoryEntry values")
@@ -151,6 +154,7 @@ def _parse_capability_declaration(raw: object) -> ProviderCapabilityDeclaration 
 def parse_provider_model_inventory(
     payload: bytes,
     *,
+    provider_ref: str,
     max_models: int,
     provider_request_ref: str | None = None,
 ) -> ProviderModelInventory:
@@ -178,6 +182,6 @@ def parse_provider_model_inventory(
                 created=item.get("created"),
                 capability_declaration=_parse_capability_declaration(item.get("age_new_capabilities")),
             ))
-        return ProviderModelInventory(tuple(models), provider_request_ref)
+        return ProviderModelInventory(provider_ref, tuple(models), provider_request_ref)
     except (TypeError, ValueError):
         raise ProviderDiscoveryProtocolError("provider model inventory contains an invalid entry") from None
