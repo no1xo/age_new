@@ -232,6 +232,19 @@ class StructuredOutputSpec:
         return json.loads(self.schema_json)
 
 
+def _reject_duplicate_json_keys(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate JSON object key")
+        result[key] = value
+    return result
+
+
+def _reject_non_finite_json_number(value: str):
+    raise ValueError("non-finite JSON numbers are not supported")
+
+
 @dataclass(frozen=True, slots=True)
 class ToolCallProposal:
     """Untrusted model proposal. It is data only and must never execute in a provider."""
@@ -248,12 +261,19 @@ class ToolCallProposal:
         if not isinstance(self.arguments_json, str):
             raise TypeError("tool call arguments must be a JSON string")
         try:
-            arguments = json.loads(self.arguments_json)
-        except json.JSONDecodeError:
-            raise ValueError("tool call arguments must be valid JSON") from None
+            arguments = json.loads(
+                self.arguments_json,
+                object_pairs_hook=_reject_duplicate_json_keys,
+                parse_constant=_reject_non_finite_json_number,
+            )
+        except (json.JSONDecodeError, ValueError):
+            raise ValueError("tool call arguments must be unambiguous, finite JSON") from None
         if not isinstance(arguments, dict):
             raise ValueError("tool call arguments must decode to a JSON object")
-        canonical = json.dumps(arguments, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+        canonical = json.dumps(
+            arguments, sort_keys=True, separators=(",", ":"),
+            ensure_ascii=False, allow_nan=False,
+        )
         object.__setattr__(self, "arguments_json", canonical)
 
 
