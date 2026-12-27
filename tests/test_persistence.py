@@ -453,22 +453,39 @@ class SQLitePersistenceTests(unittest.TestCase):
             task_id=task_id, workspace_id=workspace_id,
             parent_event_id=parent.event_id,
         )
-        with self.assertRaisesRegex(ValueError, "earlier sequence in the same Task"):
-            with self.database.transaction() as unit_of_work:
-                unit_of_work.append_event(parent)
-                unit_of_work.append_event(child)
-        self.assertIsNone(
-            self.query_one(
-                "SELECT event_id FROM events WHERE event_id = ?",
-                (str(parent.event_id),),
+        # Build a legacy/impossible ordering directly so this test isolates
+        # the causal-order validator from the contiguous append invariant.
+        connection = sqlite3.connect(":memory:")
+        connection.row_factory = sqlite3.Row
+        try:
+            connection.execute(
+                "CREATE TABLE events (event_id TEXT PRIMARY KEY, task_id TEXT, sequence INTEGER)"
             )
-        )
+            connection.execute(
+                "INSERT INTO events(event_id, task_id, sequence) VALUES (?, ?, ?)",
+                (str(parent.event_id), str(task_id), parent.sequence),
+            )
+            with self.assertRaisesRegex(ValueError, "earlier sequence in the same Task"):
+                EventStore._validate_task_causality_sequence(connection, child)
+        finally:
+            connection.close()
 
     def test_cross_task_causal_reference_does_not_compare_task_sequences(self):
         workspace_id = WorkspaceId.new()
+        parent_task_id = TaskId.new()
+        parent_history = [
+            DomainEvent.now(
+                event_type="task.parent_history",
+                sequence=sequence,
+                payload={"sequence": sequence},
+                task_id=parent_task_id,
+                workspace_id=workspace_id,
+            )
+            for sequence in range(1, 9)
+        ]
         parent = DomainEvent.now(
             event_type="task.parent", sequence=9, payload={},
-            task_id=TaskId.new(), workspace_id=workspace_id,
+            task_id=parent_task_id, workspace_id=workspace_id,
         )
         child = DomainEvent.now(
             event_type="task.child", sequence=1, payload={},
@@ -476,7 +493,8 @@ class SQLitePersistenceTests(unittest.TestCase):
             parent_event_id=parent.event_id,
         )
         with self.database.transaction() as unit_of_work:
-            unit_of_work.append_event(parent)
+            for event in (*parent_history, parent):
+                unit_of_work.append_event(event)
             unit_of_work.append_event(child)
         with self.database.transaction() as unit_of_work:
             restored = unit_of_work.events.get(unit_of_work.connection, child.event_id)
