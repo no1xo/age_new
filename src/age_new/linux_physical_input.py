@@ -37,7 +37,15 @@ class LinuxEvdevPhysicalInputMonitor:
         device_factory: Callable[[str], object] | None = None,
         sysfs_input_root: str | Path = "/sys/class/input",
         monotonic: Callable[[], float] = time.monotonic,
+        max_events_per_poll: int = 256,
     ) -> None:
+        if (
+            isinstance(max_events_per_poll, bool)
+            or not isinstance(max_events_per_poll, int)
+            or max_events_per_poll < 1
+        ):
+            raise ValueError("max_events_per_poll must be a positive integer")
+        self._max_events_per_poll = max_events_per_poll
         self._clock = monotonic
         self._sysfs_input_root = Path(sysfs_input_root)
         self._devices: dict[str, object] = {}
@@ -162,14 +170,22 @@ class LinuxEvdevPhysicalInputMonitor:
 
             incomplete = self._refresh_devices(now, float(idle_window_seconds))
             observed_activity = False
+            processed_events = 0
             for device in tuple(self._devices.values()):
                 try:
-                    while True:
+                    while processed_events < self._max_events_per_poll:
                         event = device.read_one()
                         if event is None:
                             break
+                        processed_events += 1
                         if event.type in {self.EV_KEY, self.EV_REL, self.EV_ABS, self.EV_SW}:
                             observed_activity = True
+                    if processed_events >= self._max_events_per_poll:
+                        # We cannot prove the remaining queue is empty without
+                        # exceeding this poll's work budget. Never infer IDLE
+                        # from a partially drained event stream.
+                        incomplete = True
+                        break
                 except Exception:
                     incomplete = True
 
