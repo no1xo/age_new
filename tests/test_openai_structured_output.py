@@ -219,6 +219,39 @@ class StructuredOutputProviderTests(unittest.TestCase):
             _SCHEMA,
         )
 
+    def test_sdk_structured_output_respects_profile_response_size_limit(self):
+        chat = SimpleNamespace()
+        def create_chat(**kwargs):
+            return SimpleNamespace(
+                id="sdk-chat-too-large",
+                choices=[SimpleNamespace(
+                    message=SimpleNamespace(content=_VALID_JSON),
+                    finish_reason="stop",
+                )],
+                usage=SimpleNamespace(prompt_tokens=8, completion_tokens=5),
+            )
+        chat.create = create_chat
+        client = SimpleNamespace(chat=SimpleNamespace(completions=chat))
+        profile = OpenAICompatibleEndpointProfile.from_base_url(
+            "https://sdk-fixture.invalid/v1", OpenAICompatibleAPI.CHAT_COMPLETIONS,
+            capabilities=(ModelCapability.TEXT_GENERATION, ModelCapability.STRUCTURED_OUTPUT),
+            max_response_bytes=8,
+        )
+        sdk_model = ModelDescriptor(
+            self.model.model_id, "sdk-provider", self.model.provider_model_ref,
+            self.model.context_window_tokens, self.model.max_output_tokens,
+            self.model.tokenizer_id,
+            (ModelCapability.TEXT_GENERATION, ModelCapability.STRUCTURED_OUTPUT),
+            self.model.input_modalities, self.model.output_modalities,
+        )
+        sdk_request = InferenceRequest(
+            self.request.request_ref, sdk_model.model_id, self.context, 128,
+            required_capabilities=(ModelCapability.TEXT_GENERATION, ModelCapability.STRUCTURED_OUTPUT),
+            structured_output=self.schema,
+        )
+        with self.assertRaises(ProviderProtocolError):
+            OpenAISDKProvider("sdk-provider", profile, client=client).generate(sdk_model, sdk_request)
+
     def test_sdk_responses_maps_schema_and_validates_output(self):
         responses = SimpleNamespace()
         def create_responses(**kwargs):
