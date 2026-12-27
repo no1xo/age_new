@@ -119,7 +119,7 @@ class CuaDriverToolExecutionE2ETests(unittest.TestCase):
                 binary_path=sys.executable,
                 expected_binary_sha256=sha256(Path(sys.executable).read_bytes()).hexdigest(),
             )
-            provider._resolve_process_identity = lambda pid: (str(Path(sys.executable).resolve()), None)
+            provider._resolve_process_identity = lambda pid: (str(Path(sys.executable).resolve()), None, 1234.5)
             resource_manager = ResourceLeaseManager(database)
             acquired = []
             try:
