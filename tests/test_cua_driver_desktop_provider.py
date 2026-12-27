@@ -29,6 +29,10 @@ REMOTE_SCHEMAS = {
     "click": {key: {} for key in (
         "target", "delivery_mode", "element_token", "session", "button", "count",
     )},
+    "set_value": {key: {} for key in ("pid", "element_token", "session", "value")},
+    "press_key": {key: {} for key in (
+        "pid", "element_token", "session", "key", "modifiers", "delivery_mode", "scope",
+    )},
     "start_session": {"session": {}},
     "end_session": {"session": {}},
 }
@@ -41,6 +45,10 @@ class _FakeRuntime:
         self.env = env
         self.calls = []
         self.count = 0
+        self.text_value = ""
+        self.last_key = ""
+        self.set_value_effect = "confirmed"
+        self.press_key_effect = "confirmed"
         self.snapshot_sequence = 0
         self.closed = False
         self.tools = [
@@ -86,12 +94,19 @@ class _FakeRuntime:
                     "label": "Password reset", "role": "button", "value": "",
                     "actions": ["click"], "enabled": True, "is_password": True,
                 },
+                {
+                    "element_index": 4, "element_token": f"s1234abcd:{self.snapshot_sequence}",
+                    "label": "Search", "role": "text field", "value": self.text_value,
+                    "actions": ["set_value"], "enabled": True, "is_password": False,
+                },
             ]
             return SimpleNamespace(is_error=False, structured_content={
                 "title": "Fixture", "elements": elements,
                 "observations": [
                     {"role": "label", "label": f"Count: {self.count}", "value": str(self.count)},
                     {"role": "text", "label": "Session token", "value": "Bearer abcdefghijklmnop"},
+                    {"role": "text field", "label": "Search", "value": self.text_value},
+                    {"role": "text", "label": "Last key", "value": self.last_key},
                 ],
                 "elements_complete": True, "degraded": False, "truncated": False,
             })
@@ -99,6 +114,25 @@ class _FakeRuntime:
             self.assert_click_scope(arguments)
             self.count += 1
             return SimpleNamespace(is_error=False, structured_content={"effect": "confirmed"})
+        if name == "set_value":
+            assert arguments["pid"] == 1234
+            assert arguments["session"]
+            assert arguments["element_token"].startswith("s1234abcd:")
+            assert "window_id" not in arguments
+            self.text_value = arguments["value"]
+            return SimpleNamespace(
+                is_error=False,
+                structured_content={"effect": self.set_value_effect, "readback": self.text_value},
+            )
+        if name == "press_key":
+            assert arguments["pid"] == 1234
+            assert arguments["session"]
+            assert arguments["element_token"].startswith("s1234abcd:")
+            assert arguments["scope"] == "window"
+            assert arguments["delivery_mode"] == "background"
+            assert "window_id" not in arguments
+            self.last_key = "+".join([*arguments["modifiers"], arguments["key"]])
+            return SimpleNamespace(is_error=False, structured_content={"effect": self.press_key_effect})
         raise AssertionError("unexpected remote tool " + name)
 
     @staticmethod
@@ -173,6 +207,8 @@ class CuaDriverDesktopProviderTests(unittest.TestCase):
         self.assertIn("launch: false", self.runtime.manifest)
         self.assertIn("terminate: deny", self.runtime.manifest)
         self.assertIn("    - click\n", self.runtime.manifest)
+        self.assertIn("    - set_value\n", self.runtime.manifest)
+        self.assertIn("    - press_key\n", self.runtime.manifest)
         self.assertNotIn("list_apps", self.runtime.manifest)
         self.assertNotIn("type_text", self.runtime.manifest)
         self.assertNotIn("clipboard_read", self.runtime.manifest)
@@ -185,7 +221,7 @@ class CuaDriverDesktopProviderTests(unittest.TestCase):
         self.assertEqual(snapshot.resolve_tool("desktop_click_v1").resource_kind, ResourceKind.DESKTOP)
         self.assertEqual(
             {definition.name for definition in snapshot.definitions},
-            {"desktop_inspect_v1", "desktop_click_v1"},
+            {"desktop_inspect_v1", "desktop_click_v1", "desktop_set_value_v1", "desktop_press_key_v1"},
         )
 
     def test_discovery_inspection_approved_click_and_independent_readback(self):
