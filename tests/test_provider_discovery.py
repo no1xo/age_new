@@ -78,7 +78,7 @@ class ProviderDiscoveryParserTests(unittest.TestCase):
             ],
         }).encode()
         inventory = parse_provider_model_inventory(
-            payload, provider_ref="provider-a", max_models=10,
+            payload, provider_ref="provider-a", max_models=10, max_payload_bytes=4096,
         )
         self.assertIsInstance(inventory, ProviderModelInventory)
         self.assertEqual(inventory.provider_ref, "provider-a")
@@ -94,7 +94,7 @@ class ProviderDiscoveryParserTests(unittest.TestCase):
             }],
         }).encode()
         inventory = parse_provider_model_inventory(
-            payload, provider_ref="provider-a", max_models=10,
+            payload, provider_ref="provider-a", max_models=10, max_payload_bytes=4096,
         )
         entry = inventory.models[0]
         self.assertEqual(entry.capability_status, "provider_declared_untrusted")
@@ -118,7 +118,7 @@ class ProviderDiscoveryParserTests(unittest.TestCase):
             parse_provider_model_inventory(duplicate, provider_ref="provider-a", max_models=10)
         overflow = json.dumps({"data": [{"id": "one"}, {"id": "two"}]}).encode()
         with self.assertRaises(ProviderDiscoveryProtocolError):
-            parse_provider_model_inventory(overflow, provider_ref="provider-a", max_models=1)
+            parse_provider_model_inventory(overflow, provider_ref="provider-a", max_models=1, max_payload_bytes=4096)
 
     def test_invalid_json_and_unsupported_schema_version_are_rejected(self):
         with self.assertRaises(ProviderDiscoveryProtocolError):
