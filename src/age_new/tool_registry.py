@@ -11,8 +11,9 @@ import json
 import math
 import re
 from threading import RLock
-from typing import Protocol
+from typing import Callable, ContextManager, Mapping, Protocol
 
+from age_new.domain.ids import ResourceId
 from age_new.domain.resource_leases import ResourceKind
 from age_new.model_registry import ToolCallProposal, ToolDefinition
 
@@ -49,9 +50,20 @@ class ToolProvider(Protocol):
     provider_ref: str
     provider_version: str
     provider_config_digest: str
+    resource_kind: ResourceKind | None
 
-    def execute(self, invocation: object) -> object:
-        """Execute a validated invocation; policy and lease guards are supplied by ToolExecutor."""
+    def resource_id(self, arguments: Mapping[str, object]) -> ResourceId | None:
+        """Return the exact resource identity affected by validated arguments."""
+        ...
+
+    def execute(
+        self,
+        invocation: object,
+        *,
+        before_side_effect: Callable[[], None],
+        side_effect_guard: Callable[[], ContextManager[None]],
+    ) -> object:
+        """Execute only through the supplied policy and durable-lease boundary."""
         ...
 
 
@@ -65,6 +77,8 @@ class ToolRegistration:
     capability: str
     action: str
     resource_kind: ResourceKind | None
+    requires_approval: bool
+    result_retention_class: str
     side_effect: bool
     resource_scope_required: bool
     idempotency_required: bool
@@ -92,7 +106,14 @@ class ToolRegistration:
                 raise ValueError(f"{name} must use the canonical lowercase identifier form")
         if self.resource_kind is not None and not isinstance(self.resource_kind, ResourceKind):
             raise TypeError("resource_kind must be ResourceKind or None")
+        if self.resource_scope_required and self.resource_kind is None:
+            raise ValueError("resource-scoped tools must declare an exact ResourceKind")
+        if not isinstance(self.result_retention_class, str) or not re.fullmatch(
+            r"[a-z][a-z0-9_-]{0,63}", self.result_retention_class,
+        ):
+            raise ValueError("result_retention_class must use a canonical retention identifier")
         for name, value in (
+            ("requires_approval", self.requires_approval),
             ("side_effect", self.side_effect),
             ("resource_scope_required", self.resource_scope_required),
             ("idempotency_required", self.idempotency_required),
@@ -196,6 +217,17 @@ class ToolRegistrySnapshot:
             raise ToolArgumentValidationError(path) from None
         return arguments
 
+    def resource_id_for(self, proposal: ToolCallProposal) -> ResourceId | None:
+        registration = self.resolve_tool(proposal.name)
+        if not registration.resource_scope_required:
+            return None
+        arguments = self.validate_arguments(proposal)
+        provider = self.resolve_tool_provider(proposal.name)
+        resource_id = provider.resource_id(arguments)
+        if not isinstance(resource_id, ResourceId):
+            raise ToolRegistryError("resource-scoped tool provider did not return a ResourceId")
+        return resource_id
+
 
 class ToolRegistry:
     """Startup-configured, version-pinned catalog; freeze() produces an inference snapshot."""
@@ -218,6 +250,11 @@ class ToolRegistry:
             provider_config_digest = getattr(provider, "provider_config_digest", None)
             if not isinstance(provider_config_digest, str) or not re.fullmatch(r"[0-9a-f]{64}", provider_config_digest):
                 raise ValueError("tool provider must expose a SHA-256 provider_config_digest")
+            resource_kind = getattr(provider, "resource_kind", None)
+            if resource_kind is not None and not isinstance(resource_kind, ResourceKind):
+                raise TypeError("tool provider resource_kind must be ResourceKind or None")
+            if not callable(getattr(provider, "resource_id", None)):
+                raise TypeError("tool provider must expose resource_id(arguments)")
             if not callable(getattr(provider, "execute", None)):
                 raise TypeError("tool provider must expose an execute method")
             if provider_ref in self._providers:
@@ -239,6 +276,8 @@ class ToolRegistry:
                 or provider.provider_config_digest != registration.provider_config_digest
             ):
                 raise ToolRegistryError("tool registration provider version/configuration does not match registered adapter")
+            if registration.resource_scope_required and provider.resource_kind is not registration.resource_kind:
+                raise ToolRegistryError("tool registration ResourceKind does not match provider adapter")
             _validate_schema(registration.definition)
             self._registrations[registration.definition.name] = registration
 
@@ -264,6 +303,8 @@ class ToolRegistry:
                     "capability": item.capability,
                     "action": item.action,
                     "resource_kind": item.resource_kind.value if item.resource_kind is not None else None,
+                    "requires_approval": item.requires_approval,
+                    "result_retention_class": item.result_retention_class,
                     "side_effect": item.side_effect,
                     "resource_scope_required": item.resource_scope_required,
                     "idempotency_required": item.idempotency_required,
