@@ -5,7 +5,7 @@ from age_new.context_compiler import CompiledContext
 from age_new.domain.ids import ModelId
 from age_new.model_registry import (
     InferenceDispatcher, InferenceRequest, InferenceStreamEventType, ModelCapability, ModelDescriptor,
-    ModelModality, ModelRegistry, ProviderRegistry,
+    ModelModality, ModelRegistry, ProviderRegistry, StructuredOutputSpec,
 )
 from age_new.openai_compatible_provider import (
     OpenAICompatibleAPI, OpenAICompatibleEndpointProfile,
@@ -261,6 +261,89 @@ class OpenAISDKProviderTests(unittest.TestCase):
         self.assertEqual(events[0].text_delta, "validated")
         self.assertIs(events[-1].event_type, InferenceStreamEventType.COMPLETED)
         self.assertEqual(events[-1].usage.provider_ref, "sdk-provider")
+
+
+    def _structured_spec(self):
+        return StructuredOutputSpec.from_schema("answer_payload", {
+            "type": "object",
+            "properties": {
+                "answer": {"type": "string"},
+                "confidence": {"type": "number", "minimum": 0, "maximum": 1},
+            },
+            "required": ["answer", "confidence"],
+            "additionalProperties": False,
+        })
+
+    def _structured_model(self):
+        return ModelDescriptor(
+            self.model.model_id, self.model.provider_ref, self.model.provider_model_ref,
+            self.model.context_window_tokens, self.model.max_output_tokens, self.model.tokenizer_id,
+            (ModelCapability.TEXT_GENERATION, ModelCapability.STRUCTURED_OUTPUT),
+            self.model.input_modalities, self.model.output_modalities,
+        )
+
+    def _structured_request(self):
+        return InferenceRequest(
+            "sdk-request", self.model.model_id, self.context, 128,
+            required_capabilities=(ModelCapability.TEXT_GENERATION, ModelCapability.STRUCTURED_OUTPUT),
+            structured_output=self._structured_spec(),
+        )
+
+    def test_sdk_chat_structured_output_uses_strict_response_format(self):
+        expected = '{"answer":"SDK","confidence":0.99}'
+        self.chat.response = SimpleNamespace(
+            id="chat-sdk-structured", choices=[SimpleNamespace(
+                message=SimpleNamespace(content=expected), finish_reason="stop",
+            )], usage=SimpleNamespace(prompt_tokens=8, completion_tokens=5),
+        )
+        provider = OpenAISDKProvider(
+            "sdk-provider", self.profile(capabilities=(
+                ModelCapability.TEXT_GENERATION, ModelCapability.STRUCTURED_OUTPUT,
+            )), client=self.client,
+        )
+        result = provider.generate(self._structured_model(), self._structured_request())
+        fmt = self.chat.kwargs["response_format"]
+        self.assertEqual(fmt["type"], "json_schema")
+        self.assertTrue(fmt["json_schema"]["strict"])
+        self.assertEqual(result.output_text, expected)
+
+    def test_sdk_responses_structured_output_uses_text_format(self):
+        expected = '{"answer":"Responses","confidence":0.9}'
+        self.responses.response = SimpleNamespace(
+            id="responses-sdk-structured", status="completed", output_text=expected,
+            output=(), usage=SimpleNamespace(input_tokens=7, output_tokens=4),
+        )
+        provider = OpenAISDKProvider(
+            "sdk-provider", self.profile(OpenAICompatibleAPI.RESPONSES, capabilities=(
+                ModelCapability.TEXT_GENERATION, ModelCapability.STRUCTURED_OUTPUT,
+            )), client=self.client,
+        )
+        result = provider.generate(self._structured_model(), self._structured_request())
+        fmt = self.responses.kwargs["text"]["format"]
+        self.assertEqual(fmt["type"], "json_schema")
+        self.assertTrue(fmt["strict"])
+        self.assertEqual(result.output_text, expected)
+
+    def test_sdk_structured_output_schema_violation_is_rejected(self):
+        self.chat.response = SimpleNamespace(
+            id="chat-sdk-structured-invalid", choices=[SimpleNamespace(
+                message=SimpleNamespace(content='{"answer":"no confidence"}'), finish_reason="stop",
+            )], usage=SimpleNamespace(prompt_tokens=8, completion_tokens=4),
+        )
+        provider = OpenAISDKProvider(
+            "sdk-provider", self.profile(capabilities=(
+                ModelCapability.TEXT_GENERATION, ModelCapability.STRUCTURED_OUTPUT,
+            )), client=self.client,
+        )
+        with self.assertRaises(ProviderProtocolError):
+            provider.generate(self._structured_model(), self._structured_request())
+
+    def test_request_requires_schema_for_structured_output_capability(self):
+        with self.assertRaises(ValueError):
+            InferenceRequest(
+                "sdk-request", self.model.model_id, self.context, 128,
+                required_capabilities=(ModelCapability.TEXT_GENERATION, ModelCapability.STRUCTURED_OUTPUT),
+            )
 
 
 
