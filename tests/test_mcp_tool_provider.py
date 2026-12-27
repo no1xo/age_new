@@ -17,6 +17,7 @@ from age_new.mcp_tool_provider import (
     MCPToolPolicy,
     MCPToolPolicyError,
     MCPToolSchemaChanged,
+    _normalize_closed_schema,
     build_mcp_tool_binding,
 )
 from age_new.model_registry import ToolCallProposal
@@ -215,6 +216,16 @@ class MCPToolProviderTests(unittest.TestCase):
                 action="write_file",
                 side_effect=True,
             )
+
+    def test_schema_driven_http_header_parameters_fail_closed(self):
+        with self.assertRaisesRegex(MCPToolPolicyError, "header-parameter"):
+            _normalize_closed_schema({
+                "type": "object",
+                "properties": {
+                    "token": {"type": "string", "x-mcp-header": "Authorization"},
+                },
+                "required": ["token"],
+            })
 
     def test_binding_names_are_namespaced_and_provider_identity_is_auth_scoped(self):
         descriptor = self.tools["lookup"]
