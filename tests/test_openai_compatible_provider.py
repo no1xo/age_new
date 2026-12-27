@@ -8,7 +8,7 @@ from age_new.cancellation import CancellationToken, InferenceCancelled
 from age_new.context_compiler import CompiledContext
 from age_new.domain.ids import ModelId
 from age_new.model_registry import (
-    InferenceRequest, InferenceStreamEventType, ModelCapability, ModelDescriptor, ModelModality,
+    InferenceRequest, InferenceStreamEventType, ModelCapability, ModelDescriptor, ModelModality, StructuredOutputSpec,
 )
 from age_new.openai_compatible_provider import (
     OpenAICompatibleAPI, OpenAICompatibleEndpointProfile,
@@ -360,6 +360,98 @@ class OpenAICompatibleProviderTests(unittest.TestCase):
             list(self._streaming_provider(max_response_bytes=32).stream(
                 self._streaming_model(), self.request,
             ))
+
+    def _structured_spec(self):
+        return StructuredOutputSpec.from_schema("answer_payload", {
+            "type": "object",
+            "properties": {
+                "answer": {"type": "string"},
+                "confidence": {"type": "number", "minimum": 0, "maximum": 1},
+            },
+            "required": ["answer", "confidence"],
+            "additionalProperties": False,
+        })
+
+    def _structured_model(self):
+        return ModelDescriptor(
+            self.model.model_id, self.model.provider_ref, self.model.provider_model_ref,
+            self.model.context_window_tokens, self.model.max_output_tokens, self.model.tokenizer_id,
+            (ModelCapability.TEXT_GENERATION, ModelCapability.STRUCTURED_OUTPUT),
+            self.model.input_modalities, self.model.output_modalities,
+        )
+
+    def _structured_request(self):
+        return InferenceRequest(
+            "request-1", self.model.model_id, self.context, 128,
+            required_capabilities=(ModelCapability.TEXT_GENERATION, ModelCapability.STRUCTURED_OUTPUT),
+            structured_output=self._structured_spec(),
+        )
+
+    def test_chat_completions_sends_strict_json_schema_and_validates_output(self):
+        expected = '{"answer":"verified","confidence":0.95}'
+        self.server.response_body = json.dumps({
+            "id": "chat-structured-1",
+            "choices": [{"message": {"role": "assistant", "content": expected}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 8, "completion_tokens": 6},
+        }).encode()
+        profile = OpenAICompatibleEndpointProfile(
+            self.url, OpenAICompatibleAPI.CHAT_COMPLETIONS,
+            capabilities=(ModelCapability.TEXT_GENERATION, ModelCapability.STRUCTURED_OUTPUT),
+        )
+        result = OpenAICompatibleProvider("openai-local", profile).generate(
+            self._structured_model(), self._structured_request(),
+        )
+        sent = json.loads(self.server.request_body)
+        self.assertEqual(sent["response_format"]["type"], "json_schema")
+        self.assertTrue(sent["response_format"]["json_schema"]["strict"])
+        self.assertEqual(result.output_text, expected)
+
+    def test_responses_api_sends_text_json_schema_format(self):
+        expected = '{"answer":"responses","confidence":0.8}'
+        self.server.response_body = json.dumps({
+            "id": "responses-structured-1", "status": "completed",
+            "output_text": expected, "output": [],
+            "usage": {"input_tokens": 8, "output_tokens": 5},
+        }).encode()
+        profile = OpenAICompatibleEndpointProfile(
+            self.url.replace("/chat/completions", "/responses"), OpenAICompatibleAPI.RESPONSES,
+            capabilities=(ModelCapability.TEXT_GENERATION, ModelCapability.STRUCTURED_OUTPUT),
+        )
+        result = OpenAICompatibleProvider("openai-local", profile).generate(
+            self._structured_model(), self._structured_request(),
+        )
+        sent = json.loads(self.server.request_body)
+        self.assertEqual(sent["text"]["format"]["type"], "json_schema")
+        self.assertTrue(sent["text"]["format"]["strict"])
+        self.assertEqual(result.output_text, expected)
+
+    def test_structured_output_schema_violation_fails_closed(self):
+        self.server.response_body = json.dumps({
+            "id": "chat-structured-invalid",
+            "choices": [{"message": {"content": '{"answer":"missing confidence"}'}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 8, "completion_tokens": 4},
+        }).encode()
+        profile = OpenAICompatibleEndpointProfile(
+            self.url, OpenAICompatibleAPI.CHAT_COMPLETIONS,
+            capabilities=(ModelCapability.TEXT_GENERATION, ModelCapability.STRUCTURED_OUTPUT),
+        )
+        with self.assertRaises(ProviderProtocolError):
+            OpenAICompatibleProvider("openai-local", profile).generate(
+                self._structured_model(), self._structured_request(),
+            )
+
+    def test_structured_output_rejects_non_strict_or_remote_reference_schema(self):
+        with self.assertRaises(ValueError):
+            StructuredOutputSpec.from_schema("bad", {
+                "type": "object", "properties": {"value": {"type": "string"}},
+                "required": [], "additionalProperties": True,
+            })
+        with self.assertRaises(ValueError):
+            StructuredOutputSpec.from_schema("bad", {
+                "type": "object", "properties": {}, "required": [],
+                "additionalProperties": False, "$ref": "https://example.invalid/schema",
+            })
+
 
 
 if __name__ == "__main__":
