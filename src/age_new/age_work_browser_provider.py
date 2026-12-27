@@ -70,7 +70,7 @@ class AgeWorkBrowserProvider:
                 {
                     "type": "object",
                     "properties": {
-                        "tab_id": {"type": "string", "pattern": "^chrome-tab-[0-9]{1,12}$", "maxLength": 24},
+                        "tab_id": {"type": "string", "minLength": 12, "maxLength": 24},
                         "browser_session_id": {"type": "string", "minLength": 32, "maxLength": 32},
                         "target_ref": {"type": "string", "minLength": 6, "maxLength": 32},
                     },
