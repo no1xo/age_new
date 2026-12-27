@@ -32,6 +32,7 @@ class ModelRoutingRequirements:
     required_output_modalities: tuple[ModelModality, ...]
     reserved_input_tokens: int
     max_output_tokens: int
+    tokenizer_id: str
     safety_margin_tokens: int = 0
     provider_ref: str | None = None
     model_id: ModelId | None = None
@@ -67,6 +68,8 @@ class ModelRoutingRequirements:
                 or value < (0 if allow_zero else 1)
             ):
                 raise ValueError(f"{name} must be a {'non-negative' if allow_zero else 'positive'} integer")
+        if not isinstance(self.tokenizer_id, str) or not self.tokenizer_id.strip():
+            raise ValueError("tokenizer_id must be a non-empty string")
         if self.provider_ref is not None and (
             not isinstance(self.provider_ref, str) or not self.provider_ref.strip()
         ):
@@ -145,6 +148,9 @@ class InferenceRouter:
                 continue
             if not set(requirements.required_output_modalities).issubset(descriptor.output_modalities):
                 rejection_counts["model_output_modality_missing"] += 1
+                continue
+            if descriptor.tokenizer_id != requirements.tokenizer_id:
+                rejection_counts["tokenizer_mismatch"] += 1
                 continue
             if descriptor.context_window_tokens < requirements.required_context_tokens:
                 rejection_counts["context_window_too_small"] += 1
