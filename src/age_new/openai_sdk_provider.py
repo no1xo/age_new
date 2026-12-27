@@ -1,8 +1,8 @@
 """Official OpenAI Python SDK adapter for OpenAI-compatible endpoints.
 
-This optional adapter supports bounded, non-streaming text generation and inert
-native tool-call proposals. It never executes tools; structured output, vision
-and streaming remain unsupported.
+This optional adapter supports bounded text generation, SSE streaming and inert
+native tool-call proposals. It never executes tools; structured output and vision
+remain unsupported.
 """
 from __future__ import annotations
 
@@ -14,6 +14,8 @@ from age_new.cancellation import InferenceCancelled
 from age_new.model_registry import (
     InferenceRequest,
     InferenceResponse,
+    InferenceStreamEvent,
+    InferenceStreamEventType,
     ModelCapability,
     ModelDescriptor,
     ToolCallProposal,
@@ -210,6 +212,156 @@ class OpenAISDKProvider:
             finish_reason=finish_reason, usage=usage_record, received_at=now,
             tool_calls=tuple(tool_calls),
         )
+
+
+    @staticmethod
+    def _check_stream_liveness(request: InferenceRequest) -> None:
+        if request.cancellation_token is not None:
+            request.cancellation_token.raise_if_cancelled()
+        if request.deadline_at is not None and datetime.now(timezone.utc) >= request.deadline_at:
+            raise InferenceCancelled("inference deadline has expired")
+
+    def stream(self, descriptor: ModelDescriptor, request: InferenceRequest):
+        """Stream text deltas through the official SDK and finish with provider usage."""
+        self._check_request(descriptor, request)
+        if descriptor.provider_ref != self.provider_ref:
+            raise ValueError("model descriptor provider_ref does not match this adapter")
+        if ModelCapability.STREAMING not in descriptor.capabilities:
+            raise UnsupportedProviderCapability("model descriptor does not advertise streaming")
+        if ModelCapability.STREAMING not in self.profile.capabilities:
+            raise UnsupportedProviderCapability("endpoint profile does not support streaming")
+        if not set(request.required_capabilities).issubset(self.profile.capabilities):
+            raise UnsupportedProviderCapability("endpoint profile does not support the requested capability")
+        if request.tools:
+            raise UnsupportedProviderCapability("streaming tool-call proposals are not supported")
+        if request.max_output_tokens > descriptor.max_output_tokens:
+            raise ValueError("requested output exceeds the model descriptor limit")
+        self._check_stream_liveness(request)
+        timeout = self.profile.timeout_seconds
+        if request.deadline_at is not None:
+            timeout = min(timeout, (request.deadline_at - datetime.now(timezone.utc)).total_seconds())
+            if timeout <= 0:
+                raise InferenceCancelled("inference deadline has expired")
+
+        stream = None
+        try:
+            if self.profile.api is OpenAICompatibleAPI.CHAT_COMPLETIONS:
+                kwargs: dict[str, Any] = {
+                    "model": descriptor.provider_model_ref,
+                    "messages": [{"role": "user", "content": request.context.text}],
+                    "max_tokens": request.max_output_tokens,
+                    "stream": True,
+                    "stream_options": {"include_usage": True},
+                    "timeout": timeout,
+                }
+                stream = self.client.chat.completions.create(**kwargs)
+                provider_request_ref = None
+                finish_reason = None
+                usage_payload = None
+                for chunk in stream:
+                    self._check_stream_liveness(request)
+                    chunk_id = _field(chunk, "id")
+                    if chunk_id:
+                        provider_request_ref = chunk_id
+                    usage_value = _field(chunk, "usage")
+                    if usage_value is not None:
+                        usage_payload = usage_value
+                    choices = _field(chunk, "choices") or ()
+                    if choices:
+                        choice = choices[0]
+                        delta = _field(choice, "delta") or {}
+                        if _field(delta, "tool_calls"):
+                            raise UnsupportedProviderCapability("streaming tool-call proposals are not supported")
+                        text_delta = _field(delta, "content")
+                        if text_delta is not None:
+                            if not isinstance(text_delta, str):
+                                raise ProviderProtocolError("Chat Completions text delta is invalid")
+                            if text_delta:
+                                yield InferenceStreamEvent(
+                                    request_ref=request.request_ref, model_id=request.model_id,
+                                    event_type=InferenceStreamEventType.TEXT_DELTA,
+                                    received_at=datetime.now(timezone.utc),
+                                    provider_request_ref=provider_request_ref, text_delta=text_delta,
+                                )
+                        if _field(choice, "finish_reason") is not None:
+                            finish_reason = _field(choice, "finish_reason")
+                input_tokens = _field(usage_payload, "prompt_tokens")
+                output_tokens = _field(usage_payload, "completion_tokens")
+            else:
+                stream = self.client.responses.create(
+                    model=descriptor.provider_model_ref,
+                    input=request.context.text,
+                    max_output_tokens=request.max_output_tokens,
+                    stream=True,
+                    timeout=timeout,
+                )
+                provider_request_ref = None
+                finish_reason = None
+                usage_payload = None
+                completed = False
+                for item in stream:
+                    self._check_stream_liveness(request)
+                    event_type = _field(item, "type")
+                    if event_type == "response.output_text.delta":
+                        text_delta = _field(item, "delta")
+                        if not isinstance(text_delta, str):
+                            raise ProviderProtocolError("Responses text delta is invalid")
+                        if text_delta:
+                            yield InferenceStreamEvent(
+                                request_ref=request.request_ref, model_id=request.model_id,
+                                event_type=InferenceStreamEventType.TEXT_DELTA,
+                                received_at=datetime.now(timezone.utc),
+                                provider_request_ref=provider_request_ref, text_delta=text_delta,
+                            )
+                    elif event_type == "response.output_item.added":
+                        output_item = _field(item, "item") or {}
+                        if _field(output_item, "type") == "function_call":
+                            raise UnsupportedProviderCapability("streaming tool-call proposals are not supported")
+                    elif event_type in ("response.function_call_arguments.delta", "response.function_call_arguments.done"):
+                        raise UnsupportedProviderCapability("streaming tool-call proposals are not supported")
+                    elif event_type in ("response.failed", "response.incomplete", "error"):
+                        raise ProviderProtocolError("Responses stream terminated without a completed response")
+                    elif event_type == "response.completed":
+                        completed_response = _field(item, "response")
+                        provider_request_ref = _field(completed_response, "id")
+                        finish_reason = _field(completed_response, "status") or "completed"
+                        usage_payload = _field(completed_response, "usage")
+                        completed = True
+                        break
+                if not completed:
+                    raise ProviderProtocolError("Responses stream ended without response.completed")
+                input_tokens = _field(usage_payload, "input_tokens")
+                output_tokens = _field(usage_payload, "output_tokens")
+
+            if not isinstance(provider_request_ref, str) or not provider_request_ref.strip():
+                raise ProviderProtocolError("provider stream has no request identifier")
+            if not isinstance(finish_reason, str) or not finish_reason.strip():
+                raise ProviderProtocolError("provider stream has no finish reason")
+            for name, value in (("input_tokens", input_tokens), ("output_tokens", output_tokens)):
+                if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+                    raise ProviderProtocolError(f"provider stream has invalid {name}")
+            self._check_stream_liveness(request)
+            now = datetime.now(timezone.utc)
+            usage = TokenUsageRecord(
+                provider_ref=self.provider_ref, model_ref=descriptor.provider_model_ref,
+                request_ref=request.request_ref, input_tokens=input_tokens, output_tokens=output_tokens,
+                total_tokens=input_tokens + output_tokens, source=TokenUsageSource.PROVIDER_REPORTED,
+                observed_at=now,
+            )
+            yield InferenceStreamEvent(
+                request_ref=request.request_ref, model_id=request.model_id,
+                event_type=InferenceStreamEventType.COMPLETED, received_at=now,
+                provider_request_ref=provider_request_ref, finish_reason=finish_reason, usage=usage,
+            )
+        except Exception as exc:
+            mapped = self._map_sdk_error(exc)
+            if mapped is not None:
+                raise mapped from None
+            raise
+        finally:
+            close = getattr(stream, "close", None)
+            if callable(close):
+                close()
 
     def generate(self, descriptor: ModelDescriptor, request: InferenceRequest) -> InferenceResponse:
         self._check_request(descriptor, request)

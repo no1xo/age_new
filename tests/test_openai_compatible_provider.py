@@ -8,7 +8,7 @@ from age_new.cancellation import CancellationToken, InferenceCancelled
 from age_new.context_compiler import CompiledContext
 from age_new.domain.ids import ModelId
 from age_new.model_registry import (
-    InferenceRequest, ModelCapability, ModelDescriptor, ModelModality,
+    InferenceRequest, InferenceStreamEventType, ModelCapability, ModelDescriptor, ModelModality,
 )
 from age_new.openai_compatible_provider import (
     OpenAICompatibleAPI, OpenAICompatibleEndpointProfile,
@@ -32,7 +32,7 @@ class _Handler(BaseHTTPRequestHandler):
             time.sleep(self.server.delay)
         body = self.server.response_body
         self.send_response(self.server.status_code)
-        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Type", self.server.response_content_type)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("x-request-id", "header-request-id")
         self.end_headers()
@@ -49,6 +49,7 @@ class OpenAICompatibleProviderTests(unittest.TestCase):
     def setUp(self):
         self.server = _FixtureServer(("127.0.0.1", 0), _Handler)
         self.server.response_body = b"{}"
+        self.server.response_content_type = "application/json"
         self.server.status_code = 200
         self.server.delay = 0
         self.server.request_body = b""
@@ -287,6 +288,79 @@ class OpenAICompatibleProviderTests(unittest.TestCase):
         self.assertEqual(sent["tools"][0]["name"], "lookup")
         self.assertEqual(result.tool_calls[0].call_id, "call_resp_1")
         self.assertEqual(result.tool_calls[0].arguments_json, '{"item":"book"}')
+
+    def _streaming_model(self):
+        return ModelDescriptor(
+            self.model.model_id, self.model.provider_ref, self.model.provider_model_ref,
+            self.model.context_window_tokens, self.model.max_output_tokens, self.model.tokenizer_id,
+            (ModelCapability.TEXT_GENERATION, ModelCapability.STREAMING),
+            self.model.input_modalities, self.model.output_modalities,
+        )
+
+    def _streaming_provider(self, api=OpenAICompatibleAPI.CHAT_COMPLETIONS, **kwargs):
+        return OpenAICompatibleProvider(
+            "openai-local",
+            OpenAICompatibleEndpointProfile(
+                endpoint_url=self.url, api=api,
+                capabilities=(ModelCapability.TEXT_GENERATION, ModelCapability.STREAMING),
+                **kwargs,
+            ),
+        )
+
+    def test_chat_completions_sse_stream_yields_deltas_and_provider_usage(self):
+        self.server.response_content_type = "text/event-stream"
+        self.server.response_body = (
+            b'data: {"id":"chat-stream-1","choices":[{"delta":{"content":"Hel"},"finish_reason":null}]}\n\n'
+            b'data: {"id":"chat-stream-1","choices":[{"delta":{"content":"lo"},"finish_reason":null}]}\n\n'
+            b'data: {"id":"chat-stream-1","choices":[{"delta":{},"finish_reason":"stop"}]}\n\n'
+            b'data: {"id":"chat-stream-1","choices":[],"usage":{"prompt_tokens":4,"completion_tokens":2}}\n\n'
+            b'data: [DONE]\n\n'
+        )
+        events = list(self._streaming_provider().stream(self._streaming_model(), self.request))
+        self.assertEqual(
+            [event.text_delta for event in events if event.event_type is InferenceStreamEventType.TEXT_DELTA],
+            ["Hel", "lo"],
+        )
+        terminal = events[-1]
+        self.assertIs(terminal.event_type, InferenceStreamEventType.COMPLETED)
+        self.assertEqual(terminal.provider_request_ref, "chat-stream-1")
+        self.assertEqual(terminal.finish_reason, "stop")
+        self.assertEqual(terminal.usage.total_tokens, 6)
+        sent = json.loads(self.server.request_body)
+        self.assertTrue(sent["stream"])
+        self.assertEqual(sent["stream_options"], {"include_usage": True})
+
+    def test_responses_sse_stream_requires_completed_event(self):
+        self.server.response_content_type = "text/event-stream"
+        self.server.response_body = (
+            b'data: {"type":"response.created","response":{"id":"resp-stream-1"}}\n\n'
+            b'data: {"type":"response.output_text.delta","delta":"streamed"}\n\n'
+            b'data: {"type":"response.completed","response":{"id":"resp-stream-1","status":"completed","usage":{"input_tokens":5,"output_tokens":3}}}\n\n'
+        )
+        events = list(self._streaming_provider(OpenAICompatibleAPI.RESPONSES).stream(
+            self._streaming_model(), self.request,
+        ))
+        self.assertEqual(events[0].text_delta, "streamed")
+        self.assertIs(events[-1].event_type, InferenceStreamEventType.COMPLETED)
+        self.assertEqual(events[-1].provider_request_ref, "resp-stream-1")
+        self.assertEqual(events[-1].usage.total_tokens, 8)
+
+    def test_chat_stream_without_done_marker_is_rejected(self):
+        self.server.response_content_type = "text/event-stream"
+        self.server.response_body = (
+            b'data: {"id":"chat-stream-2","choices":[{"delta":{"content":"partial"},"finish_reason":"stop"}]}\n\n'
+        )
+        with self.assertRaises(ProviderProtocolError):
+            list(self._streaming_provider().stream(self._streaming_model(), self.request))
+
+    def test_stream_response_size_limit_is_enforced(self):
+        self.server.response_content_type = "text/event-stream"
+        self.server.response_body = b'data: {"id":"large","choices":[]}\n\n' + (b":" + b"x" * 128 + b"\n")
+        with self.assertRaises(ProviderProtocolError):
+            list(self._streaming_provider(max_response_bytes=32).stream(
+                self._streaming_model(), self.request,
+            ))
+
 
 if __name__ == "__main__":
     unittest.main()
