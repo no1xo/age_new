@@ -170,6 +170,18 @@ class ProviderDiscoveryHTTPTests(unittest.TestCase):
         registry = ModelRegistry()
         self.assertEqual(registry.list(), ())
 
+    def test_responses_profile_derives_the_same_models_inventory_path(self):
+        profile = OpenAICompatibleEndpointProfile.from_base_url(
+            self.base_url, OpenAICompatibleAPI.RESPONSES,
+        )
+        self.assertEqual(profile.models_url, self.base_url + "/models")
+
+    def test_invalid_model_count_is_rejected_before_network_call(self):
+        provider = OpenAICompatibleProvider("provider-a", self._profile())
+        with self.assertRaises(ValueError):
+            provider.discover_models(max_models=0)
+        self.assertEqual(self.server.paths, [])
+
     def test_official_sdk_provider_uses_same_non_invasive_discovery_contract(self):
         provider = OpenAISDKProvider(
             "provider-sdk", self._profile(), client=object(),
