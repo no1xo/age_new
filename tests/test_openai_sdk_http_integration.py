@@ -424,10 +424,18 @@ class OpenAISDKHTTPIntegrationTests(unittest.TestCase):
             "Calling lookup.", (proposal,), (result,),
             provider_request_ref="resp-sdk-http-prior",
         )
+        history_context = replace(
+            self.request.context,
+            input_tokens=self.request.context.input_tokens + 1,
+            supplemental_input_tokens=1,
+            supplemental_input_sha256=hashlib.sha256(
+                history.budget_text().encode("utf-8")
+            ).hexdigest(),
+        )
         request = InferenceRequest(
             "sdk-http-tool-followup",
             model.model_id,
-            self.request.context,
+            history_context,
             128,
             required_capabilities=(ModelCapability.TEXT_GENERATION, ModelCapability.TOOL_CALLING),
             tools=(tool,),
