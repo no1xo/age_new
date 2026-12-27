@@ -413,6 +413,12 @@ class MCPClientRuntime:
             self._discovered = MappingProxyType({tool.name: tool for tool in ordered})
             return ordered
 
+    def get_discovered_tool(self, name: str) -> MCPDiscoveredTool | None:
+        """Return the immutable descriptor from the current pinned discovery snapshot."""
+        with self._lock:
+            self._ensure_open()
+            return self._discovered.get(name)
+
     def call_tool(
         self,
         name: str,
