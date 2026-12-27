@@ -13,7 +13,12 @@ import unittest
 
 from age_new.domain.ids import ExecutionSessionId
 from age_new.domain.resource_leases import ResourceKind
-from age_new.cua_driver_desktop_provider import CuaDriverDesktopProvider, _VALUE_SECRET
+from age_new.cua_driver_desktop_provider import (
+    CuaDesktopProviderError,
+    CuaDriverDesktopProvider,
+    CuaDriverRefusal,
+    _VALUE_SECRET,
+)
 from age_new.tool_registry import ToolRegistry
 
 
@@ -43,6 +48,7 @@ class _FakeRuntime:
         self.count = 0
         self.snapshot_sequence = 0
         self.closed = False
+        self.next_results = {}
         self.tools = [
             SimpleNamespace(name=name, input_schema={"type": "object", "properties": props})
             for name, props in REMOTE_SCHEMAS.items()
@@ -56,6 +62,8 @@ class _FakeRuntime:
         self.calls.append((name, dict(arguments)))
         if cancellation_check is not None and cancellation_check():
             raise InterruptedError("cancelled")
+        if name in self.next_results:
+            return self.next_results.pop(name)
         if name == "list_windows":
             return SimpleNamespace(is_error=False, structured_content={"windows": [{
                 "pid": 1234, "window_id": 7, "title": "Fixture",
@@ -254,6 +262,56 @@ class CuaDriverDesktopProviderTests(unittest.TestCase):
                 side_effect_guard=lambda: self.fail("stale click entered guard"),
             )
         self.assertEqual(sum(name == "click" for name, _ in self.runtime.calls), 1)
+
+    def test_structured_background_refusal_preserves_machine_readable_code(self):
+        self.runtime.next_results["click"] = SimpleNamespace(
+            is_error=True,
+            structured_content={"code": "background_unavailable", "effect": "refused"},
+        )
+        with self.assertRaises(CuaDriverRefusal) as raised:
+            self.provider._call("click", {})
+        self.assertEqual(raised.exception.refusal_code, "background_unavailable")
+        self.assertEqual(raised.exception.effect, "refused")
+        self.assertEqual(raised.exception.dispatch_outcome, "not_dispatched")
+
+    def test_nested_structured_refusal_is_supported_without_text_matching(self):
+        self.runtime.next_results["click"] = SimpleNamespace(
+            is_error=True,
+            structured_content={
+                "status": "refused",
+                "refusal": {"code": "background_occluded", "message": "Not sent."},
+            },
+        )
+        with self.assertRaises(CuaDriverRefusal) as raised:
+            self.provider._call("click", {})
+        self.assertEqual(raised.exception.refusal_code, "background_occluded")
+        self.assertIsNone(raised.exception.effect)
+        self.assertEqual(raised.exception.dispatch_outcome, "unknown")
+
+    def test_permission_refusal_is_classified_but_never_marked_not_dispatched(self):
+        self.runtime.next_results["click"] = SimpleNamespace(
+            is_error=True,
+            structured_content={"code": "permission_denied", "effect": "refused"},
+        )
+        with self.assertRaises(CuaDriverRefusal) as raised:
+            self.provider._call("click", {})
+        self.assertEqual(raised.exception.refusal_code, "permission_denied")
+        self.assertEqual(raised.exception.dispatch_outcome, "not_dispatched")
+
+    def test_partial_or_unstructured_error_never_claims_no_dispatch(self):
+        self.runtime.next_results["click"] = SimpleNamespace(
+            is_error=True,
+            structured_content={"code": "background_unavailable", "effect": "partial"},
+        )
+        with self.assertRaises(CuaDriverRefusal) as raised:
+            self.provider._call("click", {})
+        self.assertEqual(raised.exception.dispatch_outcome, "unknown")
+
+        self.runtime.next_results["click"] = SimpleNamespace(
+            is_error=True, structured_content=None,
+        )
+        with self.assertRaisesRegex(CuaDesktopProviderError, "isError=true"):
+            self.provider._call("click", {})
 
     def test_secret_patterns_and_macos_bundle_identifiers(self):
         for secret in (
