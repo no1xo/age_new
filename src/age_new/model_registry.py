@@ -277,14 +277,21 @@ class ToolCallProposal:
         object.__setattr__(self, "arguments_json", canonical)
 
 
+class ToolCallResultStatus(StrEnum):
+    SUCCEEDED = "succeeded"
+    FAILED = "failed"
+
+
 @dataclass(frozen=True, slots=True)
 class ToolCallResult:
-    """Provider-neutral, correlated tool output returned to the model."""
+    """Provider-neutral, correlated tool output or safe failure returned to the model."""
 
     call_id: str
     name: str
     output_json: str
-    result_ref: str
+    result_ref: str | None
+    status: ToolCallResultStatus = ToolCallResultStatus.SUCCEEDED
+    error_code: str | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.call_id, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", self.call_id):
@@ -308,8 +315,18 @@ class ToolCallResult:
             ensure_ascii=False, allow_nan=False,
         )
         object.__setattr__(self, "output_json", canonical)
-        if not isinstance(self.result_ref, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", self.result_ref):
-            raise ValueError("tool result_ref must be a content-addressed SHA-256 reference")
+        if not isinstance(self.status, ToolCallResultStatus):
+            raise TypeError("tool result status must be ToolCallResultStatus")
+        if self.status is ToolCallResultStatus.SUCCEEDED:
+            if not isinstance(self.result_ref, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", self.result_ref):
+                raise ValueError("successful tool result_ref must be a content-addressed SHA-256 reference")
+            if self.error_code is not None:
+                raise ValueError("successful tool results cannot carry an error_code")
+        else:
+            if self.result_ref is not None:
+                raise ValueError("failed tool results cannot carry a result_ref")
+            if not isinstance(self.error_code, str) or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,63}", self.error_code):
+                raise ValueError("failed tool results require a safe error_code")
 
 
 @dataclass(frozen=True, slots=True)
@@ -346,7 +363,14 @@ class ToolCallRound:
                 for item in self.tool_calls
             ],
             "tool_results": [
-                {"call_id": item.call_id, "name": item.name, "output": json.loads(item.output_json)}
+                {
+                    "call_id": item.call_id,
+                    "name": item.name,
+                    "status": item.status.value,
+                    "result_ref": item.result_ref,
+                    "error_code": item.error_code,
+                    "output": json.loads(item.output_json),
+                }
                 for item in self.tool_results
             ],
         }
