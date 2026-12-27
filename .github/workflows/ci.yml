@@ -300,7 +300,6 @@ jobs:
   playwright-browser-validation:
     timeout-minutes: 25
     runs-on: ubuntu-latest
-    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -318,7 +317,6 @@ jobs:
   cua-driver-desktop-validation:
     timeout-minutes: 30
     runs-on: ubuntu-latest
-    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: sigstore/cosign-installer@d58896d6a1865668819e1d91763c7751a165e159 # v3.9.2
