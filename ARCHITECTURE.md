@@ -499,6 +499,8 @@ Coordination şu özellikleri desteklemelidir:
 
 Event schema'ları versioned olmalıdır. Event teslimatı ve dış sistem yan etkileri için exactly-once varsayılmaz; deduplication, idempotency ve reconciliation uygulanır. Değişiklikler compatibility'yi korumalı veya açık migration/adapter içermelidir.
 
+**Task Event sıralaması (normatif):** `task_id` taşıyan her Event için `sequence`, ilgili Task'ın Event Store geçmişinde 1'den başlayan kesintisiz ve monoton artan mantıksal sıra numarasıdır. Append işlemi aynı SQLite write transaction içinde mevcut `MAX(sequence) + 1` değerini zorunlu kılar; boşluk, tekrar veya geriye gidiş reddedilir. Bu sıra Task timeline cursor'ları ile checkpoint/operation event referanslarının ortak sırasıdır. Aynı Task içindeki `parent_event_id` ve `causation_id hedefleri daha küçük sequence taşımalıdır. Farklı Task'lar arasındaki sequence değerleri karşılaştırılmaz; açık causal referanslar ve Event Store append sırası kullanılır. `task_id` taşımayan Event'ler bu Task-local sözleşmeye tabi değildir.
+
 ### 7.1 Harness: uçtan uca görev yürütme sözleşmesi
 
 Harness, yeni bir bağımsız subsystem değildir. Agent Runtime, Supervisor, Durable Task Runtime, Execution Environment Runtime, Policy Runtime, Resource Governor, Context Engine ve Event Store'un uçtan uca çalışma sözleşmesidir. Amacı bir hedefi planlanabilir, sınırlandırılmış, yürütülebilir, kurtarılabilir ve kanıtla doğrulanabilir iş akışına dönüştürmektir.
