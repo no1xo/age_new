@@ -1,6 +1,7 @@
 import importlib.util
 import unittest
 
+from age_new.domain.resource_leases import ResourceKind
 from age_new.model_registry import ToolCallProposal, ToolDefinition
 from age_new.tool_registry import (
     DuplicateToolError,
@@ -49,6 +50,7 @@ def _registration(**overrides):
         "provider_config_digest": "a" * 64,
         "capability": "workspace.write",
         "action": "write_file",
+        "resource_kind": ResourceKind.FILE,
         "side_effect": True,
         "resource_scope_required": True,
         "idempotency_required": True,
@@ -161,6 +163,8 @@ class ToolRegistryTests(unittest.TestCase):
             _registration(resource_scope_required=False)
         with self.assertRaises(ValueError):
             _registration(idempotency_required=False)
+        with self.assertRaises(ValueError):
+            _registration(resource_kind=None)
 
     def test_schema_requires_strict_closed_objects_and_rejects_remote_refs(self):
         loose = {
