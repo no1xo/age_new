@@ -130,6 +130,31 @@ class PlaywrightBrowserProviderTests(unittest.TestCase):
         self.assertEqual(next_result["revision"], 2)
         self.assertEqual(next_result["sequence"], 2)
 
+    def test_closed_page_invalidates_session_without_automatic_replay(self):
+        tab = TabId("playwright-crash-tab")
+        execution = ExecutionSessionId("playwright-crash-execution")
+        session_id = self.provider.open_session(tab, execution)
+        self.provider.execute(
+            self._invocation(session_id, execution, tool_name="browser_navigate_v1",
+                arguments={"session_id": str(session_id), "url": self.url}),
+            before_side_effect=lambda: None,
+            side_effect_guard=lambda: self._guard(lambda: None, []),
+        )
+        session = self.provider._sessions[str(session_id)]
+        session.page.close()
+        self.assertEqual(session.unavailable_reason, "page_closed")
+        self.assertTrue(session.state._closed)
+        retry = self._observed_invocation(
+            session_id, execution, tool_name="browser_click_v1", arguments={"target_ref": "slot-4"},
+        )
+        with self.assertRaisesRegex(RuntimeError, "instead of replaying"):
+            self.provider.execute(
+                retry,
+                before_side_effect=lambda: self.fail("unavailable session must fail before side effect"),
+                side_effect_guard=lambda: self.fail("unavailable session must not enter policy side-effect guard"),
+            )
+        self.assertEqual(session.unavailable_reason, "page_closed")
+
     def test_inspection_rejects_mismatched_trusted_task_observation(self):
         tab_id = TabId("playwright-mismatch-tab")
         execution_session_id = ExecutionSessionId("playwright-mismatch-execution")
