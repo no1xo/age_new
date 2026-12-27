@@ -235,6 +235,38 @@ class ToolRegistryTests(unittest.TestCase):
                 definition=ToolDefinition.from_schema("remote_ref_tool", remote_ref),
             ))
 
+    def test_optional_declared_properties_are_supported_in_closed_objects(self):
+        optional_schema = {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string", "minLength": 1},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 50},
+            },
+            "required": ["query"],
+            "additionalProperties": False,
+        }
+        registration = _registration(
+            definition=ToolDefinition.from_schema("optional_lookup", optional_schema),
+        )
+        self.registry.register_tool(registration)
+        snapshot = self.registry.freeze()
+        self.assertEqual(
+            snapshot.validate_arguments(ToolCallProposal(
+                "optional-1", "optional_lookup", '{"query":"needle"}',
+            )),
+            {"query": "needle"},
+        )
+        self.assertEqual(
+            snapshot.validate_arguments(ToolCallProposal(
+                "optional-2", "optional_lookup", '{"query":"needle","limit":5}',
+            )),
+            {"query": "needle", "limit": 5},
+        )
+        with self.assertRaises(ToolArgumentValidationError):
+            snapshot.validate_arguments(ToolCallProposal(
+                "optional-3", "optional_lookup", '{"limit":5}',
+            ))
+
     def test_regex_schema_constraints_are_rejected(self):
         pattern_schema = {
             "type": "object",

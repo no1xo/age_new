@@ -199,7 +199,7 @@ class MCPClientRuntime:
             return None
         dump = getattr(value, "model_dump", None)
         if callable(dump):
-            result = dump(mode="json", exclude_none=True)
+            result = dump(mode="json", exclude_none=True, by_alias=True)
         elif isinstance(value, Mapping):
             result = dict(value)
         else:
@@ -242,7 +242,10 @@ class MCPClientRuntime:
 
         async def invoke() -> None:
             try:
-                result = await client.call_tool(
+                # Use the low-level session call: Client.call_tool performs
+                # automatic HEADER_MISMATCH retries and input/extension round trips.
+                # A tool execution adapter must not hide retries or side effects.
+                result = await client.session.call_tool(
                     command.name,
                     command.arguments,
                     read_timeout_seconds=command.timeout_seconds,
@@ -412,6 +415,12 @@ class MCPClientRuntime:
             ordered = tuple(sorted(discovered, key=lambda item: item.name))
             self._discovered = MappingProxyType({tool.name: tool for tool in ordered})
             return ordered
+
+    def get_discovered_tool(self, name: str) -> MCPDiscoveredTool | None:
+        """Return the immutable descriptor from the current pinned discovery snapshot."""
+        with self._lock:
+            self._ensure_open()
+            return self._discovered.get(name)
 
     def call_tool(
         self,
