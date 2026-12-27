@@ -110,24 +110,32 @@ class ProviderDiscoveryParserTests(unittest.TestCase):
         extension["capabilities"] = ["text_generation", "not-a-capability"]
         payload = json.dumps({"data": [{"id": "model", "age_new_capabilities": extension}]}).encode()
         with self.assertRaises(ProviderDiscoveryProtocolError):
-            parse_provider_model_inventory(payload, provider_ref="provider-a", max_models=10)
+            parse_provider_model_inventory(payload, provider_ref="provider-a", max_models=10, max_payload_bytes=4096)
 
     def test_duplicate_model_ids_and_model_count_overflow_are_rejected(self):
         duplicate = json.dumps({"data": [{"id": "same"}, {"id": "same"}]}).encode()
         with self.assertRaises(ProviderDiscoveryProtocolError):
-            parse_provider_model_inventory(duplicate, provider_ref="provider-a", max_models=10)
+            parse_provider_model_inventory(duplicate, provider_ref="provider-a", max_models=10, max_payload_bytes=4096)
         overflow = json.dumps({"data": [{"id": "one"}, {"id": "two"}]}).encode()
         with self.assertRaises(ProviderDiscoveryProtocolError):
             parse_provider_model_inventory(overflow, provider_ref="provider-a", max_models=1, max_payload_bytes=4096)
 
+    def test_parser_enforces_explicit_payload_byte_limit(self):
+        payload = json.dumps({"data": [{"id": "model"}]}).encode()
+        with self.assertRaises(ProviderDiscoveryProtocolError):
+            parse_provider_model_inventory(
+                payload, provider_ref="provider-a", max_models=10,
+                max_payload_bytes=4,
+            )
+
     def test_invalid_json_and_unsupported_schema_version_are_rejected(self):
         with self.assertRaises(ProviderDiscoveryProtocolError):
-            parse_provider_model_inventory(b"{", provider_ref="provider-a", max_models=10)
+            parse_provider_model_inventory(b"{", provider_ref="provider-a", max_models=10, max_payload_bytes=4096)
         extension = _capabilities()
         extension["schema_version"] = True
         payload = json.dumps({"data": [{"id": "model", "age_new_capabilities": extension}]}).encode()
         with self.assertRaises(ProviderDiscoveryProtocolError):
-            parse_provider_model_inventory(payload, provider_ref="provider-a", max_models=10)
+            parse_provider_model_inventory(payload, provider_ref="provider-a", max_models=10, max_payload_bytes=4096)
 
 
 class ProviderDiscoveryHTTPTests(unittest.TestCase):
