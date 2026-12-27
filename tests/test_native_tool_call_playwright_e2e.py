@@ -969,7 +969,7 @@ class NativeToolCallPlaywrightE2ETests(unittest.TestCase):
                 self.assertEqual(final_agent.agent.state, AgentState.DORMANT)
                 self.assertEqual(final_task_lease.lease.status.value, "revoked")
                 self.assertEqual(final_resource.lease.status.value, "revoked")
-                recovery = RecoveryPlanner(database).inspect(task_id)
+                recovery = RecoveryPlanner().inspect(database, task_id)
                 self.assertEqual(recovery.disposition, RecoveryDisposition.MANUAL_INTERVENTION)
                 self.assertEqual(recovery.unresolved_operation_ids, (operations[0].operation_id,))
             finally:
@@ -1265,7 +1265,7 @@ class NativeToolCallPlaywrightE2ETests(unittest.TestCase):
                 self.assertEqual(final_agent.agent.state, AgentState.DORMANT)
                 self.assertEqual(final_task_lease.lease.status.value, "revoked")
                 self.assertEqual(final_resource.lease.status.value, "revoked")
-                recovery = RecoveryPlanner(database).inspect(task_id)
+                recovery = RecoveryPlanner().inspect(database, task_id)
                 self.assertEqual(recovery.disposition, RecoveryDisposition.MANUAL_INTERVENTION)
                 self.assertEqual(recovery.unresolved_operation_ids, (operations[0].operation_id,))
             finally:
