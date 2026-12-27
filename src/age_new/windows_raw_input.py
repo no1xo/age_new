@@ -19,7 +19,7 @@ from ctypes import wintypes
 from dataclasses import dataclass
 from typing import Callable
 
-from age_new.linux_physical_input import InputActivitySnapshot, InputActivityState
+from age_new.input_activity import InputActivitySnapshot, InputActivityState
 
 
 @dataclass(frozen=True, slots=True)
