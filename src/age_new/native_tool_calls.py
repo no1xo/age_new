@@ -12,6 +12,7 @@ from age_new.context_compiler import (
     TokenCounter,
 )
 from age_new.model_registry import (
+    InferenceDispatcher,
     InferenceRequest,
     InferenceResponse,
     ToolCallRound,
@@ -42,6 +43,18 @@ class NativeToolCallCoordinator:
         self.executor = executor
         self.context_compiler = context_compiler
         self.max_calls_per_response = max_calls_per_response
+
+    def dispatch_and_execute(
+        self,
+        dispatcher: InferenceDispatcher,
+        request: InferenceRequest,
+        context_resolver: Callable[[object], ToolExecutionContext],
+    ) -> tuple[InferenceResponse, ToolCallRound | None]:
+        """Dispatch through the canonical model/provider path, then execute its proposals."""
+        if not isinstance(dispatcher, InferenceDispatcher):
+            raise TypeError("dispatcher must be InferenceDispatcher")
+        response = dispatcher.dispatch(request)
+        return response, self.execute_response(request, response, context_resolver)
 
     def execute_response(
         self,
