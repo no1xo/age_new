@@ -1,4 +1,5 @@
 import sqlite3
+from dataclasses import replace
 import tempfile
 from datetime import datetime, timedelta, timezone
 import unittest
@@ -407,14 +408,38 @@ class SQLitePersistenceTests(unittest.TestCase):
         later = self.make_event(task_id=task_id, sequence=2)
         earlier = self.make_event(task_id=task_id, sequence=1)
         with self.database.transaction() as unit_of_work:
-            unit_of_work.append_event(later)
             unit_of_work.append_event(earlier)
+            unit_of_work.append_event(later)
         with self.database.transaction() as unit_of_work:
             events = unit_of_work.events.list_for_task(
                 unit_of_work.connection, task_id, after_sequence=0, limit=10
             )
         self.assertEqual([event.sequence for event in events], [1, 2])
         self.assertEqual(len(events), 2)
+
+    def test_task_event_append_rejects_sequence_gaps_and_regressions(self):
+        task_id = TaskId.new()
+        out_of_order = self.make_event(task_id=task_id, sequence=2)
+        with self.database.transaction() as unit_of_work:
+            with self.assertRaisesRegex(ValueError, "next contiguous value"):
+                unit_of_work.append_event(out_of_order)
+
+        first = self.make_event(task_id=task_id, sequence=1)
+        regressed = self.make_event(task_id=task_id, sequence=1)
+        skipped = self.make_event(task_id=task_id, sequence=3)
+        with self.database.transaction() as unit_of_work:
+            unit_of_work.append_event(first)
+            with self.assertRaisesRegex(ValueError, "next contiguous value"):
+                unit_of_work.append_event(regressed)
+            with self.assertRaisesRegex(ValueError, "next contiguous value"):
+                unit_of_work.append_event(skipped)
+        self.assertEqual(
+            self.query_one(
+                "SELECT COUNT(*) AS count FROM events WHERE task_id = ?",
+                (str(task_id),),
+            )["count"],
+            1,
+        )
 
     def test_same_task_causal_reference_requires_lower_sequence(self):
         task_id = TaskId.new()
@@ -459,9 +484,9 @@ class SQLitePersistenceTests(unittest.TestCase):
 
     def test_task_event_sequence_is_unique(self):
         task_id = TaskId.new()
-        first = self.make_event(task_id=task_id, sequence=7)
-        second = self.make_event(task_id=task_id, sequence=7)
-        with self.assertRaises(sqlite3.IntegrityError):
+        first = self.make_event(task_id=task_id, sequence=1)
+        second = self.make_event(task_id=task_id, sequence=1)
+        with self.assertRaises(ValueError):
             with self.database.transaction() as unit_of_work:
                 unit_of_work.append_event(first)
                 unit_of_work.append_event(second)
@@ -490,7 +515,7 @@ class SQLitePersistenceTests(unittest.TestCase):
         with self.assertRaises(sqlite3.IntegrityError):
             with self.database.transaction() as unit_of_work:
                 unit_of_work.append_event(event)
-                unit_of_work.append_event(event)
+                unit_of_work.append_event(replace(event, sequence=2))
         self.assertIsNone(
             self.query_one("SELECT event_id FROM events WHERE event_id = ?", (str(event.event_id),))
         )
