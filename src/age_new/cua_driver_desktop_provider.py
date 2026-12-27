@@ -345,9 +345,12 @@ class CuaDriverDesktopProvider:
             raise ValueError("session_id is already registered")
         driver_session = "age-new-" + session_id
         self._call("start_session", {"session": driver_session})
+        # The lease identifies the physical native window, not this logical
+        # CUA session. Multiple sessions targeting the same PID/window must
+        # contend for one exclusive desktop resource.
         self._sessions[session_id] = _DesktopSession(
             session_id, execution_session_id, pid, window_id, driver_session,
-            ResourceId("cua-desktop:" + session_id),
+            ResourceId(f"cua-desktop-window:{pid}:{window_id}"),
         )
         return session_id
 
