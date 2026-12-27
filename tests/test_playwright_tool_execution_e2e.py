@@ -52,7 +52,7 @@ class PlaywrightToolExecutionE2ETests(unittest.TestCase):
     def test_browser_actions_execute_through_policy_leases_and_operation_journal(self):
         capabilities = (
             "browser.navigate", "browser.click", "browser.fill", "browser.submit",
-            "browser.inspect", "browser.screenshot",
+            "browser.inspect", "browser.screenshot", "browser.download",
         )
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -262,6 +262,36 @@ class PlaywrightToolExecutionE2ETests(unittest.TestCase):
                         screenshot_bytes = stream.read()
                 self.assertTrue(screenshot_bytes.startswith(b"\x89PNG\r\n\x1a\n"))
 
+                download_args = {
+                    "session_id": str(session_id),
+                    "expected_revision": observation["revision"],
+                    "expected_snapshot_hash": observation["snapshot_hash"],
+                    "target_ref": "slot-6",
+                }
+                download_proposal = proposal(
+                    "playwright-e2e-download", "browser_download_v1", download_args,
+                )
+                download_digest = snapshot.arguments_sha256(download_proposal)
+                approved_actions.add(("download", download_digest))
+                downloaded = executor.execute(
+                    download_proposal,
+                    observed_context(observation, approval_reference="test-approval:" + download_digest),
+                    idempotency_key="playwright-e2e-download",
+                )
+                self.assertEqual(downloaded.status.value, "succeeded")
+                download_metadata = downloaded.result["artifacts"][0]
+                self.assertEqual(download_metadata["media_type"], "application/octet-stream")
+                self.assertNotIn("data", downloaded.result)
+                self.assertEqual(download_metadata["file_name"], "fixture_report.bin")
+                with database.transaction() as unit:
+                    with artifact_reader.open_verified(
+                        unit.connection,
+                        ArtifactReferenceId(download_metadata["reference_id"]),
+                        principal_scope=ScopeRef(ScopeType.WORKSPACE, workspace_id),
+                        max_bytes=5_242_880,
+                    ) as stream:
+                        self.assertEqual(stream.read(), b"age-new-playwright-download-fixture")
+
                 fill_args = {
                     "session_id": str(session_id),
                     "expected_revision": observation["revision"],
@@ -348,12 +378,12 @@ class PlaywrightToolExecutionE2ETests(unittest.TestCase):
                 with database.transaction() as unit:
                     operations = unit.list_task_operations(task_id)
                     final_resource = unit.get_resource_lease(resource.lease.lease_id)
-                self.assertEqual(len(operations), 6)
-                self.assertEqual(sum(item.status.value == "succeeded" for item in operations), 5)
+                self.assertEqual(len(operations), 7)
+                self.assertEqual(sum(item.status.value == "succeeded" for item in operations), 6)
                 self.assertEqual(sum(item.status.value == "outcome_unknown" for item in operations), 1)
                 self.assertTrue(all(item.policy_decision_ref for item in operations))
                 self.assertEqual(final_resource.lease.status.value, "active")
-                for result in (navigation, screenshot, filled, clicked, submitted):
+                for result in (navigation, screenshot, downloaded, filled, clicked, submitted):
                     with artifact_storage.open_verified(result.artifact) as stream:
                         self.assertEqual(len(stream.read()), result.artifact.byte_size)
             finally:

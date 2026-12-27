@@ -17,6 +17,15 @@ from age_new.tool_registry import ToolRegistry
 
 class _FixtureHandler(BaseHTTPRequestHandler):
     def do_GET(self):
+        if self.path == "/download":
+            body = b"age-new-playwright-download-fixture"
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Content-Disposition", 'attachment; filename="../fixture report.bin"')
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         body = b"""<!doctype html><html><head><title>Age New Fixture</title></head>
         <body><form id="query-form" onsubmit="event.preventDefault(); document.getElementById('status').textContent='submitted';">
         <label for="query">Query</label><input id="query" aria-label="Query">
@@ -24,6 +33,7 @@ class _FixtureHandler(BaseHTTPRequestHandler):
         <input type="password" aria-label="Password" value="fixture-secret">
         <button type="button">Continue</button>
         <button type="button" onclick="document.getElementById('status').textContent='unknown-clicked';">Unknown</button>
+        <a href="/download">Download report</a>
         <p id="status">ready</p></body></html>"""
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -294,11 +304,12 @@ class PlaywrightBrowserProviderTests(unittest.TestCase):
         snapshot = registry.freeze()
         self.assertEqual(
             {item.definition.name for item in snapshot.registrations},
-            {"browser_navigate_v1", "browser_inspect_v1", "browser_screenshot_v1", "browser_click_v1", "browser_fill_v1", "browser_submit_v1"},
+            {"browser_navigate_v1", "browser_inspect_v1", "browser_screenshot_v1", "browser_download_v1", "browser_click_v1", "browser_fill_v1", "browser_submit_v1"},
         )
         self.assertTrue(all(item.resource_scope_required for item in snapshot.registrations))
         self.assertTrue(snapshot.resolve_tool("browser_submit_v1").requires_approval)
         self.assertTrue(snapshot.resolve_tool("browser_screenshot_v1").requires_approval)
+        self.assertTrue(snapshot.resolve_tool("browser_download_v1").requires_approval)
         self.assertFalse(snapshot.resolve_tool("browser_click_v1").requires_approval)
         self.assertFalse(snapshot.resolve_tool("browser_fill_v1").requires_approval)
 
