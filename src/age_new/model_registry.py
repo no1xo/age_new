@@ -6,6 +6,8 @@ import json
 from datetime import datetime, timezone
 from enum import StrEnum
 from typing import Iterator, Protocol
+
+from jsonschema import Draft202012Validator, FormatChecker
 import re
 
 from .cancellation import CancellationToken, InferenceCancelled
@@ -163,6 +165,87 @@ class ToolDefinition:
         return json.loads(self.parameters_json)
 
 
+
+@dataclass(frozen=True, slots=True)
+class StructuredOutputSpec:
+    """Strict JSON Schema contract for a single structured model response."""
+
+    name: str
+    schema_json: str
+    description: str = ""
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.name, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", self.name):
+            raise ValueError("structured output name must contain 1-64 safe characters")
+        if not isinstance(self.description, str) or len(self.description) > 1024:
+            raise ValueError("structured output description must be at most 1024 characters")
+        if not isinstance(self.schema_json, str) or len(self.schema_json.encode("utf-8")) > 65536:
+            raise ValueError("structured output schema must be a JSON string of at most 65536 bytes")
+        try:
+            schema = json.loads(self.schema_json)
+        except json.JSONDecodeError:
+            raise ValueError("structured output schema must be valid JSON") from None
+        if not isinstance(schema, dict) or schema.get("type") != "object":
+            raise ValueError("structured output schema root must be an object")
+        self._validate_strict_schema_shape(schema)
+        try:
+            Draft202012Validator.check_schema(schema)
+        except Exception:
+            raise ValueError("structured output schema is not a valid JSON Schema") from None
+        canonical = json.dumps(schema, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+        object.__setattr__(self, "schema_json", canonical)
+
+    @classmethod
+    def from_schema(cls, name: str, schema: dict, description: str = "") -> "StructuredOutputSpec":
+        return cls(name, json.dumps(schema, sort_keys=True, separators=(",", ":"), ensure_ascii=False), description)
+
+    @staticmethod
+    def _validate_strict_schema_shape(schema: dict) -> None:
+        # Remote and dynamic references are deliberately excluded: validation
+        # must never resolve schemas over the network.
+        if any(key in schema for key in ("$ref", "$dynamicRef", "$recursiveRef")):
+            raise ValueError("structured output schema references are not supported")
+        if schema.get("type") == "object":
+            properties = schema.get("properties", {})
+            required = schema.get("required", [])
+            if not isinstance(properties, dict) or not isinstance(required, list):
+                raise ValueError("structured object properties and required must be valid")
+            if schema.get("additionalProperties") is not False:
+                raise ValueError("strict structured objects must set additionalProperties=false")
+            if set(required) != set(properties) or len(required) != len(set(required)):
+                raise ValueError("strict structured objects must require every declared property")
+        schema_keys = {
+            "properties", "patternProperties", "items", "prefixItems", "anyOf",
+            "allOf", "oneOf", "not", "if", "then", "else", "$defs",
+        }
+        for key in schema_keys:
+            child = schema.get(key)
+            if isinstance(child, dict):
+                for value in child.values():
+                    if isinstance(value, dict):
+                        StructuredOutputSpec._validate_strict_schema_shape(value)
+            elif isinstance(child, list):
+                for value in child:
+                    if isinstance(value, dict):
+                        StructuredOutputSpec._validate_strict_schema_shape(value)
+            elif isinstance(child, dict):
+                StructuredOutputSpec._validate_strict_schema_shape(child)
+
+    def schema(self) -> dict:
+        return json.loads(self.schema_json)
+
+    def validate_text(self, output_text: str) -> None:
+        if not isinstance(output_text, str):
+            raise ValueError("structured output must be text")
+        try:
+            value = json.loads(output_text)
+        except json.JSONDecodeError:
+            raise ValueError("provider did not return valid JSON structured output") from None
+        validator = Draft202012Validator(self.schema(), format_checker=FormatChecker())
+        if not validator.is_valid(value):
+            raise ValueError("provider structured output does not satisfy the declared JSON Schema")
+
+
 @dataclass(frozen=True, slots=True)
 class ToolCallProposal:
     """Untrusted model proposal. It is data only and must never execute in a provider."""
@@ -199,6 +282,7 @@ class InferenceRequest:
     cancellation_token: CancellationToken | None = None
     tools: tuple[ToolDefinition, ...] = ()
     tool_choice: str = "auto"
+    structured_output: StructuredOutputSpec | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.request_ref, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", self.request_ref):
@@ -229,6 +313,18 @@ class InferenceRequest:
         if self.tool_choice == "required" and not tools:
             raise ValueError("required tool choice needs at least one tool")
         object.__setattr__(self, "tools", tools)
+        structured = self.structured_output
+        if structured is not None and not isinstance(structured, StructuredOutputSpec):
+            raise TypeError("structured_output must be StructuredOutputSpec or None")
+        if structured is not None:
+            if ModelCapability.STRUCTURED_OUTPUT not in required:
+                raise ValueError("structured output requires the structured_output capability")
+            if tools:
+                raise ValueError("structured output and tool calling cannot be requested together")
+            if ModelCapability.STREAMING in required:
+                raise ValueError("structured output streaming is not supported by this contract")
+        elif ModelCapability.STRUCTURED_OUTPUT in required:
+            raise ValueError("structured_output capability requires a schema")
         if self.deadline_at is not None:
             if self.deadline_at.tzinfo is None or self.deadline_at.utcoffset() is None:
                 raise ValueError("deadline_at must be timezone-aware")
@@ -419,6 +515,8 @@ class InferenceDispatcher:
             raise ValueError("provider usage identity does not match the submitted request")
         if response.usage.output_tokens > request.max_output_tokens:
             raise ValueError("provider-reported output usage exceeds the requested output limit")
+        if request.structured_output is not None:
+            request.structured_output.validate_text(response.output_text)
         declared_tool_names = {tool.name for tool in request.tools}
         if response.tool_calls and not request.tools:
             raise ValueError("provider returned tool calls when none were declared")
