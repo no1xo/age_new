@@ -267,3 +267,8 @@ The first adapter revision keyed the durable resource lease by logical CUA sessi
 #### CUA ToolExecutor vertical-slice E2E (PR in progress, 2026-12-27)
 
 Adds an end-to-end local-fixture test that registers the bounded CUA provider in ToolRegistry and executes an accessibility inspection plus approval-bound click through ToolExecutor, PolicyRuntime, shared/exclusive DESKTOP resource leases, fencing and OperationJournal. The initial inspection now enters the fenced resource guard as well; resource-scoped read operations must satisfy the same lease-publication contract as actions. The click continues to require a fresh observation, exact target reference and approval, then performs independent post-action accessibility readback. The real signed-binary Xvfb test remains a separate CI acceptance check.
+
+
+#### CUA runtime hardening (PR #211, 2026-12-27)
+
+The provider now requires the SHA-256 digest of the extracted Cua Driver executable and checks it before launching the MCP child, in addition to the pinned 0.79.3 version. The CI job exports this digest only after verifying the signed upstream archive. The child environment is allowlisted; CUA telemetry is disabled; CUA_HOME and XDG state use a temporary isolated directory. Resource-scoped inspection enters the fenced guard and is bounded by the Task deadline. Clickable target references are emitted only for enabled, non-sensitive elements with a recognized interactive role and a valid CUA token. The post-click independent observation remains inside the same exclusive guard. The ToolExecutor E2E currently proves the successful inspection/click/readback path; unknown-outcome reconciliation and physical desktop validation remain separate acceptance gates.

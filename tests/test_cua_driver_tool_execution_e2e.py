@@ -1,6 +1,7 @@
 """CUA desktop vertical slice through ToolExecutor, PolicyRuntime and OperationJournal."""
 from datetime import datetime, timezone
 import json
+from hashlib import sha256
 import sys
 import tempfile
 from pathlib import Path
@@ -112,6 +113,7 @@ class CuaDriverToolExecutionE2ETests(unittest.TestCase):
                 allowed_executables=(sys.executable,),
                 runtime_factory=runtime_factory,
                 binary_path=sys.executable,
+                expected_binary_sha256=sha256(Path(sys.executable).read_bytes()).hexdigest(),
             )
             resource_manager = ResourceLeaseManager(database)
             acquired = []

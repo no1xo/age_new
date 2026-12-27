@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 from hashlib import sha256
 import json
 import os
+import hmac
 from pathlib import Path
 import re
 import subprocess
@@ -28,7 +29,7 @@ _LABEL_SECRET = re.compile(
     re.IGNORECASE,
 )
 _VALUE_SECRET = re.compile(
-    r"(?:bearer\\s+[A-Za-z0-9._~+/-]{16,}|sk-[A-Za-z0-9_-]{20,}|"
+    r"(?:bearer\s+[A-Za-z0-9._~+/-]{16,}|sk-[A-Za-z0-9_-]{20,}|"
     r"gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,})",
     re.IGNORECASE,
 )
@@ -88,6 +89,7 @@ class CuaDriverDesktopProvider:
         max_elements: int = 40,
         runtime_factory: Callable | None = None,
         binary_path: str,
+        expected_binary_sha256: str,
     ) -> None:
         if isinstance(action_timeout_seconds, bool) or not isinstance(action_timeout_seconds, (int, float)) or not 1 <= action_timeout_seconds <= 30:
             raise ValueError("action_timeout_seconds must be between 1 and 30")
@@ -103,8 +105,11 @@ class CuaDriverDesktopProvider:
         self.allowed_bundle_ids = bundles
         self.action_timeout_seconds = float(action_timeout_seconds)
         self.max_elements = max_elements
+        if not isinstance(expected_binary_sha256, str) or not re.fullmatch(r"[a-f0-9]{64}", expected_binary_sha256):
+            raise ValueError("expected_binary_sha256 must be a lowercase SHA-256 digest")
         self._runtime_factory = runtime_factory
         self._binary_path = Path(binary_path)
+        self._expected_binary_sha256 = expected_binary_sha256
         self._sessions: dict[str, _DesktopSession] = {}
         self._approved_processes: dict[int, tuple[str | None, str | None]] = {}
         self._closed = False
@@ -118,6 +123,7 @@ class CuaDriverDesktopProvider:
             "allowed_executables": self.allowed_executables,
             "allowed_bundle_ids": self.allowed_bundle_ids,
             "binary_path": str(self._binary_path),
+            "expected_binary_sha256": self._expected_binary_sha256,
             "action_timeout_seconds": self.action_timeout_seconds,
             "max_elements": self.max_elements,
             "permission_mode": "bounded",
@@ -192,6 +198,12 @@ class CuaDriverDesktopProvider:
         binary = self._binary_path
         if not binary.is_absolute() or not binary.is_file() or not os.access(binary, os.X_OK):
             raise CuaDesktopProviderError("Cua Driver MCP executable must be an absolute executable file")
+        try:
+            binary_digest = sha256(binary.read_bytes()).hexdigest()
+        except OSError as error:
+            raise CuaDesktopProviderError("could not hash the configured Cua Driver binary") from error
+        if not hmac.compare_digest(binary_digest, self._expected_binary_sha256):
+            raise CuaDesktopProviderError("configured Cua Driver binary SHA-256 does not match the trusted pin")
         if self._runtime_factory is None:
             try:
                 version = subprocess.run(
@@ -208,7 +220,12 @@ class CuaDriverDesktopProvider:
             key: value for key, value in os.environ.items()
             if key.upper() in _CHILD_ENV_ALLOWLIST
         }
+        cua_home = Path(self._tempdir.name) / "cua-home"
+        cua_home.mkdir(mode=0o700, parents=True, exist_ok=True)
         env.update({
+            "CUA_HOME": str(cua_home),
+            "CUA_TELEMETRY": "0",
+            "DO_NOT_TRACK": "1",
             "CUA_DRIVER_PERMISSION_MODE": "bounded",
             "CUA_DRIVER_CAPABILITY_MANIFEST_FILE": str(self._manifest_path),
             "CUA_DRIVER_CAPABILITY_MANIFEST_APPROVED": "1",
@@ -397,7 +414,9 @@ class CuaDriverDesktopProvider:
             with side_effect_guard():
                 if invocation.is_cancelled():
                     raise InterruptedError("desktop inspection cancelled before read")
-                return self._observe(session)
+                return self._observe(
+                    session, timeout=self._remaining(invocation), cancelled=invocation.is_cancelled,
+                )
         if invocation.tool_name == "desktop_click_v1":
             return self._click(invocation, session, side_effect_guard)
         raise ValueError("unsupported Cua Driver desktop tool")
@@ -444,8 +463,8 @@ class CuaDriverDesktopProvider:
                 timeout_seconds=30 if side_effect else 15,
             ))
 
-    def _observe(self, session: _DesktopSession) -> dict:
-        captured = self._capture(session)
+    def _observe(self, session: _DesktopSession, *, timeout: float | None = None, cancelled=None) -> dict:
+        captured = self._capture(session, timeout=timeout, cancelled=cancelled)
         previous = session.current
         sequence = 1 if previous is None else previous.sequence + 1
         revision = 1 if previous is None else previous.revision + 1
@@ -467,7 +486,7 @@ class CuaDriverDesktopProvider:
             "snapshot_hash": captured["snapshot_hash"],
         }
 
-    def _capture(self, session: _DesktopSession) -> dict:
+    def _capture(self, session: _DesktopSession, *, timeout: float | None = None, cancelled=None) -> dict:
         state = self._call("get_window_state", {
             "pid": session.pid,
             "window_id": session.window_id,
@@ -480,7 +499,7 @@ class CuaDriverDesktopProvider:
             "max_image_dimension": 2048,
             "tree_format": "elements",
             "timeout_ms": 5000,
-        })
+        }, timeout=timeout, cancelled=cancelled)
         if state.get("degraded") is True or state.get("truncated") is True or state.get("elements_complete") is False:
             raise CuaDesktopProviderError("Cua Driver returned a degraded or truncated accessibility snapshot")
         elements = state.get("elements")
@@ -499,13 +518,16 @@ class CuaDriverDesktopProvider:
             )
             value = "[REDACTED]" if sensitive else raw_value
             actions = element.get("actions") if isinstance(element.get("actions"), list) else []
-            clickable = "click" in {str(item).lower() for item in actions} or role.lower() in {
-                "button", "link", "checkbox", "radio", "tab", "menuitem", "togglebutton",
+            clickable = role.lower() in {
+                "button", "push button", "link", "checkbox", "check box", "radio",
+                "radio button", "tab", "menu item", "menuitem", "toggle button", "togglebutton",
             }
             enabled = element.get("enabled") is not False
+            token = element.get("element_token")
+            valid_token = isinstance(token, str) and re.fullmatch(r"s[0-9a-f]{8}:[0-9]+", token)
             slot_ref = f"slot-{len(slots) + 1}"
             slot = {
-                "target_ref": slot_ref if clickable and enabled and isinstance(element.get("element_token"), str) else None,
+                "target_ref": slot_ref if clickable and enabled and not sensitive and valid_token else None,
                 "role": role,
                 "label": label,
                 "value": value,
@@ -513,12 +535,7 @@ class CuaDriverDesktopProvider:
                 "enabled": enabled,
             }
             slots.append(slot)
-            token = element.get("element_token")
-            if (
-                slot["target_ref"] is not None
-                and isinstance(token, str)
-                and re.fullmatch(r"s[0-9a-f]{8}:[0-9]+", token)
-            ):
+            if slot["target_ref"] is not None and isinstance(token, str):
                 tokens[slot_ref] = token
         if not slots:
             raise CuaDesktopProviderError("Cua Driver snapshot has no structured accessible elements")
@@ -536,10 +553,18 @@ class CuaDriverDesktopProvider:
         self._validate_binding(invocation, session)
         current = session.current
         self._check_expected(invocation, session)
-        fresh = self._capture(session)
+        fresh = self._capture(
+            session, timeout=self._remaining(invocation), cancelled=invocation.is_cancelled,
+        )
         if fresh["snapshot_hash"] != current.snapshot_hash:
             raise CuaDesktopProviderError("desktop window changed after the accepted observation")
         target_ref = invocation.arguments.get("target_ref")
+        slot = next((item for item in current.payload["elements"] if item["target_ref"] == target_ref), None)
+        if slot is None or slot["sensitive"] or slot["role"].strip().lower() not in {
+            "button", "push button", "link", "checkbox", "check box", "radio",
+            "radio button", "tab", "menu item", "menuitem", "toggle button", "togglebutton",
+        }:
+            raise PermissionError("sensitive or non-interactive desktop elements cannot be clicked")
         token = fresh["element_tokens"].get(target_ref)
         if token is None:
             raise CuaDesktopProviderError("click target is not enabled in the current desktop snapshot")
@@ -559,10 +584,12 @@ class CuaDriverDesktopProvider:
                 timeout=self._remaining(invocation),
                 cancelled=invocation.is_cancelled,
             )
-        effect = result.get("effect")
-        if effect == "refused":
-            raise CuaDesktopProviderError("Cua Driver refused the desktop click")
-        observed = self._observe(session)
+            effect = result.get("effect")
+            if effect == "refused":
+                raise CuaDesktopProviderError("Cua Driver refused the desktop click")
+            observed = self._observe(
+                session, timeout=self._remaining(invocation), cancelled=invocation.is_cancelled,
+            )
         return {
             "action": "click",
             "status": "dispatched",
