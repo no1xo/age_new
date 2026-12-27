@@ -280,6 +280,11 @@ class CuaDriverDesktopProvider:
                 "max_image_dimension", "tree_format", "timeout_ms",
             },
             "click": {"target", "delivery_mode", "element_token", "session", "button", "count"},
+            "set_value": {"pid", "element_token", "session", "value"},
+            "press_key": {
+                "pid", "element_token", "session", "key", "modifiers",
+                "delivery_mode", "scope",
+            },
             "start_session": {"session"},
             "end_session": {"session"},
         }
