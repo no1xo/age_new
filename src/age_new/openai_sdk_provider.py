@@ -1,8 +1,8 @@
 """Official OpenAI Python SDK adapter for OpenAI-compatible endpoints.
 
-This optional adapter supports bounded text generation, SSE streaming and inert
-native tool-call proposals. It never executes tools; structured output and vision
-remain unsupported.
+This optional adapter supports bounded text generation, JSON Schema structured
+output, SSE streaming and inert native tool-call proposals. It never executes
+tools; vision remains unsupported.
 """
 from __future__ import annotations
 
@@ -99,6 +99,12 @@ class OpenAISDKProvider:
                 "stream": False,
                 "timeout": timeout,
             }
+            if request.structured_output is not None:
+                spec = request.structured_output
+                kwargs["response_format"] = {
+                    "type": "json_schema",
+                    "json_schema": {"name": spec.name, "strict": spec.strict, "schema": spec.schema()},
+                }
             if request.tools:
                 kwargs["tools"] = [{
                     "type": "function",
@@ -113,6 +119,11 @@ class OpenAISDKProvider:
             "stream": False,
             "timeout": timeout,
         }
+        if request.structured_output is not None:
+            spec = request.structured_output
+            kwargs["text"] = {
+                "format": {"type": "json_schema", "name": spec.name, "strict": spec.strict, "schema": spec.schema()},
+            }
         if request.tools:
             kwargs["tools"] = [{
                 "type": "function", "name": tool.name, "description": tool.description,
@@ -183,6 +194,20 @@ class OpenAISDKProvider:
 
         if not isinstance(output_text, str):
             raise ProviderProtocolError("provider response has no text output")
+        structured_output = None
+        if request.structured_output is not None:
+            try:
+                import json
+                structured_output = json.loads(output_text)
+            except (TypeError, ValueError):
+                raise ProviderProtocolError("provider structured output is not valid JSON") from None
+            if not isinstance(structured_output, dict):
+                raise ProviderProtocolError("provider structured output must be a JSON object")
+            from age_new.structured_output import StructuredOutputValidationError, validate_instance
+            try:
+                validate_instance(structured_output, request.structured_output)
+            except StructuredOutputValidationError:
+                raise ProviderProtocolError("provider structured output violates the declared JSON Schema") from None
         if tool_calls and not request.tools:
             raise ProviderProtocolError("provider returned tool calls when none were declared")
         declared = {tool.name for tool in request.tools}
@@ -210,7 +235,7 @@ class OpenAISDKProvider:
             request_ref=request.request_ref, model_id=request.model_id,
             provider_request_ref=provider_request_ref, output_text=output_text,
             finish_reason=finish_reason, usage=usage_record, received_at=now,
-            tool_calls=tuple(tool_calls),
+            tool_calls=tuple(tool_calls), structured_output=structured_output,
         )
 
 
@@ -234,6 +259,8 @@ class OpenAISDKProvider:
             raise UnsupportedProviderCapability("endpoint profile does not support the requested capability")
         if request.tools:
             raise UnsupportedProviderCapability("streaming tool-call proposals are not supported")
+        if request.structured_output is not None:
+            raise UnsupportedProviderCapability("structured output streaming is not supported")
         if request.max_output_tokens > descriptor.max_output_tokens:
             raise ValueError("requested output exceeds the model descriptor limit")
         self._check_stream_liveness(request)
@@ -371,6 +398,11 @@ class OpenAISDKProvider:
             raise ValueError("requested output exceeds the model descriptor limit")
         if not set(request.required_capabilities).issubset(self.profile.capabilities):
             raise UnsupportedProviderCapability("endpoint profile does not support the requested capability")
+        if request.structured_output is not None:
+            if ModelCapability.STRUCTURED_OUTPUT not in descriptor.capabilities:
+                raise UnsupportedProviderCapability("model descriptor does not advertise structured output")
+            from age_new.structured_output import validate_schema
+            validate_schema(request.structured_output)
         if request.cancellation_token is not None:
             request.cancellation_token.raise_if_cancelled()
         timeout = self.profile.timeout_seconds
