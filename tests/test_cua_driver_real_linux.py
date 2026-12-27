@@ -10,7 +10,7 @@ import unittest
 from types import SimpleNamespace
 
 from age_new.domain.ids import ExecutionSessionId
-from age_new.cua_driver_desktop_provider import CuaDriverDesktopProvider
+from age_new.cua_driver_desktop_provider import CuaDriverDesktopProvider, DesktopAppScope
 
 
 _GTK_FIXTURE = r'''
@@ -52,7 +52,10 @@ class CuaDriverLinuxE2ETests(unittest.TestCase):
             stderr=subprocess.DEVNULL,
             env={**os.environ, "GTK_A11Y": "1"},
         )
-        provider = CuaDriverDesktopProvider(action_timeout_seconds=12)
+        provider = CuaDriverDesktopProvider(
+            allowed_apps=(DesktopAppScope(executable=os.path.realpath("/usr/bin/python3")),),
+            action_timeout_seconds=12,
+        )
         session_id = "b" * 32
         execution = ExecutionSessionId("cua-real-linux-e2e")
         try:
@@ -74,6 +77,11 @@ class CuaDriverLinuxE2ETests(unittest.TestCase):
             provider.open_session(
                 execution, pid=app.pid, window_id=window["window_id"], session_id=session_id,
             )
+            denied = provider._runtime.run(
+                provider._runtime.driver.call_tool("list_apps", "{}"),
+                timeout=5,
+            )
+            self.assertTrue(denied.is_error, denied.raw_json)
             arguments = {"session_id": session_id}
             inspect = SimpleNamespace(
                 tool_name="desktop_inspect_v1", arguments=arguments,

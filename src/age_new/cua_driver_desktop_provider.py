@@ -7,7 +7,9 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from hashlib import sha256
 import json
+import os
 import re
+import tempfile
 from threading import Event, RLock, Thread
 from uuid import uuid4
 
@@ -36,6 +38,35 @@ class CuaDriverUnavailable(RuntimeError):
 
 class DesktopSessionError(RuntimeError):
     """The desktop session is missing, stale, or no longer usable."""
+
+
+@dataclass(frozen=True, slots=True)
+class DesktopAppScope:
+    """One host-approved application identity admitted by the Cua capability manifest."""
+
+    executable: str | None = None
+    bundle_id: str | None = None
+
+    def __post_init__(self) -> None:
+        if (self.executable is None) == (self.bundle_id is None):
+            raise ValueError("exactly one executable path or macOS bundle_id is required")
+        if self.executable is not None:
+            if not isinstance(self.executable, str) or not os.path.isabs(self.executable):
+                raise ValueError("application executable must be an absolute path")
+            canonical = os.path.realpath(self.executable)
+            if not os.path.isfile(canonical):
+                raise ValueError("application executable must exist as a file")
+            object.__setattr__(self, "executable", canonical)
+        if self.bundle_id is not None and (
+            not isinstance(self.bundle_id, str)
+            or not re.fullmatch(r"[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+", self.bundle_id)
+        ):
+            raise ValueError("bundle_id must be a canonical reverse-DNS identifier")
+
+    def manifest_entry(self) -> dict[str, str]:
+        if self.executable is not None:
+            return {"executable": self.executable}
+        return {"bundle_id": self.bundle_id}
 
 
 @dataclass(slots=True)
@@ -121,7 +152,8 @@ class CuaDriverDesktopProvider:
     resource_kind = ResourceKind.DESKTOP
 
     def __init__(
-        self, *, action_timeout_seconds: float = 15.0, max_elements: int = 40,
+        self, *, allowed_apps: tuple[DesktopAppScope, ...],
+        action_timeout_seconds: float = 15.0, max_elements: int = 40,
         desktop_id: str = "local",
     ) -> None:
         if isinstance(action_timeout_seconds, bool) or not isinstance(action_timeout_seconds, (int, float)) or not 1 <= action_timeout_seconds <= 60:
@@ -130,6 +162,13 @@ class CuaDriverDesktopProvider:
             raise ValueError("max_elements must be between 1 and 40")
         if not isinstance(desktop_id, str) or not re.fullmatch(r"[A-Za-z0-9._-]{1,64}", desktop_id):
             raise ValueError("desktop_id must be a bounded canonical host identifier")
+        if not isinstance(allowed_apps, tuple) or not allowed_apps or any(
+            not isinstance(item, DesktopAppScope) for item in allowed_apps
+        ):
+            raise ValueError("allowed_apps must be a non-empty tuple of DesktopAppScope values")
+        if len({json.dumps(item.manifest_entry(), sort_keys=True) for item in allowed_apps}) != len(allowed_apps):
+            raise ValueError("allowed_apps must not contain duplicate application identities")
+        self.allowed_apps = allowed_apps
         self.action_timeout_seconds = float(action_timeout_seconds)
         self.max_elements = max_elements
         self.desktop_id = desktop_id
@@ -139,11 +178,14 @@ class CuaDriverDesktopProvider:
             "action_timeout_seconds": self.action_timeout_seconds,
             "max_elements": max_elements,
             "desktop_id": desktop_id,
+            "allowed_apps": [item.manifest_entry() for item in allowed_apps],
             "provider_version": self.provider_version,
         }, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
         self._lock = RLock()
         self._runtime: _AsyncDriverRuntime | None = None
         self._sessions: dict[str, _DesktopSession] = {}
+        self._discovered_windows: set[tuple[int, int]] = set()
+        self._manifest_path: str | None = None
         self._closed = False
         self._sdk = None
 
@@ -154,19 +196,70 @@ class CuaDriverDesktopProvider:
             import cua_driver
             from cua_driver import (
                 ActionTarget, ClickButton, ClickInput, ClickPosition, CuaDriver,
-                EndSessionInput, GetWindowStateInput, InputDeliveryMode,
-                ListWindowsInput, StartSessionInput,
+                ConfiguredDriverOptions, EndSessionInput, GetWindowStateInput,
+                InputDeliveryMode, ListWindowsInput, RuntimeAuthorizationOptions,
+                SessionPermissionMode, StartSessionInput,
             )
         except ImportError as error:
             raise CuaDriverUnavailable("install the optional cua-driver==0.79.3 extra") from error
         self._sdk = {
             "module": cua_driver, "ActionTarget": ActionTarget, "ClickButton": ClickButton,
             "ClickInput": ClickInput, "ClickPosition": ClickPosition, "CuaDriver": CuaDriver,
+            "ConfiguredDriverOptions": ConfiguredDriverOptions,
             "EndSessionInput": EndSessionInput, "GetWindowStateInput": GetWindowStateInput,
             "InputDeliveryMode": InputDeliveryMode, "ListWindowsInput": ListWindowsInput,
-            "StartSessionInput": StartSessionInput,
+            "RuntimeAuthorizationOptions": RuntimeAuthorizationOptions,
+            "SessionPermissionMode": SessionPermissionMode, "StartSessionInput": StartSessionInput,
         }
         return self._sdk
+
+    def _write_capability_manifest(self) -> str:
+        lines = [
+            "version: 3",
+            "expires_after: 1h",
+            "idle_timeout: 15m",
+            "allow:",
+            "  tools:",
+            "    - start_session",
+            "    - end_session",
+            "    - list_windows",
+            "    - get_window_state",
+            "    - click",
+            "resources:",
+            "  apps:",
+        ]
+        for app in self.allowed_apps:
+            entry = app.manifest_entry()
+            key, value = next(iter(entry.items()))
+            lines.append(f"    - {key}: {json.dumps(value)}")
+            lines.append("      windows: all")
+        lines.extend(["  desktop:", "    display: false", ""])
+        descriptor, path = tempfile.mkstemp(prefix="age-new-cua-", suffix=".yaml")
+        try:
+            os.fchmod(descriptor, 0o600)
+            with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
+                stream.write("\n".join(lines))
+        except Exception:
+            try:
+                os.close(descriptor)
+            except OSError:
+                pass
+            try:
+                os.unlink(path)
+            except FileNotFoundError:
+                pass
+            raise
+        self._manifest_path = path
+        return path
+
+    def _remove_capability_manifest(self) -> None:
+        path = self._manifest_path
+        self._manifest_path = None
+        if path is not None:
+            try:
+                os.unlink(path)
+            except FileNotFoundError:
+                pass
 
     def _ensure_runtime(self) -> _AsyncDriverRuntime:
         with self._lock:
@@ -174,9 +267,28 @@ class CuaDriverDesktopProvider:
                 raise CuaDriverUnavailable("provider is closed")
             if self._runtime is None:
                 sdk = self._load_sdk()
-                self._runtime = _AsyncDriverRuntime(
-                    lambda: sdk["CuaDriver"].create(embedded=True),
+                manifest_path = self._write_capability_manifest()
+                mode = sdk["SessionPermissionMode"].BOUNDED
+                authorization = sdk["RuntimeAuthorizationOptions"](
+                    allowed_modes=[mode],
+                    compatibility_mode=mode,
+                    compatibility_capability_manifest_path=None,
+                    compatibility_bounded_manifest_path=manifest_path,
+                    unrestricted_acknowledged=False,
+                    max_session_ttl_seconds=3600,
+                    max_idle_ttl_seconds=900,
                 )
+                options = sdk["ConfiguredDriverOptions"](
+                    claude_code_compatibility=False,
+                    authorization=authorization,
+                )
+                try:
+                    self._runtime = _AsyncDriverRuntime(
+                        lambda: sdk["CuaDriver"].create_configured(options),
+                    )
+                except Exception:
+                    self._remove_capability_manifest()
+                    raise
             return self._runtime
 
     def discover_windows(self, pid: int) -> list[dict[str, object]]:
@@ -189,11 +301,15 @@ class CuaDriverDesktopProvider:
             runtime.driver.list_windows(sdk["ListWindowsInput"](pid=pid, on_screen_only=True)),
             timeout=self.action_timeout_seconds,
         )
-        return [
-            {"window_id": item.window_id, "title": str(item.title)[:200]}
-            for item in (result.windows or [])
-            if getattr(item, "window_id", None) is not None
-        ]
+        windows = []
+        with self._lock:
+            self._discovered_windows = {item for item in self._discovered_windows if item[0] != pid}
+            for item in (result.windows or []):
+                window_id = getattr(item, "window_id", None)
+                if isinstance(window_id, int) and not isinstance(window_id, bool) and window_id > 0:
+                    self._discovered_windows.add((pid, window_id))
+                    windows.append({"window_id": window_id, "title": str(getattr(item, "title", "") or "")[:200]})
+        return windows
 
     def open_session(
         self,
@@ -215,6 +331,8 @@ class CuaDriverDesktopProvider:
         with self._lock:
             if self._closed or session_id in self._sessions:
                 raise ValueError("provider is closed or session_id is already registered")
+            if (pid, window_id) not in self._discovered_windows:
+                raise PermissionError("PID/window must come from current host-side Cua Driver discovery")
         runtime = self._ensure_runtime()
         sdk = self._load_sdk()
         driver_session = "age-new-" + session_id
@@ -256,16 +374,19 @@ class CuaDriverDesktopProvider:
                 session.closed = True
             runtime = self._runtime
             self._runtime = None
-        if runtime is not None:
-            sdk = self._load_sdk()
-            try:
-                for session in sessions:
-                    runtime.run(
-                        runtime.driver.end_session(sdk["EndSessionInput"](session=session.driver_session)),
-                        timeout=self.action_timeout_seconds,
-                    )
-            finally:
-                runtime.close()
+        try:
+            if runtime is not None:
+                sdk = self._load_sdk()
+                try:
+                    for session in sessions:
+                        runtime.run(
+                            runtime.driver.end_session(sdk["EndSessionInput"](session=session.driver_session)),
+                            timeout=self.action_timeout_seconds,
+                        )
+                finally:
+                    runtime.close()
+        finally:
+            self._remove_capability_manifest()
 
     def resource_id(self, arguments) -> ResourceId:
         return self._get_session(arguments).resource_id

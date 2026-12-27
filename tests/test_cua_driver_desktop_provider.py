@@ -1,12 +1,13 @@
 """Cua Driver adapter contract tests using a deterministic typed SDK double."""
 from contextlib import contextmanager
+import os
 from datetime import datetime, timedelta, timezone
 from types import ModuleType, SimpleNamespace
 import sys
 import unittest
 
 from age_new.domain.ids import ExecutionSessionId
-from age_new.cua_driver_desktop_provider import CuaDriverDesktopProvider
+from age_new.cua_driver_desktop_provider import CuaDriverDesktopProvider, DesktopAppScope
 from age_new.tool_registry import ToolRegistry
 
 
@@ -54,10 +55,14 @@ class _FakeDriver:
 
 class _CuaDriver:
     instance = None
+    options = None
+    manifest = None
 
     @classmethod
-    def create(cls, *, embedded):
-        assert embedded is True
+    def create_configured(cls, options):
+        cls.options = options
+        with open(options.authorization.compatibility_bounded_manifest_path, encoding="utf-8") as stream:
+            cls.manifest = stream.read()
         cls.instance = _FakeDriver()
         return cls.instance
 
@@ -70,6 +75,9 @@ class CuaDriverDesktopProviderTests(unittest.TestCase):
         self.module.ClickInput = _Input
         self.module.ClickPosition = SimpleNamespace(ELEMENT=lambda **kw: SimpleNamespace(**kw))
         self.module.CuaDriver = _CuaDriver
+        self.module.ConfiguredDriverOptions = _Input
+        self.module.RuntimeAuthorizationOptions = _Input
+        self.module.SessionPermissionMode = SimpleNamespace(BOUNDED="bounded")
         self.module.EndSessionInput = _Input
         self.module.GetWindowStateInput = _Input
         self.module.InputDeliveryMode = SimpleNamespace(BACKGROUND="background")
@@ -77,8 +85,11 @@ class CuaDriverDesktopProviderTests(unittest.TestCase):
         self.module.StartSessionInput = _Input
         self.previous = sys.modules.get("cua_driver")
         sys.modules["cua_driver"] = self.module
-        self.provider = CuaDriverDesktopProvider()
+        self.provider = CuaDriverDesktopProvider(
+            allowed_apps=(DesktopAppScope(executable=sys.executable),),
+        )
         self.execution = ExecutionSessionId("cua-provider-test-execution")
+        self.provider.discover_windows(1234)
         self.session_id = self.provider.open_session(
             self.execution, pid=1234, window_id=7,
             session_id="a" * 32,
@@ -119,6 +130,16 @@ class CuaDriverDesktopProviderTests(unittest.TestCase):
         snapshot = registry.freeze()
         self.assertTrue(snapshot.resolve_tool("desktop_click_v1").requires_approval)
         self.assertEqual(snapshot.resolve_tool("desktop_click_v1").resource_kind.value, "desktop")
+        options = _CuaDriver.options
+        self.assertEqual(options.authorization.allowed_modes, ["bounded"])
+        self.assertEqual(options.authorization.compatibility_mode, "bounded")
+        self.assertFalse(options.authorization.unrestricted_acknowledged)
+        self.assertIn("desktop:", _CuaDriver.manifest)
+        self.assertIn(os.path.realpath(sys.executable), _CuaDriver.manifest)
+        self.assertIn("display: false", _CuaDriver.manifest)
+        self.assertIn("get_window_state", _CuaDriver.manifest)
+        self.assertNotIn("type_text", _CuaDriver.manifest)
+        self.assertNotIn("list_apps", _CuaDriver.manifest)
 
         inspect_entered = []
         inspect_revalidated = []
@@ -196,6 +217,20 @@ class CuaDriverDesktopProviderTests(unittest.TestCase):
         second_resource = self.provider.resource_id({"session_id": second})
         self.assertEqual(first_resource, second_resource)
         self.assertEqual(str(first_resource), "cua-desktop:local")
+
+    def test_unselected_window_cannot_be_opened(self):
+        with self.assertRaisesRegex(PermissionError, "host-side Cua Driver discovery"):
+            self.provider.open_session(
+                ExecutionSessionId("cua-unselected-window"),
+                pid=1234, window_id=999, session_id="d" * 32,
+            )
+
+    def test_manifest_is_removed_when_provider_closes(self):
+        manifest_path = self.provider._manifest_path
+        self.assertTrue(manifest_path)
+        self.assertTrue(os.path.isfile(manifest_path))
+        self.provider.close()
+        self.assertFalse(os.path.exists(manifest_path))
 
     def test_session_is_bound_to_execution_and_resource_identity(self):
         invocation = self.invocation("desktop_inspect_v1", {"session_id": self.session_id})
