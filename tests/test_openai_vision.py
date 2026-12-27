@@ -9,10 +9,13 @@ from age_new.context_compiler import CompiledContext
 from age_new.domain.ids import ArtifactReferenceId, ModelId
 from age_new.model_registry import (
     ImageInput,
+    InferenceDispatcher,
     InferenceRequest,
     ModelCapability,
     ModelDescriptor,
     ModelModality,
+    ModelRegistry,
+    ProviderRegistry,
 )
 from age_new.openai_compatible_provider import (
     OpenAICompatibleAPI,
@@ -197,6 +200,26 @@ class VisionProviderTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             provider.generate(self.model, over_budget)
         self.assertIsNone(self.server.request_body)
+
+    def test_dispatcher_rejects_provider_usage_above_reserved_image_budget(self):
+        self.server.request_body = None
+        self.server.response_body = json.dumps({
+            "id": "chat-over-budget",
+            "choices": [{
+                "message": {"role": "assistant", "content": "image inspected"},
+                "finish_reason": "stop",
+            }],
+            "usage": {"prompt_tokens": 4000, "completion_tokens": 3, "total_tokens": 4003},
+        }).encode()
+        provider = OpenAICompatibleProvider(
+            "vision-provider", self._profile(OpenAICompatibleAPI.CHAT_COMPLETIONS),
+        )
+        models = ModelRegistry()
+        models.register(self.model)
+        providers = ProviderRegistry()
+        providers.register(provider)
+        with self.assertRaises(ValueError):
+            InferenceDispatcher(models, providers).dispatch(self.request)
 
     def test_vision_profile_requires_explicit_resource_limits(self):
         with self.assertRaises(ValueError):
