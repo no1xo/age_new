@@ -177,10 +177,10 @@ def validate_vision_request(
 
 
 class OpenAICompatibleProvider:
-    """Bounded OpenAI-compatible provider for text, JSON Schema output and SSE streaming.
+    """Bounded OpenAI-compatible provider for text, JSON Schema and verified image inputs.
 
     Native tool calls remain inert proposals; streaming tool calls and vision
-    are deliberately unsupported in this adapter version.
+    streaming are deliberately unsupported in this adapter version.
     """
 
     def __init__(self, provider_ref: str, profile: OpenAICompatibleEndpointProfile) -> None:
