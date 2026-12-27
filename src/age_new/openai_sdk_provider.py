@@ -86,6 +86,10 @@ class OpenAISDKProvider:
         self.profile = profile
         self.client = client
 
+    @property
+    def capabilities(self) -> tuple[ModelCapability, ...]:
+        return self.profile.capabilities
+
     @staticmethod
     def _check_request(descriptor: ModelDescriptor, request: InferenceRequest) -> None:
         if not isinstance(descriptor, ModelDescriptor) or not isinstance(request, InferenceRequest):

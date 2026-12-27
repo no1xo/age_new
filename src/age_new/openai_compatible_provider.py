@@ -220,6 +220,10 @@ class OpenAICompatibleProvider:
         self.provider_ref = provider_ref
         self.profile = profile
 
+    @property
+    def capabilities(self) -> tuple[ModelCapability, ...]:
+        return self.profile.capabilities
+
     @staticmethod
     def _required_int(value: Any, name: str) -> int:
         if isinstance(value, bool) or not isinstance(value, int) or value < 0:

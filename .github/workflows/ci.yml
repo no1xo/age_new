@@ -94,6 +94,20 @@ jobs:
           PYTHONPATH: src
         run: python -m unittest tests.test_openai_structured_output -v
 
+  inference-routing-validation:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install Age New
+        run: python -m pip install -e .
+      - name: Validate capability-aware inference routing
+        env:
+          PYTHONPATH: src
+        run: python -m unittest tests.test_inference_routing -v
+
   provider-discovery-validation:
     runs-on: ubuntu-latest
     steps:
