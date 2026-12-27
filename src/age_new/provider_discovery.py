@@ -47,6 +47,20 @@ class ProviderCapabilityDeclaration:
             raise ValueError("output_modalities must be unique")
         if ModelCapability.VISION in capabilities and ModelModality.IMAGE not in inputs:
             raise ValueError("vision declarations must include image input modality")
+        if ModelCapability.TEXT_GENERATION in capabilities and (
+            ModelModality.TEXT not in inputs or ModelModality.TEXT not in outputs
+        ):
+            raise ValueError("text generation declarations must include text input and output")
+        if any(item in capabilities for item in (
+            ModelCapability.TOOL_CALLING, ModelCapability.STREAMING, ModelCapability.STRUCTURED_OUTPUT,
+        )) and ModelCapability.TEXT_GENERATION not in capabilities:
+            raise ValueError("tool calling, streaming and structured output require text generation")
+        if ModelCapability.AUDIO_INPUT in capabilities and ModelModality.AUDIO not in inputs:
+            raise ValueError("audio input declarations must include audio input modality")
+        if ModelCapability.AUDIO_OUTPUT in capabilities and ModelModality.AUDIO not in outputs:
+            raise ValueError("audio output declarations must include audio output modality")
+        if ModelCapability.VIDEO_INPUT in capabilities and ModelModality.VIDEO not in inputs:
+            raise ValueError("video input declarations must include video input modality")
         for name, value in (
             ("context_window_tokens", self.context_window_tokens),
             ("max_output_tokens", self.max_output_tokens),
