@@ -102,7 +102,7 @@ class OpenAICompatibleProviderTests(unittest.TestCase):
             json.dumps({"result": {"value": 7}, "result_ref": result_ref}),
             result_ref,
         )
-        history = ToolCallRound("Calling lookup.", (proposal,), (result,))
+        history = ToolCallRound("Calling lookup.", (proposal,), (result,), "resp-history-1")
         return InferenceRequest(
             "request-history", self.model.model_id, self.context, 128,
             required_capabilities=(ModelCapability.TEXT_GENERATION, ModelCapability.TOOL_CALLING),
@@ -133,16 +133,13 @@ class OpenAICompatibleProviderTests(unittest.TestCase):
             api=OpenAICompatibleAPI.RESPONSES,
             endpoint_url=self.url.replace("/chat/completions", "/responses"),
             capabilities=(ModelCapability.TEXT_GENERATION, ModelCapability.TOOL_CALLING),
+            supports_previous_response_id=True,
         )
         payload = provider._request_payload(self.model, self._tool_history_request())
-        self.assertEqual(payload["input"][0], {"role": "user", "content": self.context.text})
-        self.assertEqual(payload["input"][1]["role"], "assistant")
-        self.assertEqual(payload["input"][2]["type"], "function_call")
-        self.assertEqual(payload["input"][2]["call_id"], "call-history-1")
-        self.assertEqual(payload["input"][2]["arguments"], '{"key":"alpha"}')
-        self.assertEqual(payload["input"][3]["type"], "function_call_output")
-        self.assertEqual(payload["input"][3]["call_id"], "call-history-1")
-        self.assertIn('"result_ref":"sha256:' + "a" * 64, payload["input"][3]["output"])
+        self.assertEqual(payload["previous_response_id"], "resp-history-1")
+        self.assertEqual(payload["input"][0]["type"], "function_call_output")
+        self.assertEqual(payload["input"][0]["call_id"], "call-history-1")
+        self.assertIn('"result_ref":"sha256:' + "a" * 64, payload["input"][0]["output"])
 
     def test_chat_completions_maps_request_and_normalizes_provider_usage(self):
         self.server.response_body = json.dumps({
