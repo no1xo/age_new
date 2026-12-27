@@ -282,8 +282,8 @@ class ImageInput:
         if self.artifact_uri != f"sha256:{digest}":
             raise ValueError("image bytes do not match the verified artifact digest")
         signatures = {
-            "image/png": self.data.startswith(b"\\x89PNG\\r\\n\\x1a\\n"),
-            "image/jpeg": self.data.startswith(b"\\xff\\xd8\\xff"),
+            "image/png": self.data.startswith(b"\x89PNG\r\n\x1a\n"),
+            "image/jpeg": self.data.startswith(b"\xff\xd8\xff"),
             "image/webp": len(self.data) >= 12 and self.data[:4] == b"RIFF" and self.data[8:12] == b"WEBP",
             "image/gif": self.data.startswith((b"GIF87a", b"GIF89a")),
         }
