@@ -524,7 +524,9 @@ class SQLitePersistenceTests(unittest.TestCase):
 
     def test_duplicate_event_id_is_rejected(self):
         event = self.make_event()
-        duplicate_id_next_sequence = replace(event, sequence=2)
+        duplicate_id_next_sequence = replace(
+            event, sequence=2, payload={"state": "Running"},
+        )
         with self.assertRaises(sqlite3.IntegrityError):
             with self.database.transaction() as unit_of_work:
                 unit_of_work.append_event(event)
