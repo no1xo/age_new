@@ -21,6 +21,9 @@ from age_new.model_registry import (
     ToolCallProposal,
 )
 from age_new.provider_discovery import ProviderModelInventory
+from age_new.openai_tool_history import (
+    chat_completion_history_messages, responses_api_history_items,
+)
 from age_new.openai_compatible_provider import (
     OpenAICompatibleAPI,
     OpenAICompatibleEndpointProfile,
@@ -99,19 +102,21 @@ class OpenAISDKProvider:
 
     def _invoke(self, descriptor: ModelDescriptor, request: InferenceRequest, timeout: float) -> Any:
         if self.profile.api is OpenAICompatibleAPI.CHAT_COMPLETIONS:
+            messages = [{
+                "role": "user",
+                "content": (
+                    [{"type": "text", "text": request.context.text}]
+                    + [{
+                        "type": "image_url",
+                        "image_url": {"url": image.data_url, "detail": image.detail},
+                    } for image in request.images]
+                    if request.images else request.context.text
+                ),
+            }]
+            messages.extend(chat_completion_history_messages(request.tool_history))
             kwargs: dict[str, Any] = {
                 "model": descriptor.provider_model_ref,
-                "messages": [{
-                    "role": "user",
-                    "content": (
-                        [{"type": "text", "text": request.context.text}]
-                        + [{
-                            "type": "image_url",
-                            "image_url": {"url": image.data_url, "detail": image.detail},
-                        } for image in request.images]
-                        if request.images else request.context.text
-                    ),
-                }],
+                "messages": messages,
                 "max_tokens": request.max_output_tokens,
                 "stream": False,
                 "timeout": timeout,
@@ -129,20 +134,25 @@ class OpenAISDKProvider:
                 } for tool in request.tools]
                 kwargs["tool_choice"] = request.tool_choice
             return self.client.chat.completions.create(**kwargs)
+        if request.images:
+            input_items = [{
+                "role": "user",
+                "content": (
+                    [{"type": "input_text", "text": request.context.text}]
+                    + [{
+                        "type": "input_image", "image_url": image.data_url, "detail": image.detail,
+                    } for image in request.images]
+                ),
+            }]
+        elif request.tool_history:
+            input_items = [{"role": "user", "content": request.context.text}]
+        else:
+            input_items = request.context.text
+        if isinstance(input_items, list):
+            input_items.extend(responses_api_history_items(request.tool_history))
         kwargs = {
             "model": descriptor.provider_model_ref,
-            "input": (
-                [{
-                    "role": "user",
-                    "content": (
-                        [{"type": "input_text", "text": request.context.text}]
-                        + [{
-                            "type": "input_image", "image_url": image.data_url, "detail": image.detail,
-                        } for image in request.images]
-                    ),
-                }]
-                if request.images else request.context.text
-            ),
+            "input": input_items,
             "max_output_tokens": request.max_output_tokens,
             "stream": False,
             "timeout": timeout,
