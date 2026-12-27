@@ -1,0 +1,446 @@
+"""Isolated Playwright browser sessions exposed through Age New's guarded ToolProvider path.
+
+The adapter never attaches to a user-owned Chrome process. Each session owns a fresh
+browser context and one page; navigation is restricted to an explicit origin allowlist.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from hashlib import sha256
+import json
+import re
+from threading import RLock
+from urllib.parse import urlsplit
+
+from age_new.browser_bridge import (
+    BrowserObservation, BrowserObservationReason, BrowserOrigin, BrowserSessionState,
+    BrowserSlot, BrowserSlotKind,
+)
+from age_new.domain.ids import (
+    BrowserSessionId, ExecutionSessionId, PageId, ResourceId, TabId,
+)
+from age_new.domain.resource_leases import ResourceKind
+from age_new.model_registry import ToolDefinition
+from age_new.tool_registry import ToolRegistration, ToolRegistry
+
+
+class PlaywrightBrowserError(RuntimeError):
+    """Base error for the isolated Playwright adapter."""
+
+
+class PlaywrightUnavailable(PlaywrightBrowserError):
+    """The optional Playwright dependency or browser binary is unavailable."""
+
+
+class BrowserSessionNotFound(PlaywrightBrowserError):
+    """The requested session is not owned by this provider instance."""
+
+
+class BrowserObservationMismatch(PlaywrightBrowserError):
+    """The trusted Task observation binding does not match the current page."""
+
+
+@dataclass(slots=True)
+class _BrowserSession:
+    session_id: BrowserSessionId
+    tab_id: TabId
+    execution_session_id: ExecutionSessionId
+    resource_id: ResourceId
+    context: object
+    page: object
+    state: BrowserSessionState
+    page_id: PageId
+    sequence: int = 0
+
+
+class PlaywrightBrowserProvider:
+    """ToolProvider with isolated contexts, allowlisted navigation and fresh observations."""
+
+    provider_ref = "age-new.playwright-browser"
+    provider_version = "1.0.0"
+    resource_kind = ResourceKind.BROWSER_TAB
+
+    def __init__(
+        self,
+        *,
+        allowed_origins: tuple[str, ...] | list[str],
+        headless: bool = True,
+        action_timeout_ms: int = 10_000,
+    ) -> None:
+        if type(headless) is not bool:
+            raise TypeError("headless must be bool")
+        if isinstance(action_timeout_ms, bool) or not isinstance(action_timeout_ms, int) or not 100 <= action_timeout_ms <= 60_000:
+            raise ValueError("action_timeout_ms must be between 100 and 60000")
+        origins = tuple(sorted({BrowserOrigin(value).value for value in allowed_origins}))
+        if not origins:
+            raise ValueError("at least one explicit browser origin must be allowlisted")
+        self.allowed_origins = frozenset(origins)
+        self.headless = headless
+        self.action_timeout_ms = action_timeout_ms
+        manifest = json.dumps({
+            "allowed_origins": origins,
+            "headless": headless,
+            "action_timeout_ms": action_timeout_ms,
+            "provider_version": self.provider_version,
+        }, sort_keys=True, separators=(",", ":"))
+        self.provider_config_digest = sha256(manifest.encode("utf-8")).hexdigest()
+        self._lock = RLock()
+        self._playwright = None
+        self._browser = None
+        self._sessions: dict[str, _BrowserSession] = {}
+        self._closed = False
+
+    def open_session(
+        self,
+        tab_id: TabId,
+        execution_session_id: ExecutionSessionId,
+        *,
+        session_id: BrowserSessionId | None = None,
+    ) -> BrowserSessionId:
+        """Create one fresh isolated context; the caller must acquire its resource lease."""
+        if not isinstance(tab_id, TabId) or not isinstance(execution_session_id, ExecutionSessionId):
+            raise TypeError("tab_id and execution_session_id must be typed IDs")
+        session_id = session_id or BrowserSessionId.new()
+        if not isinstance(session_id, BrowserSessionId):
+            raise TypeError("session_id must be BrowserSessionId")
+        with self._lock:
+            if self._closed:
+                raise PlaywrightBrowserError("provider is closed")
+            if str(session_id) in self._sessions:
+                raise ValueError("browser session ID is already registered")
+            self._ensure_browser()
+            context = self._browser.new_context(
+                accept_downloads=False,
+                service_workers="block",
+            )
+            context.set_default_timeout(self.action_timeout_ms)
+            context.route("**/*", self._route_request)
+            page = context.new_page()
+            session = _BrowserSession(
+                session_id=session_id,
+                tab_id=tab_id,
+                execution_session_id=execution_session_id,
+                resource_id=ResourceId("playwright-browser:" + str(session_id)),
+                context=context,
+                page=page,
+                state=BrowserSessionState(session_id, tab_id),
+                page_id=PageId.new(),
+            )
+            page.on("framenavigated", lambda frame: self._on_navigation(session, frame))
+            page.on("popup", lambda popup: popup.close())
+            self._sessions[str(session_id)] = session
+            return session_id
+
+    def close_session(self, session_id: BrowserSessionId) -> None:
+        if not isinstance(session_id, BrowserSessionId):
+            raise TypeError("session_id must be BrowserSessionId")
+        with self._lock:
+            session = self._sessions.pop(str(session_id), None)
+        if session is not None:
+            session.state.close()
+            session.context.close()
+
+    def close(self) -> None:
+        with self._lock:
+            if self._closed:
+                return
+            self._closed = True
+            sessions = tuple(self._sessions.values())
+            self._sessions.clear()
+            browser, playwright = self._browser, self._playwright
+            self._browser = self._playwright = None
+        for session in sessions:
+            session.state.close()
+            try:
+                session.context.close()
+            except Exception:
+                pass
+        if browser is not None:
+            try:
+                browser.close()
+            except Exception:
+                pass
+        if playwright is not None:
+            playwright.stop()
+
+    def resource_id(self, arguments) -> ResourceId:
+        session = self._get_session(arguments)
+        return session.resource_id
+
+    def execute(self, invocation, *, before_side_effect, side_effect_guard):
+        session = self._get_session(invocation.arguments)
+        if invocation.execution_session_id != str(session.execution_session_id):
+            raise PermissionError("browser session belongs to another execution session")
+        tool_name = invocation.tool_name
+        if tool_name == "browser_navigate_v1":
+            self._validate_current_binding(invocation, session, required=False)
+            target = self._validate_url(invocation.arguments.get("url"))
+            target_origin = BrowserOrigin.from_url(target).value
+            if target_origin not in self.allowed_origins:
+                raise PermissionError("navigation origin is not in the adapter allowlist")
+            current = session.state.current_observation
+            if current is not None and target_origin != current.origin.value:
+                raise PermissionError("cross-origin navigation requires a separately authorized session")
+            with side_effect_guard():
+                session.page.goto(
+                    target,
+                    wait_until="domcontentloaded",
+                    timeout=min(self.action_timeout_ms, self._remaining_ms(invocation)),
+                )
+            return self._observe(session)
+        if tool_name == "browser_inspect_v1":
+            self._validate_current_binding(invocation, session, required=True)
+            current = session.state.current_observation
+            if (
+                invocation.arguments.get("expected_revision") != current.revision
+                or invocation.arguments.get("expected_snapshot_hash") != current.snapshot_hash
+            ):
+                raise BrowserObservationMismatch("inspect request does not match the current page revision")
+            with side_effect_guard():
+                self._check_live(invocation)
+                return self._observe(session)
+        raise ValueError("unsupported Playwright browser tool")
+
+    def register_tools(self, registry: ToolRegistry) -> None:
+        """Register the adapter and its first bounded navigation/inspection tools."""
+        registry.register_provider(self)
+        common = {
+            "type": "object",
+            "properties": {
+                "session_id": {"type": "string", "minLength": 1, "maxLength": 128},
+            },
+            "required": ["session_id"],
+            "additionalProperties": False,
+        }
+        navigate = json.loads(json.dumps(common))
+        navigate["properties"].update({
+            "url": {"type": "string", "minLength": 8, "maxLength": 2048},
+            "expected_revision": {"type": "integer", "minimum": 1},
+            "expected_snapshot_hash": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
+        })
+        navigate["required"].append("url")
+        inspect = json.loads(json.dumps(common))
+        inspect["properties"].update({
+            "expected_revision": {"type": "integer", "minimum": 1},
+            "expected_snapshot_hash": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
+        })
+        inspect["required"].extend(["expected_revision", "expected_snapshot_hash"])
+        for name, schema, capability, action, side_effect, timeout in (
+            ("browser_navigate_v1", navigate, "browser.navigate", "navigate", True, 30),
+            ("browser_inspect_v1", inspect, "browser.inspect", "inspect", False, 10),
+        ):
+            registry.register_tool(ToolRegistration(
+                definition=ToolDefinition.from_schema(name, schema),
+                version="1.0.0",
+                provider_ref=self.provider_ref,
+                provider_version=self.provider_version,
+                provider_config_digest=self.provider_config_digest,
+                capability=capability,
+                action=action,
+                resource_kind=ResourceKind.BROWSER_TAB,
+                requires_approval=False,
+                result_retention_class="standard",
+                side_effect=side_effect,
+                resource_scope_required=True,
+                idempotency_required=side_effect,
+                max_argument_bytes=4096,
+                max_result_bytes=262_144,
+                timeout_seconds=timeout,
+            ))
+
+    def _ensure_browser(self) -> None:
+        if self._browser is not None:
+            return
+        try:
+            from playwright.sync_api import sync_playwright
+            self._playwright = sync_playwright().start()
+            self._browser = self._playwright.chromium.launch(headless=self.headless)
+        except Exception as error:
+            if self._playwright is not None:
+                try:
+                    self._playwright.stop()
+                except Exception:
+                    pass
+            self._playwright = self._browser = None
+            raise PlaywrightUnavailable("Playwright Chromium could not be started") from error
+
+    def _route_request(self, route) -> None:
+        try:
+            origin = BrowserOrigin.from_url(route.request.url).value
+        except ValueError:
+            route.abort()
+            return
+        if origin not in self.allowed_origins:
+            route.abort()
+            return
+        route.continue_()
+
+    @staticmethod
+    def _on_navigation(session: _BrowserSession, frame) -> None:
+        if frame == session.page.main_frame:
+            session.page_id = PageId.new()
+
+    def _get_session(self, arguments) -> _BrowserSession:
+        if not isinstance(arguments, dict) and not hasattr(arguments, "get"):
+            raise TypeError("browser tool arguments must be an object")
+        session_id = arguments.get("session_id")
+        if not isinstance(session_id, str) or not session_id:
+            raise ValueError("session_id is required")
+        with self._lock:
+            session = self._sessions.get(session_id)
+        if session is None:
+            raise BrowserSessionNotFound("browser session is not registered in this provider")
+        return session
+
+    def _validate_current_binding(self, invocation, session: _BrowserSession, *, required: bool) -> None:
+        current = session.state.current_observation
+        if current is None:
+            if required:
+                raise BrowserObservationMismatch("browser session has no accepted observation")
+            if any((
+                invocation.tab_id is not None,
+                invocation.origin is not None,
+                invocation.observation_id is not None,
+                invocation.observation_version is not None,
+            )):
+                raise BrowserObservationMismatch("initial navigation cannot claim an earlier observation")
+            return
+        expected_id = f"{session.session_id}:{current.sequence}"
+        observed_at = invocation.observed_at
+        if (
+            invocation.tab_id != str(session.tab_id)
+            or invocation.origin != current.origin.value
+            or invocation.observation_id != expected_id
+            or invocation.observation_version != current.revision
+            or observed_at is None
+            or observed_at.astimezone(timezone.utc) != current.observed_at
+        ):
+            raise BrowserObservationMismatch("trusted Task context is not bound to the current browser observation")
+
+    def _observe(self, session: _BrowserSession) -> dict:
+        page_url = session.page.url
+        origin = BrowserOrigin.from_url(page_url)
+        if origin.value not in self.allowed_origins:
+            raise PermissionError("final page origin is not in the adapter allowlist")
+        raw_slots = session.page.evaluate("""() => {
+          const nodes = Array.from(document.querySelectorAll(
+            'button,a[href],input:not([type=hidden]),textarea,select,[role=button]'
+          ));
+          const visible = nodes.filter((el) => {
+            const r = el.getBoundingClientRect();
+            const s = getComputedStyle(el);
+            return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' &&
+              s.display !== 'none' && el.getAttribute('aria-hidden') !== 'true';
+          }).slice(0, 40);
+          return visible.map((el) => {
+            const tag = el.tagName.toLowerCase();
+            const labels = el.labels ? Array.from(el.labels).map(x => x.innerText || '').join(' ') : '';
+            const label = (el.getAttribute('aria-label') || labels ||
+              el.getAttribute('placeholder') || el.innerText || el.getAttribute('title') || '').trim();
+            return {tag, label: label.slice(0, 100), text: (el.innerText || '').trim().slice(0, 1000)};
+          }).filter(x => x.label.length > 0);
+        }""")
+        slots = []
+        for raw in raw_slots:
+            tag = raw["tag"]
+            label = raw["label"]
+            sensitive = bool(re.search(
+                r"(password|passcode|otp|one[- ]time|cvv|cvc|card|iban|secret|token|api.?key|email|phone|address|şifre|parola)",
+                label, re.IGNORECASE,
+            ))
+            kind = BrowserSlotKind.INPUT if tag in {"input", "textarea", "select"} else BrowserSlotKind.ACTION
+            role = "input" if kind is BrowserSlotKind.INPUT else ("link" if tag == "a" else "button")
+            slots.append(BrowserSlot(
+                slot_ref=f"slot-{len(slots) + 1}",
+                kind=kind,
+                role=role,
+                label=label,
+                text="[REDACTED]" if sensitive else raw["text"],
+                sensitive=sensitive,
+            ))
+        if not slots:
+            slots.append(BrowserSlot(
+                slot_ref="slot-1",
+                kind=BrowserSlotKind.OUTPUT,
+                role="output",
+                label="page",
+                text=session.page.title()[:1000],
+            ))
+        current = session.state.current_observation
+        session.sequence += 1
+        revision = (
+            current.revision + 1
+            if current is not None and current.page_id == session.page_id
+            else 1
+        )
+        observation = BrowserObservation(
+            browser_session_id=session.session_id,
+            tab_id=session.tab_id,
+            page_id=session.page_id,
+            origin=origin,
+            page_url=page_url,
+            sequence=session.sequence,
+            revision=revision,
+            reason=BrowserObservationReason.MANUAL_REFRESH,
+            observed_at=datetime.now(timezone.utc),
+            slots=tuple(slots),
+        )
+        session.state.accept_observation(observation)
+        return {
+            "session_id": str(session.session_id),
+            "tab_id": str(session.tab_id),
+            "page_id": str(observation.page_id),
+            "origin": observation.origin.value,
+            "page_url": observation.page_url,
+            "observation_id": f"{session.session_id}:{observation.sequence}",
+            "sequence": observation.sequence,
+            "revision": observation.revision,
+            "snapshot_hash": observation.snapshot_hash,
+            "observed_at": observation.observed_at.isoformat(),
+            "slots": [
+                {
+                    "slot_ref": slot.slot_ref,
+                    "kind": slot.kind.value,
+                    "role": slot.role,
+                    "label": slot.label,
+                    "text": slot.text,
+                    "sensitive": slot.sensitive,
+                }
+                for slot in observation.slots
+            ],
+        }
+
+    @staticmethod
+    def _validate_url(value: object) -> str:
+        if not isinstance(value, str) or not value or len(value) > 2048:
+            raise ValueError("url must be a bounded non-empty string")
+        try:
+            parsed = urlsplit(value)
+            port = parsed.port
+            valid = (
+                parsed.scheme in {"http", "https"}
+                and bool(parsed.hostname)
+                and parsed.username is None
+                and parsed.password is None
+                and (port is None or 1 <= port <= 65535)
+                and not any(ord(char) < 32 for char in value)
+            )
+        except ValueError:
+            valid = False
+        if not valid:
+            raise ValueError("browser navigation requires a valid HTTP(S) URL without credentials")
+        return value
+
+    def _remaining_ms(self, invocation) -> int:
+        remaining = int((invocation.deadline_at - datetime.now(timezone.utc)).total_seconds() * 1000)
+        if remaining <= 0:
+            raise TimeoutError("browser tool deadline has expired")
+        return max(100, min(self.action_timeout_ms, remaining))
+
+    @staticmethod
+    def _check_live(invocation) -> None:
+        if invocation.is_cancelled():
+            raise InterruptedError("browser tool was cancelled")
+        if datetime.now(timezone.utc) >= invocation.deadline_at:
+            raise TimeoutError("browser tool deadline has expired")
