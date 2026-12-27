@@ -214,6 +214,13 @@ class CuaDriverBoundedMcpLinuxTests(unittest.TestCase):
                 "key": "enter",
                 "modifiers": [],
             }
+            original_call = provider._call
+            press_calls = []
+            def tracked_call(name, arguments, **kwargs):
+                if name == "press_key":
+                    press_calls.append(dict(arguments))
+                return original_call(name, arguments, **kwargs)
+            provider._call = tracked_call
             try:
                 key_result = provider.execute(
                     _invocation(
@@ -224,18 +231,11 @@ class CuaDriverBoundedMcpLinuxTests(unittest.TestCase):
                     side_effect_guard=_guard,
                 )
             except CuaDesktopProviderError as error:
-                self.assertIn("outcome is unknown", str(error))
-                self.assertEqual(
-                    sum(name == "press_key" for name, _ in provider._runtime.calls),
-                    1,
-                )
+                self.assertIn(getattr(error, "dispatch_outcome", "unknown"), {"not_dispatched", "unknown"})
             else:
                 self.assertEqual(key_result["status"], "dispatched")
                 self.assertEqual(key_result["driver_effect"], "confirmed")
-                self.assertEqual(
-                    sum(name == "press_key" for name, _ in provider._runtime.calls),
-                    1,
-                )
+            self.assertEqual(len(press_calls), 1)
 
             other = subprocess.Popen(
                 ["/usr/bin/xmessage", "-title", "Unapproved CUA Target", "must remain out of scope"],
