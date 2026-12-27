@@ -11,7 +11,7 @@ import unittest
 
 from age_new.domain.ids import ExecutionSessionId
 from age_new.domain.resource_leases import ResourceKind
-from age_new.cua_driver_desktop_provider import CuaDriverDesktopProvider
+from age_new.cua_driver_desktop_provider import CuaDriverDesktopProvider, _VALUE_SECRET
 from age_new.tool_registry import ToolRegistry
 
 
@@ -262,6 +262,22 @@ class CuaDriverDesktopProviderTests(unittest.TestCase):
             self.provider.resource_id({"session_id": first}),
             self.provider.resource_id({"session_id": second}),
         )
+
+    def test_secret_patterns_and_macos_bundle_identifiers(self):
+        for secret in (
+            "Bearer abcdefghijklmnop",
+            "sk-abcdefghijklmnopqrst",
+            "ghp_abcdefghijklmnopqrst",
+            "github_pat_abcdefghijklmnopqrst",
+        ):
+            with self.subTest(secret_prefix=secret.split("_", 1)[0].split(" ", 1)[0]):
+                self.assertIsNotNone(_VALUE_SECRET.search(secret))
+
+        self.assertEqual(CuaDriverDesktopProvider._validate_bundle_id("com.example.app"), "com.example.app")
+        for invalid in ("com", "com..example", ".com.example", "com.example."):
+            with self.subTest(bundle_id=invalid):
+                with self.assertRaises(ValueError):
+                    CuaDriverDesktopProvider._validate_bundle_id(invalid)
 
     def test_unapproved_process_and_pid_reuse_are_rejected(self):
         self.provider._approved_processes[5678] = (str(Path(sys.executable).resolve()), None)
