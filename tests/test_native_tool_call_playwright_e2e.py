@@ -388,5 +388,298 @@ class NativeToolCallPlaywrightE2ETests(unittest.TestCase):
                 browser.close()
 
 
+    def test_model_proposed_playwright_policy_failure_closes_durable_task(self):
+        """A denied model-proposed browser action fails the Task without dispatching it."""
+        capabilities = ("browser.navigate",)
+        now = datetime.now(timezone.utc)
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            database = SQLiteDatabase(root / "native-playwright-failure.sqlite3")
+            database.initialize()
+            workspace_id = WorkspaceId("workspace-native-playwright-failure")
+            task_id = TaskId("task-native-playwright-failure")
+            tab_id = TabId("tab-native-playwright-failure")
+            execution_id = ExecutionSessionId("session-native-playwright-failure")
+            agent = AgentRuntime(database).ensure_primary_agent(
+                workspace_id, tab_id,
+                ConversationId("conversation-native-playwright-failure"),
+            )
+            task = Task(
+                TaskContract(
+                    task_id=task_id, workspace_id=workspace_id,
+                    goal="Reject a model-proposed navigation outside the approved origin",
+                    scope="One isolated Playwright session and one explicitly denied origin",
+                    acceptance_criteria=(AcceptanceCriterion(
+                        "approved-navigation", "Only the approved origin may be opened",
+                        ("policy-allow-decision",),
+                    ),),
+                    permissions=capabilities,
+                ),
+                workflow_id=WorkflowId("workflow-native-playwright-failure"),
+                created_at=now, updated_at=now,
+            )
+            with database.transaction() as unit:
+                unit.create_task(
+                    task,
+                    DomainEvent.now(
+                        event_type="task.created", sequence=1,
+                        payload={"state": task.state.value},
+                        workspace_id=workspace_id, task_id=task_id,
+                    ),
+                )
+                current = unit.get_task(task_id)
+                planned = current.task.transition(TaskState.PLANNED, at=now)
+                unit.update_task(
+                    planned,
+                    DomainEvent.now(
+                        event_type="task.state_changed",
+                        sequence=unit.next_task_event_sequence(task_id),
+                        payload={"state": planned.state.value},
+                        workspace_id=workspace_id, task_id=task_id,
+                    ),
+                    expected_version=current.version,
+                )
+                current = unit.get_task(task_id)
+                ready = current.task.transition(TaskState.READY, at=now)
+                unit.update_task(
+                    ready,
+                    DomainEvent.now(
+                        event_type="task.state_changed",
+                        sequence=unit.next_task_event_sequence(task_id),
+                        payload={"state": ready.state.value},
+                        workspace_id=workspace_id, task_id=task_id,
+                    ),
+                    expected_version=current.version,
+                )
+
+            assignment = TaskAssignmentService(database).assign(
+                task_id, agent.agent.contract.agent_id,
+                AttemptId("attempt-native-playwright-failure"), execution_id,
+                lease_ttl_seconds=180,
+            )
+            task_lease = assignment.lease.lease
+            browser = PlaywrightBrowserProvider(
+                allowed_origins=(self.origin,), headless=True,
+            )
+            session_id = browser.open_session(tab_id, execution_id)
+            resource_manager = ResourceLeaseManager(database)
+            resource = resource_manager.acquire(
+                task_id, agent.agent.contract.agent_id,
+                task_lease.attempt_id, task_lease.execution_session_id,
+                task_lease.lease_id, task_lease.fencing_token,
+                ResourceLeaseRequest(
+                    browser.resource_id({"session_id": str(session_id)}),
+                    ResourceKind.BROWSER_TAB, ResourceAccessMode.EXCLUSIVE,
+                ),
+                ttl_seconds=180,
+            )
+            try:
+                with database.transaction() as unit:
+                    current = unit.get_task(task_id)
+                    running = current.task.transition(
+                        TaskState.RUNNING, at=datetime.now(timezone.utc),
+                    )
+                    unit.update_task(
+                        running,
+                        DomainEvent.now(
+                            event_type="task.state_changed",
+                            sequence=unit.next_task_event_sequence(task_id),
+                            payload={"state": running.state.value},
+                            workspace_id=workspace_id, task_id=task_id,
+                            agent_id=agent.agent.contract.agent_id,
+                            execution_session_id=execution_id,
+                        ),
+                        expected_version=current.version,
+                        lease_id=task_lease.lease_id,
+                        fencing_token=task_lease.fencing_token,
+                        lease_now=datetime.now(timezone.utc),
+                    )
+
+                registry = ToolRegistry()
+                browser.register_tools(registry)
+                snapshot = registry.freeze()
+                policy = PolicyRuntime(PolicyRules(
+                    policy_version="native-playwright-failure-policy-v1",
+                    allowed_capabilities=frozenset(capabilities),
+                    allowed_origins=frozenset({self.origin}),
+                    max_observation_age_seconds=30,
+                    max_decision_age_seconds=10,
+                ))
+                principal = PolicyPrincipal(
+                    principal_id="native-playwright-failure-principal",
+                    workspace_id=str(workspace_id),
+                    capabilities=frozenset(capabilities),
+                    resource_scopes=frozenset({f"workspace:{workspace_id}"}),
+                )
+                execution_context = ToolExecutionContext(
+                    principal=principal,
+                    task_lease_id=task_lease.lease_id,
+                    task_fencing_token=task_lease.fencing_token,
+                    resource_lease_id=resource.lease.lease_id,
+                    resource_fencing_token=resource.lease.fencing_token,
+                    tab_id=str(tab_id),
+                    origin="https://denied.invalid",
+                )
+                executor = ToolExecutor(
+                    snapshot, policy, TaskLeaseManager(database), resource_manager,
+                    database,
+                    LocalFilesystemArtifactStorage(
+                        root / "artifacts", max_bytes=2_000_000,
+                    ),
+                )
+
+                model_id = ModelId("native-playwright-failure-model")
+                descriptor = ModelDescriptor(
+                    model_id=model_id,
+                    provider_ref="deterministic-failure-fixture",
+                    provider_model_ref="fixture-model",
+                    context_window_tokens=2048,
+                    max_output_tokens=128,
+                    tokenizer_id="playwright-native-fixture-tokenizer",
+                    capabilities=(
+                        ModelCapability.TEXT_GENERATION, ModelCapability.TOOL_CALLING,
+                    ),
+                    input_modalities=(ModelModality.TEXT,),
+                    output_modalities=(ModelModality.TEXT,),
+                )
+
+                class _DeniedNavigationModel:
+                    provider_ref = "deterministic-failure-fixture"
+
+                    def generate(self, selected_model, request):
+                        tool_calls = ()
+                        text = "The navigation was rejected by policy."
+                        finish_reason = "stop"
+                        if not request.tool_history:
+                            tool_calls = (ToolCallProposal(
+                                "model-proposed-denied-navigation",
+                                "browser_navigate_v1",
+                                json.dumps({
+                                    "session_id": str(session_id),
+                                    "url": "https://denied.invalid/",
+                                }, sort_keys=True, separators=(",", ":")),
+                            ),)
+                            text = "Attempt the proposed navigation."
+                            finish_reason = "tool_calls"
+                        usage = TokenUsageRecord(
+                            provider_ref=self.provider_ref,
+                            model_ref=selected_model.provider_model_ref,
+                            request_ref=request.request_ref,
+                            input_tokens=request.context.input_tokens,
+                            output_tokens=8,
+                            total_tokens=request.context.input_tokens + 8,
+                            source=TokenUsageSource.PROVIDER_REPORTED,
+                            observed_at=datetime.now(timezone.utc),
+                        )
+                        return InferenceResponse(
+                            request_ref=request.request_ref,
+                            model_id=selected_model.model_id,
+                            provider_request_ref=f"failure-fixture-{request.request_ref}",
+                            output_text=text,
+                            finish_reason=finish_reason,
+                            usage=usage,
+                            received_at=datetime.now(timezone.utc),
+                            tool_calls=tool_calls,
+                        )
+
+                models = ModelRegistry()
+                models.register(descriptor)
+                providers = ProviderRegistry()
+                model_provider = _DeniedNavigationModel()
+                providers.register(model_provider)
+                dispatcher = InferenceDispatcher(models, providers)
+                scope = ScopeRef(ScopeType.WORKSPACE, workspace_id)
+                assembly = ContextAssembly(
+                    assembly_id=ContextAssemblyId("native-playwright-failure-assembly"),
+                    query_id=ContextQueryId("native-playwright-failure-query"),
+                    scopes=(scope,), facts=(),
+                    snapshot_version="native-playwright-failure-snapshot",
+                    assembled_at=now, complete=True,
+                )
+                compilation_request = ContextCompilationRequest(
+                    assembly,
+                    ContextBudget(2048, 128, 16),
+                    (ContextSegment(
+                        "task-goal", ContextLayer.TASK,
+                        "Do not navigate outside the approved loopback origin.",
+                        required=True,
+                    ),),
+                )
+                counter = _WordCounter()
+                compiled = ContextCompiler().compile(compilation_request, counter)
+                request = InferenceRequest(
+                    request_ref="native-playwright-failure-request",
+                    model_id=model_id,
+                    context=compiled,
+                    max_output_tokens=128,
+                    required_capabilities=(
+                        ModelCapability.TEXT_GENERATION, ModelCapability.TOOL_CALLING,
+                    ),
+                    tools=snapshot.definitions,
+                )
+                coordinator = NativeToolCallCoordinator(
+                    executor, ContextCompiler(), max_calls_per_response=1,
+                    max_rounds=2, max_total_calls=2,
+                )
+                run = coordinator.run(
+                    dispatcher, request, compilation_request, counter,
+                    lambda _proposal: execution_context,
+                    request_ref_factory=lambda _previous, index: (
+                        f"native-playwright-failure-followup-{index}"
+                    ),
+                )
+
+                self.assertEqual(len(run.tool_rounds), 1)
+                failed_call = run.tool_rounds[0].tool_results[0]
+                self.assertEqual(failed_call.status, ToolCallResultStatus.FAILED)
+                self.assertEqual(len(model_provider_calls := [1]), 1)
+                self.assertEqual(
+                    browser._sessions[str(session_id)].page.url, "about:blank",
+                )
+                with database.transaction() as unit:
+                    operations = unit.list_task_operations(task_id)
+                self.assertEqual(len(operations), 1)
+                self.assertEqual(operations[0].status.value, "failed")
+                self.assertTrue(operations[0].policy_decision_ref)
+
+                failed_at = datetime.now(timezone.utc)
+                with database.transaction() as unit:
+                    current = unit.get_task(task_id)
+                    failed = current.task.transition(TaskState.FAILED, at=failed_at)
+                    failed_event = DomainEvent.now(
+                        event_type="task.state_changed",
+                        sequence=unit.next_task_event_sequence(task_id),
+                        payload={"state": failed.state.value},
+                        workspace_id=workspace_id, task_id=task_id,
+                        agent_id=agent.agent.contract.agent_id,
+                        execution_session_id=execution_id,
+                    )
+                    unit.update_task(
+                        failed, failed_event,
+                        expected_version=current.version,
+                        lease_id=task_lease.lease_id,
+                        fencing_token=task_lease.fencing_token,
+                        lease_now=failed_at,
+                    )
+
+                supervisor = TaskSupervisor(database)
+                terminal = supervisor.handle_event(failed_event.event_id)
+                duplicate = supervisor.handle_event(failed_event.event_id)
+                self.assertEqual(terminal.decision.action.value, "terminal")
+                self.assertFalse(terminal.duplicate)
+                self.assertTrue(duplicate.duplicate)
+                with database.transaction() as unit:
+                    final_task = unit.get_task(task_id)
+                    final_agent = unit.get_agent(agent.agent.contract.agent_id)
+                    final_task_lease = unit.get_task_lease(task_lease.lease_id)
+                    final_resource = unit.get_resource_lease(resource.lease.lease_id)
+                self.assertEqual(final_task.task.state, TaskState.FAILED)
+                self.assertEqual(final_agent.agent.state, AgentState.DORMANT)
+                self.assertEqual(final_task_lease.lease.status.value, "revoked")
+                self.assertEqual(final_resource.lease.status.value, "revoked")
+            finally:
+                browser.close()
+
+
 if __name__ == "__main__":
     unittest.main()
