@@ -242,7 +242,10 @@ class MCPClientRuntime:
 
         async def invoke() -> None:
             try:
-                result = await client.call_tool(
+                # Use the low-level session call: Client.call_tool performs
+                # automatic HEADER_MISMATCH retries and input/extension round trips.
+                # A tool execution adapter must not hide retries or side effects.
+                result = await client.session.call_tool(
                     command.name,
                     command.arguments,
                     read_timeout_seconds=command.timeout_seconds,
