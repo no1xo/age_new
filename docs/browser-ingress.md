@@ -2,8 +2,11 @@
 
 For durable storage provisioning, journal recovery, and restore/cutover sequencing, see the [Deployment and disaster-recovery runbook](./deployment-recovery-runbook.md).
 
-The ingress is an observation-only boundary. It does not execute browser actions,
-grant capabilities, or authorize a Task/Agent.
+The default standalone ingress is an observation-only boundary. It does not
+execute browser actions, grant capabilities, or authorize a Task/Agent. An
+embedding runtime may explicitly inject a BrowserCommandBroker to expose the
+separate authenticated Task-command polling and result-receipt endpoints. The
+standalone main() does not inject a broker, so those routes are unavailable there.
 
 ## Run locally
 
@@ -110,3 +113,25 @@ must fail closed rather than silently create a new empty history.
 
 The journal and SQLite database must be backed up/replicated independently.
 A different directory on the same disk is not protection against total disk loss.
+
+## Optional Task-bound command handoff
+
+When an embedding runtime passes a shared `BrowserCommandBroker` to
+`create_browser_ingress_server(..., command_broker=broker)`, the authenticated
+extension origin may use these additional POST routes:
+
+- `/v1/browser/commands/poll`: long-polls for one command bound to the exact
+  tab, browser session, page, accepted observation event ID, and explicitly
+  attached Context source handle. The server resolves the source handle through
+  the same pairing/workspace HMAC namespace used by observation ingress.
+- `/v1/browser/commands/results`: submits the operation/action correlation,
+  exact tab/session/page scope, dispatch outcome, and (for a successful action)
+  the event ID of a newer accepted observation.
+
+The observation acknowledgement includes `event_id` so the extension can
+present the exact durable observation to the poll endpoint. Accepted
+observations, explicit Context start/reset/termination, and tab-close events
+are forwarded to the injected broker. Command routes are unavailable unless a
+broker is explicitly supplied; the default standalone service remains
+observation-only. The broker itself is in-memory, so process restart recovery
+and production Task Runtime composition remain separate requirements.

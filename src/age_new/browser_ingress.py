@@ -1,7 +1,7 @@
 """Authenticated loopback ingress for sanitized browser observations.
 
-The browser is an untrusted observation source. This module accepts observations
-only; it deliberately exposes no browser-action execution endpoint.
+The browser is untrusted. Task-bound command handoff is exposed only when an
+in-process BrowserCommandBroker is explicitly injected.
 """
 from __future__ import annotations
 
@@ -17,6 +17,9 @@ import re
 from pathlib import Path
 from typing import Any
 
+from age_new.browser_command_broker import (
+    AcceptedBrowserObservation, BrowserCommandBroker, BrowserCommandBrokerError,
+)
 from age_new.browser_bridge import (
     BrowserObservation,
     BrowserObservationReason,
@@ -93,6 +96,17 @@ class BrowserObservationIngress:
         origin: str | None,
         authorization: str | None,
     ) -> BrowserObservation:
+        return self.accept_with_receipt(
+            payload, origin=origin, authorization=authorization,
+        ).observation
+
+    def accept_with_receipt(
+        self,
+        payload: object,
+        *,
+        origin: str | None,
+        authorization: str | None,
+    ) -> AcceptedBrowserObservation:
         if not isinstance(origin, str) or origin != self._origin:
             raise BrowserIngressError("untrusted_extension_origin")
         expected = "Bearer " + self._token.decode("utf-8")
@@ -228,7 +242,12 @@ class BrowserObservationIngress:
             )
             unit.append_event(event)
             self._project_observation(unit, event, observation)
-        return observation
+        return AcceptedBrowserObservation(
+            observation=observation,
+            event_id=str(event.event_id),
+            observation_source_id=source_id,
+            accepted_at=datetime.now(timezone.utc),
+        )
 
 
     def control_context(
@@ -766,9 +785,10 @@ def create_browser_ingress_server(
     extension_id: str,
     pairing_token: str,
     workspace_id: WorkspaceId,
+    command_broker: BrowserCommandBroker | None = None,
     port: int = 8766,
 ) -> ThreadingHTTPServer:
-    """Create a loopback-only HTTP server; caller owns its lifecycle."""
+    """Create a loopback-only ingress; command routes require an injected broker."""
     if isinstance(port, bool) or not isinstance(port, int) or not 0 <= port <= 65535:
         raise ValueError("port must be between 0 and 65535")
     ingress = BrowserObservationIngress(
@@ -794,7 +814,7 @@ def create_browser_ingress_server(
                 self.send_header("Vary", "Origin")
             self.end_headers()
 
-        def _json(self, status: int, body: dict[str, str], *, cors: bool = False) -> None:
+        def _json(self, status: int, body: dict[str, Any], *, cors: bool = False) -> None:
             encoded = json.dumps(body, separators=(",", ":")).encode("utf-8")
             self._headers(status, cors=cors)
             self.wfile.write(encoded)
@@ -823,13 +843,19 @@ def create_browser_ingress_server(
                 return
             if self.path not in {
                 "/v1/browser/observations", "/v1/browser/tabs/closed",
-                "/v1/browser/contexts/lifecycle",
+                "/v1/browser/contexts/lifecycle", "/v1/browser/commands/poll",
+                "/v1/browser/commands/results",
             }:
                 self._json(404, {"error": "not_found"})
                 return
             origin = self.headers.get("Origin")
             if origin != ingress._origin:
                 self._json(403, {"error": "untrusted_extension_origin"})
+                return
+            if self.path in {
+                "/v1/browser/commands/poll", "/v1/browser/commands/results",
+            } and command_broker is None:
+                self._json(503, {"error": "browser_command_handoff_unavailable"}, cors=True)
                 return
             if self.headers.get_content_type() != "application/json":
                 self._json(415, {"error": "application_json_required"}, cors=True)
@@ -853,6 +879,10 @@ def create_browser_ingress_server(
                         origin=origin,
                         authorization=self.headers.get("Authorization"),
                     )
+                    if command_broker is not None:
+                        command_broker.close_tab(
+                            payload["tab_id"], payload["browser_session_id"],
+                        )
                     self._json(202, {
                         "accepted": True,
                         "suspended_agents": str(suspended_count),
@@ -864,23 +894,86 @@ def create_browser_ingress_server(
                         origin=origin,
                         authorization=self.headers.get("Authorization"),
                     )
+                    if command_broker is not None:
+                        source_id = ingress._observation_source_id(payload["context_source_id"])
+                        command_broker.update_context(
+                            source_id, payload["signal"], str(context_id),
+                        )
                     self._json(202, {
                         "accepted": True,
                         "context_id": str(context_id),
                         "signal": payload["signal"],
                     }, cors=True)
                     return
-                observation = ingress.accept(
+                if self.path == "/v1/browser/commands/poll":
+                    required = {
+                        "tab_id", "browser_session_id", "page_id", "sequence",
+                        "revision", "snapshot_hash", "observation_event_id",
+                        "context_source_id",
+                    }
+                    optional = {"wait_seconds"}
+                    if (
+                        not isinstance(payload, dict)
+                        or not required.issubset(payload)
+                        or set(payload) - required - optional
+                    ):
+                        raise BrowserIngressError("invalid_browser_command_poll_schema")
+                    source_id = ingress._observation_source_id(payload["context_source_id"])
+                    command = command_broker.poll(
+                        tab_id=payload["tab_id"],
+                        browser_session_id=payload["browser_session_id"],
+                        page_id=payload["page_id"],
+                        sequence=payload["sequence"],
+                        revision=payload["revision"],
+                        snapshot_hash=payload["snapshot_hash"],
+                        observation_event_id=payload["observation_event_id"],
+                        observation_source_id=source_id,
+                        wait_seconds=payload.get("wait_seconds", 10.0),
+                    )
+                    self._json(200, {"command": command}, cors=True)
+                    return
+                if self.path == "/v1/browser/commands/results":
+                    required = {
+                        "operation_id", "action_id", "tab_id",
+                        "browser_session_id", "page_id", "dispatch_state",
+                    }
+                    optional = {"observation_event_id", "error_code"}
+                    if (
+                        not isinstance(payload, dict)
+                        or not required.issubset(payload)
+                        or set(payload) - required - optional
+                    ):
+                        raise BrowserIngressError("invalid_browser_command_result_schema")
+                    result = command_broker.complete(**payload)
+                    self._json(202, {
+                        "accepted": True,
+                        "operation_id": result.operation_id,
+                        "action_id": result.action_id,
+                        "state": result.state.value,
+                        "observation_event_id": result.observation_event_id,
+                        "resulting_sequence": result.resulting_sequence,
+                        "resulting_revision": result.resulting_revision,
+                        "resulting_snapshot_hash": result.resulting_snapshot_hash,
+                        "error_code": result.error_code,
+                    }, cors=True)
+                    return
+                receipt = ingress.accept_with_receipt(
                     payload,
                     origin=origin,
                     authorization=self.headers.get("Authorization"),
                 )
+                if command_broker is not None:
+                    command_broker.record_observation(receipt)
+                observation = receipt.observation
             except BrowserIngressError as error:
                 code = str(error)
                 status = 400 if code.startswith("invalid_") else (
-                    409 if code.startswith("context_") else 403
+                    409 if code.startswith(("context_", "browser_command_")) else 403
                 )
                 self._json(status, {"error": code}, cors=True)
+                return
+            except BrowserCommandBrokerError as error:
+                self._json(409, {"error": str(error)}, cors=True)
                 return
             except AgentScopeConflict:
                 self._json(409, {"error": "conversation_agent_scope_conflict"}, cors=True)
@@ -898,6 +991,7 @@ def create_browser_ingress_server(
                 return
             self._json(202, {
                 "accepted": True,
+                "event_id": receipt.event_id,
                 "sequence": str(observation.sequence),
                 "revision": str(observation.revision),
                 "snapshot_hash": observation.snapshot_hash,
