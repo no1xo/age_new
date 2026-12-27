@@ -301,7 +301,11 @@ class OpenAISDKProviderTests(unittest.TestCase):
                 ModelCapability.TEXT_GENERATION, ModelCapability.STRUCTURED_OUTPUT,
             )), client=self.client,
         )
-        result = provider.generate(self._structured_model(), self._structured_request())
+        models = ModelRegistry()
+        models.register(self._structured_model())
+        providers = ProviderRegistry()
+        providers.register(provider)
+        result = InferenceDispatcher(models, providers).dispatch(self._structured_request())
         fmt = self.chat.kwargs["response_format"]
         self.assertEqual(fmt["type"], "json_schema")
         self.assertTrue(fmt["json_schema"]["strict"])
@@ -344,6 +348,34 @@ class OpenAISDKProviderTests(unittest.TestCase):
                 "sdk-request", self.model.model_id, self.context, 128,
                 required_capabilities=(ModelCapability.TEXT_GENERATION, ModelCapability.STRUCTURED_OUTPUT),
             )
+
+
+    def test_nested_object_and_array_schema_is_validated_locally(self):
+        spec = StructuredOutputSpec.from_schema("nested_payload", {
+            "type": "object",
+            "properties": {
+                "metadata": {
+                    "type": "object",
+                    "properties": {"version": {"type": "integer"}},
+                    "required": ["version"],
+                    "additionalProperties": False,
+                },
+                "items": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {"id": {"type": "string"}},
+                        "required": ["id"],
+                        "additionalProperties": False,
+                    },
+                },
+            },
+            "required": ["metadata", "items"],
+            "additionalProperties": False,
+        })
+        spec.validate_text('{"metadata":{"version":1},"items":[{"id":"a"}]}')
+        with self.assertRaises(ValueError):
+            spec.validate_text('{"metadata":{"version":1,"extra":true},"items":[{"id":"a"}]}')
 
 
 
