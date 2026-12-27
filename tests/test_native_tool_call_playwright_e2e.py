@@ -32,7 +32,7 @@ from age_new.model_registry import (
     ToolCallProposal,
 )
 from age_new.native_tool_calls import NativeToolCallCoordinator
-from age_new.persistence import SQLiteDatabase
+from age_new.persistence import RecoveryDisposition, RecoveryPlanner, SQLiteDatabase
 from age_new.policy_runtime import PolicyDenied, PolicyPrincipal, PolicyRules, PolicyRuntime
 from age_new.playwright_browser_provider import PlaywrightBrowserProvider
 from age_new.resource_lease_manager import ResourceLeaseManager, ResourceLeaseRequest
@@ -969,6 +969,9 @@ class NativeToolCallPlaywrightE2ETests(unittest.TestCase):
                 self.assertEqual(final_agent.agent.state, AgentState.DORMANT)
                 self.assertEqual(final_task_lease.lease.status.value, "revoked")
                 self.assertEqual(final_resource.lease.status.value, "revoked")
+                recovery = RecoveryPlanner(database).inspect(task_id)
+                self.assertEqual(recovery.disposition, RecoveryDisposition.MANUAL_INTERVENTION)
+                self.assertEqual(recovery.unresolved_operation_ids, (operations[0].operation_id,))
             finally:
                 browser.close()
 
@@ -1262,6 +1265,9 @@ class NativeToolCallPlaywrightE2ETests(unittest.TestCase):
                 self.assertEqual(final_agent.agent.state, AgentState.DORMANT)
                 self.assertEqual(final_task_lease.lease.status.value, "revoked")
                 self.assertEqual(final_resource.lease.status.value, "revoked")
+                recovery = RecoveryPlanner(database).inspect(task_id)
+                self.assertEqual(recovery.disposition, RecoveryDisposition.MANUAL_INTERVENTION)
+                self.assertEqual(recovery.unresolved_operation_ids, (operations[0].operation_id,))
             finally:
                 browser.close()
 
