@@ -629,7 +629,10 @@ class OpenAICompatibleProvider:
         )
         try:
             return parse_provider_model_inventory(
-                raw, max_models=max_models, provider_request_ref=provider_request_ref,
+                raw,
+                provider_ref=self.provider_ref,
+                max_models=max_models,
+                provider_request_ref=provider_request_ref,
             )
         except ProviderDiscoveryProtocolError as exc:
             raise ProviderProtocolError(str(exc)) from None
