@@ -5,36 +5,13 @@ injects, or suppresses input. Any incomplete observation fails closed.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
-from enum import Enum
 import math
 from pathlib import Path
 import threading
 import time
 from typing import Callable, Iterable
 
-
-class InputActivityState(str, Enum):
-    ACTIVE = "active"
-    IDLE = "idle"
-    UNKNOWN = "unknown"
-
-
-@dataclass(frozen=True, slots=True)
-class InputActivitySnapshot:
-    state: InputActivityState
-    sampled_at: float
-    last_activity_at: float | None
-    device_count: int
-    reason: str
-
-    @property
-    def user_input_idle(self) -> bool | None:
-        if self.state is InputActivityState.IDLE:
-            return True
-        if self.state is InputActivityState.ACTIVE:
-            return False
-        return None
+from age_new.input_activity import InputActivitySnapshot, InputActivityState
 
 
 class LinuxEvdevPhysicalInputMonitor:
