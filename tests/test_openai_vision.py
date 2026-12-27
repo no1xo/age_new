@@ -40,23 +40,24 @@ class _Handler(BaseHTTPRequestHandler):
         self.server.request_body = json.loads(self.rfile.read(length))
         if self.server.response_body is not None:
             encoded = self.server.response_body
-        elif self.path.endswith("/chat/completions"):
-            payload = {
-                "id": "chat-vision-fixture",
-                "choices": [{
-                    "message": {"role": "assistant", "content": "image inspected"},
-                    "finish_reason": "stop",
-                }],
-                "usage": {"prompt_tokens": 12, "completion_tokens": 3, "total_tokens": 15},
-            }
         else:
-            payload = {
-                "id": "responses-vision-fixture",
-                "status": "completed",
-                "output_text": "image inspected",
-                "output": [],
-                "usage": {"input_tokens": 12, "output_tokens": 3, "total_tokens": 15},
-            }
+            if self.path.endswith("/chat/completions"):
+                payload = {
+                    "id": "chat-vision-fixture",
+                    "choices": [{
+                        "message": {"role": "assistant", "content": "image inspected"},
+                        "finish_reason": "stop",
+                    }],
+                    "usage": {"prompt_tokens": 12, "completion_tokens": 3, "total_tokens": 15},
+                }
+            else:
+                payload = {
+                    "id": "responses-vision-fixture",
+                    "status": "completed",
+                    "output_text": "image inspected",
+                    "output": [],
+                    "usage": {"input_tokens": 12, "output_tokens": 3, "total_tokens": 15},
+                }
             encoded = json.dumps(payload).encode("utf-8")
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
