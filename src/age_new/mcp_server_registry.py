@@ -158,6 +158,10 @@ class MCPServerConfig:
                 if not isinstance(self.stdio_cwd, str) or not os.path.isabs(self.stdio_cwd) or not Path(self.stdio_cwd).is_dir():
                     raise ValueError("stdio_cwd must be an existing absolute directory")
 
+    @property
+    def config_digest(self) -> str:
+        return hashlib.sha256(_canonical_json(self.manifest()).encode("utf-8")).hexdigest()
+
     def manifest(self) -> dict:
         return {
             "server_id": self.server_id,
@@ -227,7 +231,12 @@ class MCPServerRegistrySnapshot:
                     raise MCPSecretResolutionError("stdio environment secrets have no resolver")
                 for variable, secret_ref in config.stdio_env_secret_refs.items():
                     value = secret_resolver(secret_ref)
-                    if not isinstance(value, str) or not value or "\x00" in value:
+                    if (
+                        not isinstance(value, str)
+                        or not value
+                        or "\x00" in value
+                        or len(value.encode("utf-8")) > 32_768
+                    ):
                         raise MCPSecretResolutionError("stdio environment secret resolved to an invalid value")
                     env[variable] = value
             try:
@@ -276,6 +285,7 @@ class MCPServerRegistrySnapshot:
             policy,
             server_id=config.server_id,
             auth_context_ref=config.auth_context_ref,
+            server_config_digest=config.config_digest,
         )
 
 
