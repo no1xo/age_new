@@ -183,12 +183,15 @@ class PlaywrightBrowserProvider:
             if current is not None and target_origin != current.origin.value:
                 raise PermissionError("cross-origin navigation requires a separately authorized session")
             with side_effect_guard():
+                self._check_live(invocation)
                 session.page.goto(
                     target,
                     wait_until="domcontentloaded",
-                    timeout=min(self.action_timeout_ms, self._remaining_ms(invocation)),
+                    timeout=self._remaining_ms(invocation),
                 )
-            return self._observe(session)
+            with side_effect_guard():
+                self._check_live(invocation)
+                return self._observe(session)
         if tool_name == "browser_inspect_v1":
             self._validate_current_binding(invocation, session, required=True)
             current = session.state.current_observation
@@ -345,10 +348,20 @@ class PlaywrightBrowserProvider:
         for raw in raw_slots:
             tag = raw["tag"]
             label = raw["label"]
-            sensitive = bool(re.search(
-                r"(password|passcode|otp|one[- ]time|cvv|cvc|card|iban|secret|token|api.?key|email|phone|address|şifre|parola)",
-                label, re.IGNORECASE,
-            ))
+            sensitive = bool(
+                re.search(
+                    r"(password|passcode|otp|one[- ]time|cvv|cvc|card|iban|secret|token|"
+                    r"api.?key|ssn|social.?security|passport|national.?id|tax.?id|"
+                    r"email|e-mail|phone|mobile|address|date.?of.?birth|"
+                    r"şifre|sifre|parola|kart|doğrulama|tckn)",
+                    label, re.IGNORECASE,
+                )
+                or re.search(
+                    r"(bearer\\s+[A-Za-z0-9._~+/-]{16,}|sk-[A-Za-z0-9_-]{20,}|"
+                    r"gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,})",
+                    raw["text"], re.IGNORECASE,
+                )
+            )
             kind = BrowserSlotKind.INPUT if tag in {"input", "textarea", "select"} else BrowserSlotKind.ACTION
             role = "input" if kind is BrowserSlotKind.INPUT else ("link" if tag == "a" else "button")
             slots.append(BrowserSlot(
@@ -436,7 +449,7 @@ class PlaywrightBrowserProvider:
         remaining = int((invocation.deadline_at - datetime.now(timezone.utc)).total_seconds() * 1000)
         if remaining <= 0:
             raise TimeoutError("browser tool deadline has expired")
-        return max(100, min(self.action_timeout_ms, remaining))
+        return max(1, min(self.action_timeout_ms, remaining))
 
     @staticmethod
     def _check_live(invocation) -> None:
