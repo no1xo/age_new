@@ -880,6 +880,13 @@ class CuaDriverDesktopProvider:
                     cancelled=invocation.is_cancelled,
                 )
                 effect = result.get("effect")
+                after = self._capture(
+                    session,
+                    timeout=self._remaining(invocation),
+                    cancelled=invocation.is_cancelled,
+                    reveal_target_ref=target_ref if redact_target_value else None,
+                )
+                observed_change = after["snapshot_hash"] != fresh["snapshot_hash"]
                 if redact_target_value:
                     session.redacted_fields.add(field_key)
                 observed = self._observe(
@@ -899,7 +906,7 @@ class CuaDriverDesktopProvider:
             "action": "press_key",
             "status": "dispatched",
             "driver_effect": "confirmed",
-            "observed_change": observed["snapshot_hash"] != current.snapshot_hash,
+            "observed_change": observed_change,
             "key": key,
             "modifiers": modifiers,
             "observation": observed,
