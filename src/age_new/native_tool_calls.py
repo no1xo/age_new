@@ -77,6 +77,8 @@ class NativeToolCallCoordinator:
             raise TypeError("context_resolver must be callable")
         if response.request_ref != request.request_ref or response.model_id != request.model_id:
             raise ValueError("tool-call response does not match its inference request")
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", response.provider_request_ref):
+            raise ValueError("tool-call response provider reference is not safe for durable history")
         if tuple(request.tools) != self.executor.snapshot.definitions:
             raise ValueError("inference tool declarations do not match the pinned ToolRegistry snapshot")
         if not response.tool_calls:
