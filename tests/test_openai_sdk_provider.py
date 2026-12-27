@@ -125,7 +125,7 @@ class OpenAISDKProviderTests(unittest.TestCase):
         )
         provider._invoke(self.model, self._tool_history_request(), 30.0)
         items = self.responses.kwargs["input"]
-        self.assertEqual(items[1]["type"], "assistant")
+        self.assertEqual(items[1]["role"], "assistant")
         self.assertEqual(items[2]["type"], "function_call")
         self.assertEqual(items[2]["call_id"], "call-sdk-history")
         self.assertEqual(items[3]["type"], "function_call_output")
