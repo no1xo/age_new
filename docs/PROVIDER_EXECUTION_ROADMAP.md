@@ -8,9 +8,9 @@ The following repository facts constrain the plan:
 
 - `TaskSupervisor` consumes durable Task events and records deterministic coordination decisions; it explicitly does not execute work or assign Agents.
 - `browser_bridge.py` defines typed, freshness-bound browser observation/action contracts. The contract is not itself a production browser executor.
-- `browser_ingress.py` accepts authenticated observations and Context lifecycle events; it deliberately exposes no browser-action execution endpoint.
+- `browser_ingress.py` accepts authenticated observations and Context lifecycle events, and can expose broker-backed Task-bound command poll/result routes when composed with an injected `BrowserCommandBroker`. The cross-repository loopback E2E proves this composition with the real Task/ToolExecutor/PolicyRuntime/provider path; it does not establish a production application composition root or deployment.
 - `LocalWorkspaceFileAdapter` is a bounded local file adapter with a policy callback. The existing task vertical-slice test composes it with Task, Policy, lease, operation and verification primitives; this is not evidence of a production Playwright/Cua Driver provider.
-- The Age Work integration currently provides authenticated observation ingress and user-controlled Context lifecycle/tab attachment. Its advice-bound extension action path is not yet an Age New Task-bound execution path.
+- Age Work retains its existing Chrome extension/daemon, authenticated observation ingress and user-controlled Context lifecycle/tab attachment. PR #48 adds Task-bound command validation and dispatch through the Age New broker path; the pre-existing advice-bound action flow remains separate.
 
 These are the baseline boundaries. Implementation must reuse existing Task, Policy, operation journal, evidence, artifact, lease and reconciliation contracts rather than creating parallel abstractions.
 
