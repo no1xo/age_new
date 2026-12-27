@@ -292,6 +292,18 @@ class ModelRegistryTests(unittest.TestCase):
                 required_capabilities=(ModelCapability.TEXT_GENERATION,),
                 tools=(tool,), tool_history=(history,),
             )
+        changed_base_context = self.context(
+            text="a different prompt",
+            input_tokens=11,
+            supplemental_input_tokens=1,
+            supplemental_input_sha256=hashlib.sha256(history_text.encode("utf-8")).hexdigest(),
+        )
+        with self.assertRaisesRegex(ValueError, "different base context"):
+            InferenceRequest(
+                "request-history-3", self.model.model_id, changed_base_context, 20,
+                required_capabilities=(ModelCapability.TEXT_GENERATION, ModelCapability.TOOL_CALLING),
+                tools=(tool,), tool_history=(history,),
+            )
 
     def test_dispatcher_rejects_undeclared_tool_proposals_from_any_provider(self):
         registry = ModelRegistry()
