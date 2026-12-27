@@ -410,6 +410,16 @@ class ToolExecutorTests(unittest.TestCase):
             self.assertGreater(followup.context.supplemental_input_tokens, 0)
             self.assertNotIn(proposal.call_id, followup.context.text)
             self.assertEqual(provider.calls, 1)
+            repeated_response = replace(
+                dispatched,
+                request_ref=followup.request_ref,
+                usage=replace(dispatched.usage, request_ref=followup.request_ref),
+            )
+            with self.assertRaisesRegex(ValueError, "reused a tool call ID"):
+                coordinator.execute_response(
+                    followup, repeated_response, lambda _: context,
+                )
+            self.assertEqual(provider.calls, 1)
 
     def test_cancellation_before_provider_invocation_is_recorded_as_failed(self):
         with tempfile.TemporaryDirectory() as temporary:
