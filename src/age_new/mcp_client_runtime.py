@@ -358,6 +358,12 @@ class MCPClientRuntime:
                     if future.done():
                         return future.result()
                     continue
+                except Exception as error:
+                    if any("Timeout" in base.__name__ for base in type(error).__mro__):
+                        raise MCPRequestTimeout(
+                            "MCP tool call timed out; remote outcome may be unknown"
+                        ) from None
+                    raise
 
     def close(self) -> None:
         with self._lock:
