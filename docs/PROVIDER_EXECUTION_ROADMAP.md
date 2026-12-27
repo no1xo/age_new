@@ -210,3 +210,10 @@ PR #184 completed the provider-neutral `ToolCallResult`/`ToolCallRound` round-tr
 - Playwright Phase 4 has an initial isolated-session/navigation/inspection provider slice; the full ToolExecutor/PolicyRuntime/journal E2E and action/recovery gates remain open. Cua Driver is not yet integrated.
 - Age Work Task-bound command handoff remains unimplemented; existing observation and Context lifecycle integration is preserved.
 - Cua Driver release, license, platform-specific behavior and GitHub-hosted E2E feasibility must be verified in Phase 5 before pinning a dependency.
+
+
+#### Playwright action slice (PR in progress, 2026-12-27)
+
+The first isolated Playwright provider slice is merged in PR #189 at `ac23fc3`; its GitHub-hosted CI run #52093382287 passed. It provides isolated Chromium contexts, explicit origin allowlisting, initial navigation and freshness-bound inspection.
+
+The next bounded slice adds `browser_click_v1`, `browser_fill_v1` and `browser_submit_v1`. Actions address only current observation slot references and accessible names; arbitrary CSS/XPath and raw JavaScript are not accepted. Each action requires the exact current revision and snapshot hash plus trusted Task observation binding, resolves to exactly one visible/enabled target, enters ToolExecutor's policy/resource guard, and returns a newer observation with an evidence reference. Sensitive slots and password/email/telephone-like targets are rejected for fill. Form submission is registered as approval-required. Main-frame navigation is restricted to the current origin, including navigation caused by clicking links. Action results that cannot be verified remain subject to ToolExecutor's existing OUTCOME_UNKNOWN handling; they are never automatically replayed. Focused adapter tests do not by themselves claim the separate full ToolExecutor-to-OperationJournal E2E acceptance gate.
