@@ -208,5 +208,85 @@ class OpenAICompatibleProviderTests(unittest.TestCase):
             OpenAICompatibleEndpointProfile("https://user:pass@example.com/v1/chat/completions", OpenAICompatibleAPI.CHAT_COMPLETIONS)
 
 
+    def test_chat_completions_returns_untrusted_tool_call_proposal(self):
+        self.server.response_body = json.dumps({
+            "id": "chat-tool-1",
+            "choices": [{"message": {
+                "role": "assistant", "content": None,
+                "tool_calls": [{"id": "call_weather_1", "type": "function", "function": {
+                    "name": "get_weather", "arguments": "{\"city\":\"Paris\"}",
+                }}],
+            }, "finish_reason": "tool_calls"}],
+            "usage": {"prompt_tokens": 12, "completion_tokens": 4},
+        }).encode()
+        tool = __import__("age_new.model_registry", fromlist=["ToolDefinition"]).ToolDefinition.from_schema(
+            "get_weather", {"type": "object", "properties": {"city": {"type": "string"}}, "required": ["city"]},
+        )
+        request = InferenceRequest(
+            "request-1", self.model.model_id, self.context, 128,
+            required_capabilities=(ModelCapability.TEXT_GENERATION, ModelCapability.TOOL_CALLING),
+            tools=(tool,),
+        )
+        profile = OpenAICompatibleEndpointProfile(
+            endpoint_url=self.url, api=OpenAICompatibleAPI.CHAT_COMPLETIONS,
+            capabilities=(ModelCapability.TEXT_GENERATION, ModelCapability.TOOL_CALLING),
+        )
+        result = OpenAICompatibleProvider("openai-local", profile).generate(self.model, request)
+        sent = json.loads(self.server.request_body)
+        self.assertEqual(sent["tools"][0]["function"]["name"], "get_weather")
+        self.assertEqual(result.output_text, "")
+        self.assertEqual(result.tool_calls[0].call_id, "call_weather_1")
+        self.assertEqual(result.tool_calls[0].name, "get_weather")
+        self.assertEqual(result.tool_calls[0].arguments_json, '{"city":"Paris"}')
+
+    def test_undeclared_tool_call_is_rejected(self):
+        self.server.response_body = json.dumps({
+            "id": "chat-tool-2",
+            "choices": [{"message": {"content": None, "tool_calls": [{
+                "id": "call_1", "function": {"name": "not_declared", "arguments": "{}"},
+            }]}, "finish_reason": "tool_calls"}],
+            "usage": {"prompt_tokens": 2, "completion_tokens": 2},
+        }).encode()
+        from age_new.model_registry import ToolDefinition
+        tool = ToolDefinition.from_schema("allowed", {"type": "object", "properties": {}})
+        request = InferenceRequest(
+            "request-1", self.model.model_id, self.context, 128,
+            required_capabilities=(ModelCapability.TEXT_GENERATION, ModelCapability.TOOL_CALLING),
+            tools=(tool,),
+        )
+        profile = OpenAICompatibleEndpointProfile(
+            self.url, OpenAICompatibleAPI.CHAT_COMPLETIONS,
+            capabilities=(ModelCapability.TEXT_GENERATION, ModelCapability.TOOL_CALLING),
+        )
+        with self.assertRaises(ProviderProtocolError):
+            OpenAICompatibleProvider("openai-local", profile).generate(self.model, request)
+
+
+    def test_responses_api_returns_function_call_proposal(self):
+        self.server.response_body = json.dumps({
+            "id": "resp-tool-1", "status": "completed",
+            "output": [{
+                "type": "function_call", "call_id": "call_resp_1",
+                "name": "lookup", "arguments": "{\"item\":\"book\"}",
+            }],
+            "usage": {"input_tokens": 10, "output_tokens": 3},
+        }).encode()
+        from age_new.model_registry import ToolDefinition
+        tool = ToolDefinition.from_schema("lookup", {"type": "object", "properties": {"item": {"type": "string"}}})
+        request = InferenceRequest(
+            "request-1", self.model.model_id, self.context, 128,
+            required_capabilities=(ModelCapability.TEXT_GENERATION, ModelCapability.TOOL_CALLING),
+            tools=(tool,),
+        )
+        profile = OpenAICompatibleEndpointProfile(
+            endpoint_url=self.url, api=OpenAICompatibleAPI.RESPONSES,
+            capabilities=(ModelCapability.TEXT_GENERATION, ModelCapability.TOOL_CALLING),
+        )
+        result = OpenAICompatibleProvider("openai-local", profile).generate(self.model, request)
+        sent = json.loads(self.server.request_body)
+        self.assertEqual(sent["tools"][0]["name"], "lookup")
+        self.assertEqual(result.tool_calls[0].call_id, "call_resp_1")
+        self.assertEqual(result.tool_calls[0].arguments_json, '{"item":"book"}')
+
 if __name__ == "__main__":
     unittest.main()

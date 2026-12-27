@@ -1,8 +1,8 @@
 """Official OpenAI Python SDK adapter for OpenAI-compatible endpoints.
 
-This adapter is optional and deliberately supports bounded, non-streaming text
-generation only. Tool calls, structured output, vision and streaming remain
-separate capabilities and are rejected unless implemented explicitly.
+This optional adapter supports bounded, non-streaming text generation and inert
+native tool-call proposals. It never executes tools; structured output, vision
+and streaming remain unsupported.
 """
 from __future__ import annotations
 
@@ -16,6 +16,7 @@ from age_new.model_registry import (
     InferenceResponse,
     ModelCapability,
     ModelDescriptor,
+    ToolCallProposal,
 )
 from age_new.openai_compatible_provider import (
     OpenAICompatibleAPI,
@@ -89,20 +90,34 @@ class OpenAISDKProvider:
 
     def _invoke(self, descriptor: ModelDescriptor, request: InferenceRequest, timeout: float) -> Any:
         if self.profile.api is OpenAICompatibleAPI.CHAT_COMPLETIONS:
-            return self.client.chat.completions.create(
-                model=descriptor.provider_model_ref,
-                messages=[{"role": "user", "content": request.context.text}],
-                max_tokens=request.max_output_tokens,
-                stream=False,
-                timeout=timeout,
-            )
-        return self.client.responses.create(
-            model=descriptor.provider_model_ref,
-            input=request.context.text,
-            max_output_tokens=request.max_output_tokens,
-            stream=False,
-            timeout=timeout,
-        )
+            kwargs: dict[str, Any] = {
+                "model": descriptor.provider_model_ref,
+                "messages": [{"role": "user", "content": request.context.text}],
+                "max_tokens": request.max_output_tokens,
+                "stream": False,
+                "timeout": timeout,
+            }
+            if request.tools:
+                kwargs["tools"] = [{
+                    "type": "function",
+                    "function": {"name": tool.name, "description": tool.description, "parameters": tool.schema()},
+                } for tool in request.tools]
+                kwargs["tool_choice"] = request.tool_choice
+            return self.client.chat.completions.create(**kwargs)
+        kwargs = {
+            "model": descriptor.provider_model_ref,
+            "input": request.context.text,
+            "max_output_tokens": request.max_output_tokens,
+            "stream": False,
+            "timeout": timeout,
+        }
+        if request.tools:
+            kwargs["tools"] = [{
+                "type": "function", "name": tool.name, "description": tool.description,
+                "parameters": tool.schema(), "strict": False,
+            } for tool in request.tools]
+            kwargs["tool_choice"] = request.tool_choice
+        return self.client.responses.create(**kwargs)
 
     @staticmethod
     def _map_sdk_error(error: Exception) -> Exception | None:
@@ -122,30 +137,42 @@ class OpenAISDKProvider:
     def _normalize(
         self, payload: Any, descriptor: ModelDescriptor, request: InferenceRequest,
     ) -> InferenceResponse:
+        tool_calls: list[ToolCallProposal] = []
         if self.profile.api is OpenAICompatibleAPI.CHAT_COMPLETIONS:
             choices = _field(payload, "choices")
             if not isinstance(choices, (list, tuple)) or not choices:
                 raise ProviderProtocolError("Chat Completions response has no choice")
             message = _field(choices[0], "message")
-            output_text = _field(message, "content")
+            output_text = _field(message, "content") or ""
             finish_reason = _field(choices[0], "finish_reason")
+            raw_calls = _field(message, "tool_calls") or ()
+            if not isinstance(raw_calls, (list, tuple)):
+                raise ProviderProtocolError("Chat Completions tool_calls must be an array")
+            for item in raw_calls:
+                function = _field(item, "function")
+                tool_calls.append(ToolCallProposal(
+                    _field(item, "id"), _field(function, "name"), _field(function, "arguments"),
+                ))
             usage = _field(payload, "usage")
             input_tokens = _field(usage, "prompt_tokens")
             output_tokens = _field(usage, "completion_tokens")
         else:
             output_text = _field(payload, "output_text")
+            output = _field(payload, "output") or ()
+            if not isinstance(output, (list, tuple)):
+                raise ProviderProtocolError("Responses response output is invalid")
+            chunks: list[str] = []
+            for item in output:
+                if _field(item, "type") == "function_call":
+                    tool_calls.append(ToolCallProposal(
+                        _field(item, "call_id"), _field(item, "name"), _field(item, "arguments"),
+                    ))
+                for part in _field(item, "content") or ():
+                    if _field(part, "type") == "output_text":
+                        value = _field(part, "text")
+                        if isinstance(value, str):
+                            chunks.append(value)
             if output_text is None:
-                chunks: list[str] = []
-                output = _field(payload, "output")
-                if not isinstance(output, (list, tuple)):
-                    raise ProviderProtocolError("Responses response has no output")
-                for item in output:
-                    parts = _field(item, "content") or ()
-                    for part in parts:
-                        if _field(part, "type") == "output_text":
-                            value = _field(part, "text")
-                            if isinstance(value, str):
-                                chunks.append(value)
                 output_text = "".join(chunks)
             finish_reason = _field(payload, "status") or "completed"
             usage = _field(payload, "usage")
@@ -154,6 +181,13 @@ class OpenAISDKProvider:
 
         if not isinstance(output_text, str):
             raise ProviderProtocolError("provider response has no text output")
+        if tool_calls and not request.tools:
+            raise ProviderProtocolError("provider returned tool calls when none were declared")
+        declared = {tool.name for tool in request.tools}
+        if any(call.name not in declared for call in tool_calls):
+            raise ProviderProtocolError("provider returned an undeclared tool name")
+        if not output_text and not tool_calls:
+            raise ProviderProtocolError("provider response has neither text nor tool calls")
         if not isinstance(finish_reason, str) or not finish_reason.strip():
             raise ProviderProtocolError("provider response has no finish reason")
         for name, value in (("input_tokens", input_tokens), ("output_tokens", output_tokens)):
@@ -165,23 +199,16 @@ class OpenAISDKProvider:
 
         now = datetime.now(timezone.utc)
         usage_record = TokenUsageRecord(
-            provider_ref=self.provider_ref,
-            model_ref=descriptor.provider_model_ref,
-            request_ref=request.request_ref,
-            input_tokens=input_tokens,
-            output_tokens=output_tokens,
-            total_tokens=input_tokens + output_tokens,
-            source=TokenUsageSource.PROVIDER_REPORTED,
+            provider_ref=self.provider_ref, model_ref=descriptor.provider_model_ref,
+            request_ref=request.request_ref, input_tokens=input_tokens, output_tokens=output_tokens,
+            total_tokens=input_tokens + output_tokens, source=TokenUsageSource.PROVIDER_REPORTED,
             observed_at=now,
         )
         return InferenceResponse(
-            request_ref=request.request_ref,
-            model_id=request.model_id,
-            provider_request_ref=provider_request_ref,
-            output_text=output_text,
-            finish_reason=finish_reason,
-            usage=usage_record,
-            received_at=now,
+            request_ref=request.request_ref, model_id=request.model_id,
+            provider_request_ref=provider_request_ref, output_text=output_text,
+            finish_reason=finish_reason, usage=usage_record, received_at=now,
+            tool_calls=tuple(tool_calls),
         )
 
     def generate(self, descriptor: ModelDescriptor, request: InferenceRequest) -> InferenceResponse:

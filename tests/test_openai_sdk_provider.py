@@ -141,5 +141,36 @@ class OpenAISDKProviderTests(unittest.TestCase):
             provider.generate(self.model, self.request)
 
 
+    def test_sdk_chat_tool_call_is_normalized_as_proposal_only(self):
+        from age_new.model_registry import ToolDefinition
+        self.chat.response = SimpleNamespace(
+            id="chat-tool-sdk",
+            choices=[SimpleNamespace(
+                message=SimpleNamespace(content=None, tool_calls=[SimpleNamespace(
+                    id="call_sdk_1",
+                    function=SimpleNamespace(name="lookup", arguments='{"key":"value"}'),
+                )]),
+                finish_reason="tool_calls",
+            )],
+            usage=SimpleNamespace(prompt_tokens=8, completion_tokens=3),
+        )
+        profile = OpenAICompatibleEndpointProfile.from_base_url(
+            "https://sdk-fixture.invalid/v1", OpenAICompatibleAPI.CHAT_COMPLETIONS,
+            capabilities=(ModelCapability.TEXT_GENERATION, ModelCapability.TOOL_CALLING),
+        )
+        tool = ToolDefinition.from_schema("lookup", {"type": "object", "properties": {"key": {"type": "string"}}})
+        request = InferenceRequest(
+            "sdk-request", self.model.model_id, self.context, 128,
+            required_capabilities=(ModelCapability.TEXT_GENERATION, ModelCapability.TOOL_CALLING),
+            tools=(tool,),
+        )
+        provider = OpenAISDKProvider("sdk-provider", profile, client=self.client)
+        result = provider.generate(self.model, request)
+        self.assertEqual(result.output_text, "")
+        self.assertEqual(result.tool_calls[0].call_id, "call_sdk_1")
+        self.assertEqual(result.tool_calls[0].arguments_json, '{"key":"value"}')
+        self.assertEqual(self.chat.kwargs["tools"][0]["function"]["name"], "lookup")
+
+
 if __name__ == "__main__":
     unittest.main()

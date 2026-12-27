@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import json
 from datetime import datetime, timezone
 from enum import StrEnum
 from typing import Protocol
@@ -130,6 +131,63 @@ class ModelRegistry:
 
 
 @dataclass(frozen=True, slots=True)
+class ToolDefinition:
+    """Provider-neutral function schema; declarations never grant execution authority."""
+
+    name: str
+    parameters_json: str
+    description: str = ""
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.name, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", self.name):
+            raise ValueError("tool name must contain 1-64 safe characters")
+        if not isinstance(self.description, str) or len(self.description) > 1024:
+            raise ValueError("tool description must be a string of at most 1024 characters")
+        if not isinstance(self.parameters_json, str):
+            raise TypeError("parameters_json must be a JSON string")
+        try:
+            schema = json.loads(self.parameters_json)
+        except json.JSONDecodeError:
+            raise ValueError("tool parameters must be valid JSON") from None
+        if not isinstance(schema, dict) or schema.get("type") != "object":
+            raise ValueError("tool parameters schema must be a JSON object schema")
+        canonical = json.dumps(schema, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+        object.__setattr__(self, "parameters_json", canonical)
+
+    @classmethod
+    def from_schema(cls, name: str, parameters: dict, description: str = "") -> "ToolDefinition":
+        return cls(name, json.dumps(parameters, sort_keys=True, separators=(",", ":"), ensure_ascii=False), description)
+
+    def schema(self) -> dict:
+        return json.loads(self.parameters_json)
+
+
+@dataclass(frozen=True, slots=True)
+class ToolCallProposal:
+    """Untrusted model proposal. It is data only and must never execute in a provider."""
+
+    call_id: str
+    name: str
+    arguments_json: str
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.call_id, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", self.call_id):
+            raise ValueError("tool call id must contain 1-128 safe characters")
+        if not isinstance(self.name, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", self.name):
+            raise ValueError("tool call name must contain 1-64 safe characters")
+        if not isinstance(self.arguments_json, str):
+            raise TypeError("tool call arguments must be a JSON string")
+        try:
+            arguments = json.loads(self.arguments_json)
+        except json.JSONDecodeError:
+            raise ValueError("tool call arguments must be valid JSON") from None
+        if not isinstance(arguments, dict):
+            raise ValueError("tool call arguments must decode to a JSON object")
+        canonical = json.dumps(arguments, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+        object.__setattr__(self, "arguments_json", canonical)
+
+
+@dataclass(frozen=True, slots=True)
 class InferenceRequest:
     request_ref: str
     model_id: ModelId
@@ -138,6 +196,8 @@ class InferenceRequest:
     required_capabilities: tuple[ModelCapability, ...] = (ModelCapability.TEXT_GENERATION,)
     deadline_at: datetime | None = None
     cancellation_token: CancellationToken | None = None
+    tools: tuple[ToolDefinition, ...] = ()
+    tool_choice: str = "auto"
 
     def __post_init__(self) -> None:
         if not isinstance(self.request_ref, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", self.request_ref):
@@ -156,6 +216,18 @@ class InferenceRequest:
         if len(required) != len(set(required)):
             raise ValueError("required_capabilities must be unique")
         object.__setattr__(self, "required_capabilities", required)
+        tools = tuple(self.tools)
+        if any(not isinstance(item, ToolDefinition) for item in tools):
+            raise TypeError("tools must contain ToolDefinition values")
+        if len({item.name for item in tools}) != len(tools):
+            raise ValueError("tool names must be unique within an inference request")
+        if tools and ModelCapability.TOOL_CALLING not in required:
+            raise ValueError("tool declarations require the tool_calling capability")
+        if self.tool_choice not in {"auto", "none", "required"}:
+            raise ValueError("tool_choice must be auto, none or required")
+        if self.tool_choice == "required" and not tools:
+            raise ValueError("required tool choice needs at least one tool")
+        object.__setattr__(self, "tools", tools)
         if self.deadline_at is not None:
             if self.deadline_at.tzinfo is None or self.deadline_at.utcoffset() is None:
                 raise ValueError("deadline_at must be timezone-aware")
@@ -173,6 +245,7 @@ class InferenceResponse:
     finish_reason: str
     usage: TokenUsageRecord
     received_at: datetime
+    tool_calls: tuple[ToolCallProposal, ...] = ()
 
     def __post_init__(self) -> None:
         if not isinstance(self.request_ref, str) or not self.request_ref.strip():
@@ -185,6 +258,14 @@ class InferenceResponse:
                 raise ValueError(f"{name} must be non-empty")
         if not isinstance(self.output_text, str):
             raise TypeError("output_text must be str")
+        tool_calls = tuple(self.tool_calls)
+        if any(not isinstance(item, ToolCallProposal) for item in tool_calls):
+            raise TypeError("tool_calls must contain ToolCallProposal values")
+        if len({item.call_id for item in tool_calls}) != len(tool_calls):
+            raise ValueError("provider tool call identifiers must be unique")
+        if not self.output_text and not tool_calls:
+            raise ValueError("inference response must contain text or at least one tool-call proposal")
+        object.__setattr__(self, "tool_calls", tool_calls)
         if not isinstance(self.usage, TokenUsageRecord):
             raise TypeError("usage must be TokenUsageRecord")
         if self.usage.source is not TokenUsageSource.PROVIDER_REPORTED:
@@ -289,4 +370,13 @@ class InferenceDispatcher:
             raise ValueError("provider usage identity does not match the submitted request")
         if response.usage.output_tokens > request.max_output_tokens:
             raise ValueError("provider-reported output usage exceeds the requested output limit")
+        declared_tool_names = {tool.name for tool in request.tools}
+        if response.tool_calls and not request.tools:
+            raise ValueError("provider returned tool calls when none were declared")
+        if any(call.name not in declared_tool_names for call in response.tool_calls):
+            raise ValueError("provider returned a tool call that was not declared in the request")
+        if request.tool_choice == "none" and response.tool_calls:
+            raise ValueError("provider returned tool calls despite tool_choice=none")
+        if request.tool_choice == "required" and not response.tool_calls:
+            raise ValueError("provider did not satisfy tool_choice=required")
         return response
