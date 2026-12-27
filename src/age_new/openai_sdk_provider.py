@@ -20,6 +20,7 @@ from age_new.model_registry import (
     ModelDescriptor,
     ToolCallProposal,
 )
+from age_new.provider_discovery import ProviderModelInventory
 from age_new.openai_compatible_provider import (
     OpenAICompatibleAPI,
     OpenAICompatibleEndpointProfile,
@@ -427,7 +428,7 @@ class OpenAISDKProvider:
             if callable(close):
                 close()
 
-    def discover_models(self, *, max_models: int):
+    def discover_models(self, *, max_models: int) -> ProviderModelInventory:
         """Use the shared bounded read-only inventory contract; no inference probe is issued."""
         return OpenAICompatibleProvider(
             self.provider_ref, self.profile,
