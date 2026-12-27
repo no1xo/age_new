@@ -1,6 +1,6 @@
 """Focused Playwright adapter tests against a deterministic loopback fixture."""
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib.util import find_spec
 from threading import Thread
@@ -62,7 +62,7 @@ class PlaywrightBrowserProviderTests(unittest.TestCase):
             arguments=arguments,
             resource_id=str(self.provider.resource_id(arguments)),
             execution_session_id=str(execution_session_id),
-            deadline_at=datetime.now(timezone.utc).replace(microsecond=0) + __import__("datetime").timedelta(seconds=15),
+            deadline_at=datetime.now(timezone.utc) + timedelta(seconds=15),
             is_cancelled=lambda: False,
             tab_id=context.get("tab_id"),
             origin=context.get("origin"),
