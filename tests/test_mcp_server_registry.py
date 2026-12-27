@@ -1,3 +1,5 @@
+from contextlib import nullcontext
+from datetime import datetime, timedelta, timezone
 import hashlib
 import importlib.util
 import json
@@ -21,6 +23,7 @@ from age_new.mcp_server_registry import (
     UnknownMCPServerError,
 )
 from age_new.mcp_tool_provider import MCPToolPolicy
+from age_new.model_registry import ToolCallProposal
 from age_new.domain.resource_leases import ResourceKind
 from age_new.tool_executor import ToolInvocation
 from age_new.tool_registry import ToolRegistry
@@ -179,7 +182,7 @@ class MCPServerRegistryTests(unittest.TestCase):
             tool_registry.register_tool(binding.registration)
             tool_snapshot = tool_registry.freeze()
             arguments = tool_snapshot.validate_arguments(
-                __import__("age_new.model_registry", fromlist=["ToolCallProposal"]).ToolCallProposal(
+                ToolCallProposal(
                     "stdio-call-1", binding.definition.name, "{}",
                 )
             )
@@ -196,14 +199,13 @@ class MCPServerRegistryTests(unittest.TestCase):
                 task_id="stdio-task",
                 agent_id="stdio-agent",
                 resource_id=None,
-                deadline_at=__import__("datetime").datetime.now(__import__("datetime").timezone.utc)
-                    + __import__("datetime").timedelta(seconds=10),
+                deadline_at=datetime.now(timezone.utc) + timedelta(seconds=10),
                 is_cancelled=lambda: False,
             )
             result = binding.provider.execute(
                 invocation,
                 before_side_effect=lambda: None,
-                side_effect_guard=lambda: __import__("contextlib").nullcontext(),
+                side_effect_guard=nullcontext,
             )
             self.assertEqual(result["structured_content"], {"present": True})
         finally:
