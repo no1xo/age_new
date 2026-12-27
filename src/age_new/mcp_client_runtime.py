@@ -114,6 +114,7 @@ class MCPClientRuntime:
         self._max_pages = max_pages
         self._lock = threading.RLock()
         self._closed = False
+        self._registry_identity: tuple[str, str, str] | None = None
         self._discovered: Mapping[str, MCPDiscoveredTool] = MappingProxyType({})
         self._create_memory_object_stream = create_memory_object_stream
         self._portal_context = start_blocking_portal()
@@ -415,6 +416,28 @@ class MCPClientRuntime:
             ordered = tuple(sorted(discovered, key=lambda item: item.name))
             self._discovered = MappingProxyType({tool.name: tool for tool in ordered})
             return ordered
+
+    def _bind_registry_identity(
+        self,
+        registry_digest: str,
+        server_id: str,
+        auth_context_ref: str,
+    ) -> None:
+        """Bind this live client to one frozen allowlist entry exactly once."""
+        if (
+            not isinstance(registry_digest, str)
+            or not re.fullmatch(r"[0-9a-f]{64}", registry_digest)
+            or not isinstance(server_id, str)
+            or not re.fullmatch(r"[a-z][a-z0-9_-]{0,31}", server_id)
+            or not isinstance(auth_context_ref, str)
+            or not re.fullmatch(r"[a-z][a-z0-9_-]{0,63}", auth_context_ref)
+        ):
+            raise ValueError("MCP registry identity is invalid")
+        with self._lock:
+            self._ensure_open()
+            if self._registry_identity is not None:
+                raise MCPClientProtocolError("MCP client is already bound to a server registry identity")
+            self._registry_identity = (registry_digest, server_id, auth_context_ref)
 
     def get_discovered_tool(self, name: str) -> MCPDiscoveredTool | None:
         """Return the immutable descriptor from the current pinned discovery snapshot."""
