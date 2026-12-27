@@ -256,9 +256,14 @@ Adds approval-required `browser_download_v1`, which can only target a non-sensit
 
 #### Cua Driver bounded MCP adapter implementation (PR #207 merged, 2026-12-27)
 
-The integration no longer installs the PyPI wheel. It requires an explicit absolute Cua Driver binary path and checks that `--version` reports `0.79.3`. The GitHub-hosted validation downloads the upstream Linux x86_64 binary archive and Sigstore bundle, checks both pinned SHA-256 digests, and verifies the archive against the upstream release workflow identity before extraction. The optional `cua` extra adds only `mcp==2.4.1`; Cua Driver itself remains an externally supplied signed binary. The manifest allowlist contains exactly `start_session`, `end_session`, `list_apps`, `list_windows`, `get_window_state`, and `click`; no direct SDK standard-mode constructor or generic MCP forwarding is used.
+The integration no longer installs the PyPI wheel. It requires an explicit absolute Cua Driver binary path and checks that `--version` reports `0.79.3`. The GitHub-hosted validation downloads the upstream Linux x86_64 binary archive and Sigstore bundle, checks both pinned SHA-256 digests, and verifies the archive against the upstream release workflow identity before extraction. The optional `cua` extra adds only `mcp==2.4.1`; Cua Driver itself remains an externally supplied signed binary. The manifest allowlist contains exactly `start_session`, `end_session`, `list_windows`, `get_window_state`, and `click`; no direct SDK standard-mode constructor or generic MCP forwarding is used.
 
 
-#### CUA desktop resource identity correction (PR in progress, 2026-12-27)
+#### CUA desktop resource identity correction (PR #208 merged, 2026-12-27)
 
 The first adapter revision keyed the durable resource lease by logical CUA session ID. That allowed two independent Age New sessions to acquire different leases for the same physical PID/window pair. The correction changes the resource identity to a stable host-local `(pid, window_id)` target so all logical sessions for one native window contend for the same `DESKTOP` resource lease. A focused regression opens two independent CUA sessions against the same window and asserts identical resource identity. This closes the multi-session exclusion gap; end-to-end ToolExecutor coverage remains the next gate.
+
+
+#### CUA ToolExecutor vertical-slice E2E (PR in progress, 2026-12-27)
+
+Adds a deterministic local-fixture test that registers the bounded CUA provider in ToolRegistry and executes an accessibility inspection plus approval-bound click through ToolExecutor, PolicyRuntime, shared/exclusive DESKTOP resource leases, fencing and OperationJournal. The initial inspection enters the fenced resource guard; the read lease is released before acquiring the exclusive click lease. The click requires a fresh observation and action-bound approval, then performs independent post-action accessibility readback. Migration 019 expands the durable resource-kind constraint to include `desktop` by rebuilding the SQLite table while preserving existing lease rows, indexes and conflict triggers.

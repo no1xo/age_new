@@ -16,7 +16,6 @@ from age_new.tool_registry import ToolRegistry
 
 
 REMOTE_SCHEMAS = {
-    "list_apps": {},
     "list_windows": {"pid": {}, "on_screen_only": {}},
     "get_window_state": {
         key: {} for key in (
@@ -55,11 +54,6 @@ class _FakeRuntime:
         self.calls.append((name, dict(arguments)))
         if cancellation_check is not None and cancellation_check():
             raise InterruptedError("cancelled")
-        if name == "list_apps":
-            return SimpleNamespace(is_error=False, structured_content={"apps": [{
-                "pid": 1234, "name": "Fixture", "running": True,
-                "launch_path": str(Path(sys.executable).resolve()), "bundle_id": None,
-            }]})
         if name == "list_windows":
             return SimpleNamespace(is_error=False, structured_content={"windows": [{
                 "pid": 1234, "window_id": 7, "title": "Fixture",
@@ -115,6 +109,7 @@ class _FakeRuntime:
 class CuaDriverDesktopProviderTests(unittest.TestCase):
     def setUp(self):
         self.runtime_holder = {}
+        self.identity = {"value": (str(Path(sys.executable).resolve()), None)}
         def factory(command, args, env):
             runtime = _FakeRuntime(command, args, env)
             self.runtime_holder["runtime"] = runtime
@@ -128,6 +123,7 @@ class CuaDriverDesktopProviderTests(unittest.TestCase):
             allowed_executables=(sys.executable,),
             runtime_factory=factory,
             binary_path=sys.executable,
+            process_identity_resolver=lambda _pid: self.identity["value"],
         )
         self.runtime = self.runtime_holder["runtime"]
         self.execution = ExecutionSessionId("cua-provider-test-execution")
@@ -257,10 +253,12 @@ class CuaDriverDesktopProviderTests(unittest.TestCase):
                     CuaDriverDesktopProvider._validate_bundle_id(invalid)
 
     def test_unapproved_process_and_pid_reuse_are_rejected(self):
-        self.provider._approved_processes[5678] = (str(Path(sys.executable).resolve()), None)
+        self.identity["value"] = ("/unapproved/application", None)
         with self.assertRaises(PermissionError):
-            self.provider.open_session(self.execution, pid=5678, window_id=7)
-        self.provider._approved_processes[1234] = ("/different/application", None)
+            self.provider.discover_windows(5678)
+        self.identity["value"] = (str(Path(sys.executable).resolve()), None)
+        self.provider.discover_windows(1234)
+        self.identity["value"] = ("/different/application", None)
         with self.assertRaisesRegex(PermissionError, "PID was reused"):
             self.provider.open_session(self.execution, pid=1234, window_id=7)
 

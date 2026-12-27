@@ -38,11 +38,11 @@ Gtk.main()
 
 @unittest.skipUnless(
     platform.system() == "Linux"
-    and find_spec("cua_driver") is not None
     and find_spec("mcp") is not None
+    and bool(os.environ.get("AGE_NEW_CUA_DRIVER_BINARY"))
     and bool(os.environ.get("DISPLAY"))
     and os.environ.get("AGE_NEW_CUA_REAL_E2E") == "1",
-    "requires the pinned Cua Driver package and an X11/AT-SPI desktop",
+    "requires the verified Cua Driver binary and an X11/AT-SPI desktop",
 )
 class CuaDriverBoundedMcpLinuxTests(unittest.TestCase):
     def test_bounded_mcp_inspects_and_clicks_only_the_approved_window(self):
