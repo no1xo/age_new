@@ -102,13 +102,13 @@ class InferenceRouterTests(unittest.TestCase):
     def test_input_and_output_modalities_are_hard_constraints(self):
         self.models.register(self._descriptor(
             "text-only", 8192, 1024,
-            capabilities=(ModelCapability.TEXT_GENERATION,),
+            capabilities=(ModelCapability.TEXT_GENERATION, ModelCapability.AUDIO_INPUT),
             inputs=(ModelModality.TEXT,),
         ))
         with self.assertRaises(NoCompatibleModelError) as raised:
             self.router.route(self._requirements(
-                required_capabilities=(ModelCapability.TEXT_GENERATION,),
-                required_input_modalities=(ModelModality.TEXT, ModelModality.IMAGE),
+                required_capabilities=(ModelCapability.TEXT_GENERATION, ModelCapability.AUDIO_INPUT),
+                required_input_modalities=(ModelModality.TEXT, ModelModality.AUDIO),
             ))
         self.assertEqual(dict(raised.exception.rejection_counts), {"model_input_modality_missing": 1})
 
