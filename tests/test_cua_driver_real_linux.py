@@ -31,8 +31,10 @@ box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
 label = Gtk.Entry()
 label.set_text("Count: 0")
 label.set_editable(False)
+label.get_accessible().set_name("Count")
 input_entry = Gtk.Entry()
 input_entry.set_placeholder_text("Search")
+input_entry.get_accessible().set_name("Search")
 state = {"count": 0, "input": ""}
 state_path = os.environ["AGE_NEW_CUA_FIXTURE_STATE"]
 def publish_state():
@@ -161,7 +163,7 @@ class CuaDriverBoundedMcpLinuxTests(unittest.TestCase):
 
             editable = [
                 item for item in result["observation"]["elements"]
-                if item["editable"] and item["target_ref"] is not None
+                if item["editable"] and item["target_ref"] is not None and item["label"] == "Search"
             ]
             self.assertTrue(editable, result["observation"]["elements"])
             typed_value = "cua-virtual-input-42"
