@@ -217,6 +217,7 @@ class OpenAISDKProvider:
                 if _field(item, "type") == "function_call":
                     tool_calls.append(ToolCallProposal(
                         _field(item, "call_id"), _field(item, "name"), _field(item, "arguments"),
+                        _field(item, "id"),
                     ))
                 for part in _field(item, "content") or ():
                     if _field(part, "type") == "output_text":
