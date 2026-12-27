@@ -278,6 +278,82 @@ class ToolCallProposal:
 
 
 @dataclass(frozen=True, slots=True)
+class ToolCallResult:
+    """Provider-neutral, correlated tool output returned to the model."""
+
+    call_id: str
+    name: str
+    output_json: str
+    result_ref: str
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.call_id, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", self.call_id):
+            raise ValueError("tool result call_id must contain 1-128 safe characters")
+        if not isinstance(self.name, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", self.name):
+            raise ValueError("tool result name must contain 1-64 safe characters")
+        if not isinstance(self.output_json, str):
+            raise TypeError("tool result output_json must be a JSON string")
+        try:
+            output = json.loads(
+                self.output_json,
+                object_pairs_hook=_reject_duplicate_json_keys,
+                parse_constant=_reject_non_finite_json_number,
+            )
+        except (json.JSONDecodeError, ValueError):
+            raise ValueError("tool result output must be unambiguous, finite JSON") from None
+        if not isinstance(output, dict):
+            raise ValueError("tool result output must be a JSON object")
+        canonical = json.dumps(
+            output, sort_keys=True, separators=(",", ":"),
+            ensure_ascii=False, allow_nan=False,
+        )
+        object.__setattr__(self, "output_json", canonical)
+        if not isinstance(self.result_ref, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", self.result_ref):
+            raise ValueError("tool result_ref must be a content-addressed SHA-256 reference")
+
+
+@dataclass(frozen=True, slots=True)
+class ToolCallRound:
+    """One assistant tool-call turn paired with every exact correlated result."""
+
+    assistant_text: str
+    tool_calls: tuple[ToolCallProposal, ...]
+    tool_results: tuple[ToolCallResult, ...]
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.assistant_text, str):
+            raise TypeError("assistant_text must be str")
+        calls = tuple(self.tool_calls)
+        results = tuple(self.tool_results)
+        if not calls or any(not isinstance(item, ToolCallProposal) for item in calls):
+            raise ValueError("tool round requires one or more ToolCallProposal values")
+        if len({item.call_id for item in calls}) != len(calls):
+            raise ValueError("tool round call IDs must be unique")
+        if len(results) != len(calls) or any(not isinstance(item, ToolCallResult) for item in results):
+            raise ValueError("tool round requires exactly one ToolCallResult per proposal")
+        for proposal, result in zip(calls, results):
+            if proposal.call_id != result.call_id or proposal.name != result.name:
+                raise ValueError("tool result must match its proposal call ID and name")
+        object.__setattr__(self, "tool_calls", calls)
+        object.__setattr__(self, "tool_results", results)
+
+    def budget_text(self) -> str:
+        """Conservative provider-neutral representation for context token accounting."""
+        payload = {
+            "assistant_text": self.assistant_text,
+            "tool_calls": [
+                {"call_id": item.call_id, "name": item.name, "arguments": json.loads(item.arguments_json)}
+                for item in self.tool_calls
+            ],
+            "tool_results": [
+                {"call_id": item.call_id, "name": item.name, "output": json.loads(item.output_json)}
+                for item in self.tool_results
+            ],
+        }
+        return json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+
+
+@dataclass(frozen=True, slots=True)
 class ImageInput:
     """Verified image bytes resolved from an authorized Artifact Store reference."""
 
@@ -347,6 +423,7 @@ class InferenceRequest:
     structured_output: StructuredOutputSpec | None = None
     images: tuple[ImageInput, ...] = ()
     image_token_budget: int = 0
+    tool_history: tuple[ToolCallRound, ...] = ()
 
     def __post_init__(self) -> None:
         if not isinstance(self.request_ref, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", self.request_ref):
@@ -377,6 +454,22 @@ class InferenceRequest:
         if self.tool_choice == "required" and not tools:
             raise ValueError("required tool choice needs at least one tool")
         object.__setattr__(self, "tools", tools)
+        tool_history = tuple(self.tool_history)
+        if any(not isinstance(item, ToolCallRound) for item in tool_history):
+            raise TypeError("tool_history must contain ToolCallRound values")
+        if tool_history:
+            if ModelCapability.TOOL_CALLING not in required or not tools:
+                raise ValueError("tool history requires tool_calling capability and current tool declarations")
+            declared_tools = {item.name for item in tools}
+            seen_call_ids: set[str] = set()
+            for round_item in tool_history:
+                for proposal in round_item.tool_calls:
+                    if proposal.name not in declared_tools:
+                        raise ValueError("tool history contains a tool not declared in this request")
+                    if proposal.call_id in seen_call_ids:
+                        raise ValueError("tool call IDs must be unique across the request history")
+                    seen_call_ids.add(proposal.call_id)
+        object.__setattr__(self, "tool_history", tool_history)
         if self.structured_output is not None and not isinstance(self.structured_output, StructuredOutputSpec):
             raise TypeError("structured_output must be StructuredOutputSpec or None")
         if self.structured_output is not None and ModelCapability.STRUCTURED_OUTPUT not in required:
@@ -385,6 +478,8 @@ class InferenceRequest:
             raise ValueError("structured_output capability requires a response schema")
         if self.structured_output is not None and tools:
             raise ValueError("structured output and tool declarations cannot be combined")
+        if self.structured_output is not None and tool_history:
+            raise ValueError("structured output and tool history cannot be combined")
         images = tuple(self.images)
         if any(not isinstance(item, ImageInput) for item in images):
             raise TypeError("images must contain ImageInput values")
