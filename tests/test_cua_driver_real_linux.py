@@ -4,6 +4,7 @@ from datetime import datetime, timedelta, timezone
 from importlib.util import find_spec
 import os
 import platform
+import re
 import subprocess
 import tempfile
 import time
@@ -181,24 +182,27 @@ class CuaDriverBoundedMcpLinuxTests(unittest.TestCase):
                 stderr=subprocess.DEVNULL,
                 env=os.environ.copy(),
             )
-            other_windows = []
+            unapproved_window_id = None
             deadline = time.monotonic() + 10
-            while time.monotonic() < deadline:
-                listing = provider._runtime.call_tool(
-                    "list_windows", {"pid": other.pid, "on_screen_only": True},
-                    timeout_seconds=5,
+            while time.monotonic() < deadline and other.poll() is None:
+                tree = subprocess.run(
+                    ["xwininfo", "-root", "-tree"],
+                    capture_output=True, text=True, timeout=5, check=False,
                 )
-                if not listing.is_error:
-                    other_windows = listing.structured_content.get("windows", [])
-                if other_windows:
+                match = re.search(r'(0x[0-9a-fA-F]+)\s+"Unapproved CUA Target"', tree.stdout)
+                if match:
+                    unapproved_window_id = int(match.group(1), 16)
                     break
                 time.sleep(0.2)
-            self.assertTrue(other_windows, "unapproved xmessage fixture window was not discoverable")
+            self.assertIsNotNone(
+                unapproved_window_id,
+                f"xmessage fixture window missing; pid={other.pid}, returncode={other.poll()}",
+            )
             denied = provider._runtime.call_tool(
                 "get_window_state",
                 {
                     "pid": other.pid,
-                    "window_id": other_windows[0]["window_id"],
+                    "window_id": unapproved_window_id,
                     "include_accessibility_tree": True,
                     "include_screenshot": False,
                 },
