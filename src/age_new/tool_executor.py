@@ -16,7 +16,8 @@ from typing import Callable, Mapping
 
 from age_new.artifacts import ArtifactRef
 from age_new.domain.events import DomainEvent
-from age_new.domain.ids import LeaseId, OperationId, ResourceLeaseId
+from age_new.domain.ids import ArtifactReferenceId, LeaseId, OperationId, ResourceLeaseId
+from age_new.domain.graph import ScopeRef, ScopeType
 from age_new.domain.resource_leases import ResourceAccessMode
 from age_new.domain.tasks import TaskState
 from age_new.model_registry import ToolCallProposal, ToolCallResult
@@ -36,6 +37,7 @@ from age_new.policy_runtime import (
 )
 from age_new.resource_lease_manager import ResourceLeaseManager
 from age_new.task_leases import TaskLeaseManager
+from age_new.tool_artifacts import ToolResultWithArtifacts
 from age_new.tool_registry import ToolRegistrySnapshot
 
 
@@ -433,6 +435,28 @@ class ToolExecutor:
                 before_side_effect=before_side_effect,
                 side_effect_guard=side_effect_guard,
             )
+            provider_artifacts = []
+            if isinstance(result, ToolResultWithArtifacts):
+                artifact_total = sum(len(item.data) for item in result.artifacts)
+                if artifact_total > registration.max_result_bytes:
+                    raise ValueError("provider artifacts exceed the registered byte limit")
+                artifact_metadata = []
+                for output in result.artifacts:
+                    stored = self.artifact_storage.put(io.BytesIO(output.data))
+                    if stored.byte_size != len(output.data) or stored.sha256 != sha256(output.data).hexdigest():
+                        raise RuntimeError("artifact storage returned an inconsistent provider artifact identity")
+                    reference_id = ArtifactReferenceId.new()
+                    provider_artifacts.append((output, stored, reference_id))
+                    artifact_metadata.append({
+                        "reference_id": str(reference_id),
+                        "uri": stored.uri,
+                        "sha256": stored.sha256,
+                        "byte_size": stored.byte_size,
+                        "media_type": output.media_type,
+                        "file_name": output.file_name,
+                    })
+                result = dict(result.result)
+                result["artifacts"] = artifact_metadata
             if registration.resource_scope_required and not guard_entered:
                 raise RuntimeError("provider returned without entering the registered resource guard")
             if registration.side_effect and not (authorized and guard_entered):
@@ -459,6 +483,23 @@ class ToolExecutor:
                     retention_class=registration.result_retention_class,
                     created_at=completed_at,
                 )
+                for output, stored, reference_id in provider_artifacts:
+                    unit.artifacts.register_object(
+                        unit.connection,
+                        stored,
+                        media_type=output.media_type,
+                        retention_class=registration.result_retention_class,
+                        created_at=completed_at,
+                    )
+                    unit.artifacts.create_reference(
+                        unit.connection,
+                        stored,
+                        owner_type="tool_invocation",
+                        owner_id=proposal.call_id,
+                        scope=ScopeRef(ScopeType.WORKSPACE, workspace_id),
+                        reference_id=reference_id,
+                        created_at=completed_at,
+                    )
                 completed_event = DomainEvent.now(
                     event_type="tool.operation_succeeded",
                     sequence=unit.next_task_event_sequence(task_lease.task_id),

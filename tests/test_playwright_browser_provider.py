@@ -267,10 +267,11 @@ class PlaywrightBrowserProviderTests(unittest.TestCase):
         snapshot = registry.freeze()
         self.assertEqual(
             {item.definition.name for item in snapshot.registrations},
-            {"browser_navigate_v1", "browser_inspect_v1", "browser_click_v1", "browser_fill_v1", "browser_submit_v1"},
+            {"browser_navigate_v1", "browser_inspect_v1", "browser_screenshot_v1", "browser_click_v1", "browser_fill_v1", "browser_submit_v1"},
         )
         self.assertTrue(all(item.resource_scope_required for item in snapshot.registrations))
         self.assertTrue(snapshot.resolve_tool("browser_submit_v1").requires_approval)
+        self.assertTrue(snapshot.resolve_tool("browser_screenshot_v1").requires_approval)
         self.assertFalse(snapshot.resolve_tool("browser_click_v1").requires_approval)
         self.assertFalse(snapshot.resolve_tool("browser_fill_v1").requires_approval)
 

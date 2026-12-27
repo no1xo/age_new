@@ -17,10 +17,13 @@ from age_new.domain import (
     Task, TaskContract, TaskId, TaskState, TabId, WorkflowId, WorkspaceId,
 )
 from age_new.domain.events import DomainEvent
-from age_new.domain.ids import ResourceId
+from age_new.domain.graph import ScopeRef, ScopeType
+from age_new.domain.ids import ArtifactReferenceId
 from age_new.domain.resource_leases import ResourceAccessMode, ResourceKind
 from age_new.model_registry import ToolCallProposal
 from age_new.persistence import SQLiteDatabase
+from age_new.persistence.artifact_access import ArtifactReadService
+from age_new.persistence.artifact_catalog import ArtifactCatalog
 from age_new.policy_runtime import PolicyPrincipal, PolicyRules, PolicyRuntime
 from age_new.playwright_browser_provider import PlaywrightBrowserProvider
 from age_new.resource_lease_manager import ResourceLeaseManager, ResourceLeaseRequest
@@ -49,7 +52,7 @@ class PlaywrightToolExecutionE2ETests(unittest.TestCase):
     def test_browser_actions_execute_through_policy_leases_and_operation_journal(self):
         capabilities = (
             "browser.navigate", "browser.click", "browser.fill", "browser.submit",
-            "browser.inspect",
+            "browser.inspect", "browser.screenshot",
         )
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -162,14 +165,13 @@ class PlaywrightToolExecutionE2ETests(unittest.TestCase):
                 capabilities=frozenset(capabilities),
                 resource_scopes=frozenset({f"workspace:{workspace_id}"}),
             )
-            expected_submit_digest = {"value": None}
+            approved_actions = set()
 
             def verify_approval(reference, request):
                 return (
-                    reference == "test-approval:" + str(expected_submit_digest["value"])
-                    and request.arguments_sha256 == expected_submit_digest["value"]
-                    and request.action == "submit"
-                    and request.capability == "browser.submit"
+                    reference == "test-approval:" + request.arguments_sha256
+                    and (request.action, request.arguments_sha256) in approved_actions
+                    and request.capability == "browser." + request.action
                     and request.origin == self.origin
                     and request.tab_id == str(tab_id)
                     and request.resource_lease_id == str(resource.lease.lease_id)
@@ -192,7 +194,7 @@ class PlaywrightToolExecutionE2ETests(unittest.TestCase):
                 resource_lease_id=resource.lease.lease_id,
                 resource_fencing_token=resource.lease.fencing_token,
             )
-            artifact_storage = LocalFilesystemArtifactStorage(root / "browser-results", max_bytes=1_000_000)
+            artifact_storage = LocalFilesystemArtifactStorage(root / "browser-results", max_bytes=6_000_000)
             executor = ToolExecutor(
                 snapshot, policy, TaskLeaseManager(database), resource_manager,
                 database, artifact_storage,
@@ -230,6 +232,36 @@ class PlaywrightToolExecutionE2ETests(unittest.TestCase):
                 )
                 self.assertEqual(navigation.status.value, "succeeded")
                 observation = navigation.result
+                screenshot_args = {
+                    "session_id": str(session_id),
+                    "expected_revision": observation["revision"],
+                    "expected_snapshot_hash": observation["snapshot_hash"],
+                }
+                screenshot_proposal = proposal(
+                    "playwright-e2e-screenshot", "browser_screenshot_v1", screenshot_args,
+                )
+                screenshot_digest = snapshot.arguments_sha256(screenshot_proposal)
+                approved_actions.add(("screenshot", screenshot_digest))
+                screenshot = executor.execute(
+                    screenshot_proposal,
+                    observed_context(observation, approval_reference="test-approval:" + screenshot_digest),
+                    idempotency_key="playwright-e2e-screenshot",
+                )
+                self.assertEqual(screenshot.status.value, "succeeded")
+                screenshot_metadata = screenshot.result["artifacts"][0]
+                self.assertEqual(screenshot_metadata["media_type"], "image/png")
+                self.assertNotIn("data", screenshot.result)
+                artifact_reader = ArtifactReadService(ArtifactCatalog(), artifact_storage)
+                with database.transaction() as unit:
+                    with artifact_reader.open_verified(
+                        unit.connection,
+                        ArtifactReferenceId(screenshot_metadata["reference_id"]),
+                        principal_scope=ScopeRef(ScopeType.WORKSPACE, workspace_id),
+                        max_bytes=5_242_880,
+                    ) as stream:
+                        screenshot_bytes = stream.read()
+                self.assertTrue(screenshot_bytes.startswith(b"\x89PNG\r\n\x1a\n"))
+
                 fill_args = {
                     "session_id": str(session_id),
                     "expected_revision": observation["revision"],
@@ -264,10 +296,11 @@ class PlaywrightToolExecutionE2ETests(unittest.TestCase):
                     "target_ref": "slot-2",
                 }
                 submit_proposal = proposal("playwright-e2e-submit", "browser_submit_v1", submit_args)
-                expected_submit_digest["value"] = snapshot.arguments_sha256(submit_proposal)
+                submit_digest = snapshot.arguments_sha256(submit_proposal)
+                approved_actions.add(("submit", submit_digest))
                 submitted = executor.execute(
                     submit_proposal,
-                    observed_context(observation, approval_reference="test-approval:" + expected_submit_digest["value"]),
+                    observed_context(observation, approval_reference="test-approval:" + submit_digest),
                     idempotency_key="playwright-e2e-submit",
                 )
                 self.assertEqual(submitted.status.value, "succeeded")
@@ -278,11 +311,11 @@ class PlaywrightToolExecutionE2ETests(unittest.TestCase):
                 with database.transaction() as unit:
                     operations = unit.list_task_operations(task_id)
                     final_resource = unit.get_resource_lease(resource.lease.lease_id)
-                self.assertEqual(len(operations), 4)
+                self.assertEqual(len(operations), 5)
                 self.assertTrue(all(item.status.value == "succeeded" for item in operations))
                 self.assertTrue(all(item.policy_decision_ref for item in operations))
                 self.assertEqual(final_resource.lease.status.value, "active")
-                for result in (navigation, filled, clicked, submitted):
+                for result in (navigation, screenshot, filled, clicked, submitted):
                     with artifact_storage.open_verified(result.artifact) as stream:
                         self.assertEqual(len(stream.read()), result.artifact.byte_size)
             finally:
