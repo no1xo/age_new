@@ -5,7 +5,7 @@ from hashlib import sha256
 from pathlib import Path
 import unittest
 
-from age_new.artifacts import ArtifactIntegrityError, LocalFilesystemArtifactStorage
+from age_new.artifacts import ArtifactIntegrityError, ArtifactTooLargeError, LocalFilesystemArtifactStorage
 from age_new.domain.graph import ScopeRef, ScopeType
 from age_new.domain.ids import ArtifactReferenceId, WorkspaceId
 from age_new.persistence import (
@@ -51,6 +51,22 @@ class ArtifactReadServiceTests(unittest.TestCase):
                 principal_scope=self.scope,
             ) as stream:
                 self.assertEqual(stream.read(), self.payload)
+
+    def test_optional_read_byte_limit_is_checked_after_scope_authorization(self):
+        wrong_scope = ScopeRef(ScopeType.WORKSPACE, WorkspaceId("workspace-2"))
+        with self.database.transaction() as unit:
+            with self.assertRaises(ArtifactAccessDenied):
+                with self.reader.open_verified(
+                    unit.connection, self.reference.reference_id,
+                    principal_scope=wrong_scope, max_bytes=1,
+                ):
+                    self.fail("out-of-scope reference must be denied before size disclosure")
+            with self.assertRaises(ArtifactTooLargeError):
+                with self.reader.open_verified(
+                    unit.connection, self.reference.reference_id,
+                    principal_scope=self.scope, max_bytes=1,
+                ):
+                    self.fail("authorized oversized reference must fail before storage read")
 
     def test_missing_revoked_and_out_of_scope_refs_have_same_denial(self):
         wrong_scope = ScopeRef(ScopeType.WORKSPACE, WorkspaceId("workspace-2"))
