@@ -48,6 +48,10 @@ class ToolProvider(Protocol):
     provider_ref: str
     provider_version: str
 
+    def execute(self, invocation: object) -> object:
+        """Execute a validated invocation; policy and lease guards are supplied by ToolExecutor."""
+        ...
+
 
 @dataclass(frozen=True, slots=True)
 class ToolRegistration:
@@ -288,7 +292,8 @@ def _validate_schema(definition: ToolDefinition) -> None:
             raise ToolSchemaError("tool schema exceeds maximum nesting depth")
         if isinstance(node, dict):
             properties = node.get("properties")
-            if node.get("type") == "object" or properties is not None:
+            node_type = node.get("type")
+            if node_type == "object" or (isinstance(node_type, list) and "object" in node_type) or properties is not None:
                 if not isinstance(properties, dict):
                     raise ToolSchemaError("object tool schemas must declare properties")
                 if node.get("additionalProperties") is not False:
