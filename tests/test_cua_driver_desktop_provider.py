@@ -219,6 +219,7 @@ class CuaDriverDesktopProviderTests(unittest.TestCase):
         self.assertEqual(sum(name == "click" for name, _ in self.runtime.calls), 1)
 
     def test_multiple_logical_sessions_share_one_physical_window_resource(self):
+        self.assertEqual(len(self.provider.discover_windows(1234)), 1)
         first = self.provider.open_session(
             self.execution, pid=1234, window_id=7, session_id="a" * 32,
         )
