@@ -19,6 +19,7 @@ from age_new.model_registry import (
     InferenceStreamEventType,
     ModelCapability,
     ModelDescriptor,
+    ModelModality,
     ToolCallProposal,
 )
 from age_new.cancellation import InferenceCancelled
