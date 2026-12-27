@@ -147,6 +147,37 @@ class ToolRegistryTests(unittest.TestCase):
         )
         self.assertEqual(self.provider.execute_calls, 0)
 
+    def test_argument_canonical_digest_is_stable_and_rejects_ambiguous_json(self):
+        self.registry.register_tool(_registration())
+        snapshot = self.registry.freeze()
+        proposal = ToolCallProposal(
+            "call-canonical", "workspace_write_v1",
+            '{ "overwrite": false, "path": "reports/result.txt" }',
+        )
+        expected = ToolCallProposal(
+            "call-canonical-2", "workspace_write_v1",
+            '{"path":"reports/result.txt","overwrite":false}',
+        )
+        self.assertEqual(
+            snapshot.canonical_arguments_json(proposal),
+            snapshot.canonical_arguments_json(expected),
+        )
+        self.assertEqual(
+            snapshot.arguments_sha256(proposal),
+            snapshot.arguments_sha256(expected),
+        )
+        for arguments in (
+            '{"path":"safe.txt","path":"other.txt","overwrite":false}',
+            '{"path":"safe.txt","overwrite":NaN}',
+            '{"path":"safe.txt","overwrite":false,"extra":Infinity}',
+        ):
+            with self.subTest(arguments=arguments):
+                malformed = ToolCallProposal(
+                    "call-malformed", "workspace_write_v1", arguments,
+                )
+                with self.assertRaises(ToolArgumentValidationError):
+                    snapshot.validate_arguments(malformed)
+
     def test_missing_required_extra_property_and_wrong_type_fail_closed(self):
         self.registry.register_tool(_registration())
         snapshot = self.registry.freeze()
