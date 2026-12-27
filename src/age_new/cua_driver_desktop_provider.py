@@ -619,7 +619,10 @@ class CuaDriverDesktopProvider:
                 _LABEL_SECRET.search(label) or _VALUE_SECRET.search(raw_value)
             )
             field_key = (role.strip().lower(), label.strip().casefold())
-            session_redacted = field_key in session.redacted_fields and field_key != reveal_field_key
+            session_redacted = (
+                any(redacted_label == field_key[1] for _, redacted_label in session.redacted_fields)
+                and field_key[1] != (reveal_field_key[1] if reveal_field_key is not None else None)
+            )
             value_redacted = sensitive or session_redacted
             value = "[REDACTED]" if value_redacted else raw_value
             actions = element.get("actions") if isinstance(element.get("actions"), list) else []
@@ -665,7 +668,10 @@ class CuaDriverDesktopProvider:
                     _LABEL_SECRET.search(label) or _VALUE_SECRET.search(raw_value)
                 )
                 field_key = (role.strip().lower(), label.strip().casefold())
-                session_redacted = field_key in session.redacted_fields and field_key != reveal_field_key
+                session_redacted = (
+                    any(redacted_label == field_key[1] for _, redacted_label in session.redacted_fields)
+                    and field_key[1] != (reveal_field_key[1] if reveal_field_key is not None else None)
+                )
                 value_redacted = sensitive or session_redacted
                 observations.append({
                     "role": role,
