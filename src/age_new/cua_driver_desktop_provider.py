@@ -113,7 +113,7 @@ class CuaDriverDesktopProvider:
         self._binary_path = Path(binary_path)
         self._expected_binary_sha256 = expected_binary_sha256
         self._sessions: dict[str, _DesktopSession] = {}
-        self._approved_processes: dict[int, tuple[str | None, str | None]] = {}
+        self._approved_processes: dict[int, tuple[str, str | None, float]] = {}
         self._closed = False
         self._runtime = None
         self._tempdir = tempfile.TemporaryDirectory(prefix="age-new-cua-bounded-")
@@ -154,7 +154,7 @@ class CuaDriverDesktopProvider:
         path = Path(value)
         if not path.is_file():
             raise ValueError("allowed executable path must identify an existing file")
-        return str(path.resolve(strict=True))
+        return os.path.normcase(str(path.resolve(strict=True)))
 
     @staticmethod
     def _validate_bundle_id(value: str) -> str:
