@@ -29,6 +29,9 @@ from age_new.model_registry import (
 )
 from age_new.cancellation import InferenceCancelled
 from age_new.provider_errors import ProviderFailure
+from age_new.openai_tool_history import (
+    chat_completion_history_messages, responses_api_history_items,
+)
 from age_new.token_usage import TokenUsageRecord, TokenUsageSource
 
 
@@ -237,19 +240,21 @@ class OpenAICompatibleProvider:
             raise UnsupportedProviderCapability("endpoint profile does not support tool calling")
         validate_vision_request(self.profile, descriptor, request)
         if self.profile.api is OpenAICompatibleAPI.CHAT_COMPLETIONS:
+            messages = [{
+                "role": "user",
+                "content": (
+                    [{"type": "text", "text": request.context.text}]
+                    + [{
+                        "type": "image_url",
+                        "image_url": {"url": image.data_url, "detail": image.detail},
+                    } for image in request.images]
+                    if request.images else request.context.text
+                ),
+            }]
+            messages.extend(chat_completion_history_messages(request.tool_history))
             body: dict[str, Any] = {
                 "model": descriptor.provider_model_ref,
-                "messages": [{
-                    "role": "user",
-                    "content": (
-                        [{"type": "text", "text": request.context.text}]
-                        + [{
-                            "type": "image_url",
-                            "image_url": {"url": image.data_url, "detail": image.detail},
-                        } for image in request.images]
-                        if request.images else request.context.text
-                    ),
-                }],
+                "messages": messages,
                 "max_tokens": request.max_output_tokens,
                 "stream": False,
             }
@@ -266,20 +271,25 @@ class OpenAICompatibleProvider:
                 } for tool in request.tools]
                 body["tool_choice"] = request.tool_choice
             return body
+        if request.images:
+            input_items = [{
+                "role": "user",
+                "content": (
+                    [{"type": "input_text", "text": request.context.text}]
+                    + [{
+                        "type": "input_image", "image_url": image.data_url, "detail": image.detail,
+                    } for image in request.images]
+                ),
+            }]
+        elif request.tool_history:
+            input_items = [{"role": "user", "content": request.context.text}]
+        else:
+            input_items = request.context.text
+        if isinstance(input_items, list):
+            input_items.extend(responses_api_history_items(request.tool_history))
         body = {
             "model": descriptor.provider_model_ref,
-            "input": (
-                [{
-                    "role": "user",
-                    "content": (
-                        [{"type": "input_text", "text": request.context.text}]
-                        + [{
-                            "type": "input_image", "image_url": image.data_url, "detail": image.detail,
-                        } for image in request.images]
-                    ),
-                }]
-                if request.images else request.context.text
-            ),
+            "input": input_items,
             "max_output_tokens": request.max_output_tokens,
             "stream": False,
         }
