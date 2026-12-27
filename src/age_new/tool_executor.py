@@ -18,6 +18,7 @@ from age_new.artifacts import ArtifactRef
 from age_new.domain.events import DomainEvent
 from age_new.domain.ids import LeaseId, OperationId, ResourceLeaseId
 from age_new.domain.resource_leases import ResourceAccessMode
+from age_new.domain.tasks import TaskState
 from age_new.model_registry import ToolCallProposal
 from age_new.persistence.artifact_catalog import ArtifactObjectState
 from age_new.persistence.database import SQLiteDatabase
@@ -202,7 +203,7 @@ class ToolExecutor:
                 or task_lease.task_id != task.contract.task_id
             ):
                 raise PermissionError("Task lease does not own the active Task attempt")
-            if task.state.value != "running":
+            if task.state is not TaskState.RUNNING:
                 raise PermissionError("tools may execute only for a running Task")
             if registration.capability not in task.contract.permissions:
                 raise PermissionError("tool capability is not declared by the Task contract")
