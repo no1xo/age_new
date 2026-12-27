@@ -891,7 +891,6 @@ class CuaDriverDesktopProvider:
                     cancelled=invocation.is_cancelled,
                     reveal_target_ref=target_ref if redact_target_value else None,
                 )
-                observed_change = after["snapshot_hash"] != fresh["snapshot_hash"]
                 if redact_target_value:
                     after_slot = next(
                         (item for item in after["payload"]["elements"] if item["target_ref"] == target_ref),
@@ -920,7 +919,6 @@ class CuaDriverDesktopProvider:
             "action": "press_key",
             "status": "dispatched",
             "driver_effect": "confirmed",
-            "observed_change": observed_change,
             "key": key,
             "modifiers": modifiers,
             "observation": observed,
