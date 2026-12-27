@@ -78,6 +78,8 @@ class MCPToolPolicy:
             raise MCPToolPolicyError("resource identity pointers must be 1-512 character JSON Pointers")
         if len(pointers) != len(set(pointers)):
             raise MCPToolPolicyError("resource identity pointers must be unique")
+        if any(re.search(r"~(?![01])", token) for pointer in pointers for token in pointer.split("/")):
+            raise MCPToolPolicyError("resource identity JSON Pointers contain invalid escape sequences")
         object.__setattr__(self, "resource_identity_pointers", pointers)
         if self.resource_scope_required:
             if self.resource_kind is None or not pointers:
@@ -229,7 +231,14 @@ class MCPToolProvider:
 
     def _require_pinned_discovery(self) -> None:
         current = self.runtime.get_discovered_tool(self.tool_name)
-        if current != self.discovered_tool:
+        if (
+            current is None
+            or current.name != self.discovered_tool.name
+            or current.title != self.discovered_tool.title
+            or current.description != self.discovered_tool.description
+            or current.input_schema_json != self.discovered_tool.input_schema_json
+            or current.output_schema_json != self.discovered_tool.output_schema_json
+        ):
             raise MCPToolSchemaChanged("MCP tool discovery changed; rebuild the ToolRegistry snapshot")
 
     def resource_id(self, arguments: Mapping[str, object]) -> ResourceId | None:
@@ -372,6 +381,8 @@ def build_mcp_tool_binding(
         "server_info": server_info,
         "server_protocol_version": runtime.protocol_version,
         "tool_name": discovered_tool.name,
+        "tool_title": discovered_tool.title,
+        "tool_description": discovered_tool.description,
         "input_schema_sha256": schema_digest,
         "output_schema_sha256": (
             hashlib.sha256(discovered_tool.output_schema_json.encode("utf-8")).hexdigest()
@@ -383,8 +394,9 @@ def build_mcp_tool_binding(
     provider_config_digest = hashlib.sha256(config_json.encode("utf-8")).hexdigest()
     provider_ref = f"mcp:{server_id}:{auth_context_ref}:{provider_config_digest[:16]}"
     slug = re.sub(r"[^A-Za-z0-9_-]+", "_", discovered_tool.name).strip("_-") or "tool"
-    definition_name = f"mcp_{server_id}_{slug}_{provider_config_digest[:8]}"
-    definition_name = definition_name[:64].rstrip("_-")
+    suffix = "_" + provider_config_digest[:8]
+    prefix = f"mcp_{server_id}_{slug}"[: 64 - len(suffix)].rstrip("_-")
+    definition_name = prefix + suffix
     definition = ToolDefinition.from_schema(definition_name, normalized_schema, description)
     provider = MCPToolProvider(
         runtime,
