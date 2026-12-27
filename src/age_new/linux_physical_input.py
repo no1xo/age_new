@@ -11,6 +11,8 @@ import threading
 import time
 from typing import Callable, Iterable
 
+from age_new.input_activity import InputActivitySnapshot, InputActivityState
+
 
 class LinuxEvdevPhysicalInputMonitor:
     """Observe physical Linux input devices without consuming their events.
