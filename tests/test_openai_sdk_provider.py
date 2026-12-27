@@ -8,6 +8,7 @@ from age_new.domain.ids import ModelId
 from age_new.model_registry import (
     InferenceDispatcher, InferenceRequest, InferenceStreamEventType, ModelCapability, ModelDescriptor,
     ModelModality, ModelRegistry, ProviderRegistry,
+    ToolCallProposal, ToolCallResult, ToolCallRound, ToolDefinition,
 )
 from age_new.openai_compatible_provider import (
     OpenAICompatibleAPI, OpenAICompatibleEndpointProfile,
