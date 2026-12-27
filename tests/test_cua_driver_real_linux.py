@@ -1,0 +1,174 @@
+"""Real bounded Cua Driver MCP E2E on Linux/X11 with an allowlist escape test."""
+from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
+from importlib.util import find_spec
+import os
+import platform
+import subprocess
+import time
+import unittest
+from types import SimpleNamespace
+
+from age_new.domain.ids import ExecutionSessionId
+from age_new.cua_driver_desktop_provider import CuaDriverDesktopProvider
+
+
+_GTK_FIXTURE = r'''
+import gi
+gi.require_version("Gtk", "3.0")
+from gi.repository import Gtk
+window = Gtk.Window(title="Age New CUA Fixture")
+window.set_default_size(360, 160)
+box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+label = Gtk.Label(label="Count: 0")
+button = Gtk.Button(label="Increment")
+state = {"count": 0}
+def increment(_button):
+    state["count"] += 1
+    label.set_text("Count: " + str(state["count"]))
+button.connect("clicked", increment)
+box.pack_start(label, True, True, 0)
+box.pack_start(button, True, True, 0)
+window.add(box)
+window.connect("destroy", Gtk.main_quit)
+window.show_all()
+Gtk.main()
+'''
+
+
+@unittest.skipUnless(
+    platform.system() == "Linux"
+    and find_spec("cua_driver") is not None
+    and find_spec("mcp") is not None
+    and bool(os.environ.get("DISPLAY"))
+    and os.environ.get("AGE_NEW_CUA_REAL_E2E") == "1",
+    "requires the pinned Cua Driver package and an X11/AT-SPI desktop",
+)
+class CuaDriverBoundedMcpLinuxTests(unittest.TestCase):
+    def test_bounded_mcp_inspects_and_clicks_only_the_approved_window(self):
+        app = subprocess.Popen(
+            ["/usr/bin/python3", "-c", _GTK_FIXTURE],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            env={**os.environ, "GTK_A11Y": "1"},
+        )
+        other = None
+        provider = CuaDriverDesktopProvider(
+            allowed_executables=("/usr/bin/python3",),
+            binary_path=os.environ["AGE_NEW_CUA_DRIVER_BINARY"],
+            action_timeout_seconds=20,
+        )
+        execution = ExecutionSessionId("cua-real-linux-e2e")
+        session_id = "b" * 32
+        try:
+            windows = []
+            deadline = time.monotonic() + 20
+            while time.monotonic() < deadline and app.poll() is None:
+                try:
+                    windows = provider.discover_windows(app.pid)
+                except Exception:
+                    windows = []
+                if any(item["title"] == "Age New CUA Fixture" for item in windows):
+                    break
+                time.sleep(0.25)
+            window = next(
+                (item for item in windows if item["title"] == "Age New CUA Fixture"),
+                None,
+            )
+            self.assertIsNotNone(window, "bounded CUA Driver did not discover the allowed GTK window")
+            provider.open_session(
+                execution, pid=app.pid, window_id=window["window_id"], session_id=session_id,
+            )
+            args = {"session_id": session_id}
+            before = provider.execute(
+                _invocation(provider, execution, "desktop_inspect_v1", args),
+                before_side_effect=lambda: None,
+                side_effect_guard=lambda: _guard(),
+            )
+            button = next(
+                (item for item in before["elements"] if item["label"] == "Increment"),
+                None,
+            )
+            self.assertIsNotNone(button, f"Increment button missing: {before['elements']}")
+            click_args = {
+                "session_id": session_id,
+                "expected_revision": before["revision"],
+                "expected_snapshot_hash": before["snapshot_hash"],
+                "target_ref": button["target_ref"],
+            }
+            result = provider.execute(
+                _invocation(provider, execution, "desktop_click_v1", click_args, before),
+                before_side_effect=lambda: None,
+                side_effect_guard=lambda: _guard(),
+            )
+            self.assertTrue(result["verified_change"], result)
+            self.assertTrue(
+                any("Count: 1" in item["label"] for item in result["observation"]["elements"]),
+                result["observation"]["elements"],
+            )
+
+            # The CUA manifest itself must refuse an otherwise valid window
+            # belonging to an executable that Age New did not authorize.
+            other = subprocess.Popen(
+                ["/usr/bin/xmessage", "-title", "Unapproved CUA Target", "must remain out of scope"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                env=os.environ.copy(),
+            )
+            other_windows = []
+            deadline = time.monotonic() + 10
+            while time.monotonic() < deadline:
+                listing = provider._runtime.call_tool(
+                    "list_windows", {"pid": other.pid, "on_screen_only": True},
+                    timeout_seconds=5,
+                )
+                if not listing.is_error:
+                    other_windows = listing.structured_content.get("windows", [])
+                if other_windows:
+                    break
+                time.sleep(0.2)
+            self.assertTrue(other_windows, "unapproved xmessage fixture window was not discoverable")
+            denied = provider._runtime.call_tool(
+                "get_window_state",
+                {
+                    "pid": other.pid,
+                    "window_id": other_windows[0]["window_id"],
+                    "include_accessibility_tree": True,
+                    "include_screenshot": False,
+                },
+                timeout_seconds=5,
+            )
+            self.assertTrue(denied.is_error, "CUA bounded manifest allowed an unapproved executable")
+        finally:
+            provider.close()
+            for process in (app, other):
+                if process is not None:
+                    process.terminate()
+                    try:
+                        process.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+                        process.wait(timeout=5)
+
+
+def _invocation(provider, execution, tool, arguments, observation=None):
+    return SimpleNamespace(
+        tool_name=tool,
+        arguments=arguments,
+        execution_session_id=str(execution),
+        resource_id=str(provider.resource_id(arguments)),
+        deadline_at=datetime.now(timezone.utc) + timedelta(seconds=20),
+        is_cancelled=lambda: False,
+        observation_id=observation["observation_id"] if observation else None,
+        observation_version=observation["revision"] if observation else None,
+        observed_at=datetime.fromisoformat(observation["observed_at"]) if observation else None,
+    )
+
+
+@contextmanager
+def _guard():
+    yield
+
+
+if __name__ == "__main__":
+    unittest.main()

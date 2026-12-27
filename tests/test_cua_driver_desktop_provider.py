@@ -1,0 +1,219 @@
+"""Deterministic tests for the locally constrained Cua Driver MCP adapter."""
+from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from types import SimpleNamespace
+import sys
+import unittest
+
+from age_new.domain.ids import ExecutionSessionId
+from age_new.domain.resource_leases import ResourceKind
+from age_new.cua_driver_desktop_provider import CuaDriverDesktopProvider
+from age_new.tool_registry import ToolRegistry
+
+
+REMOTE_SCHEMAS = {
+    "list_apps": {},
+    "list_windows": {"pid": {}, "on_screen_only": {}},
+    "get_window_state": {
+        key: {} for key in (
+            "pid", "window_id", "session", "include_accessibility_tree",
+            "include_screenshot", "max_elements", "max_depth", "max_dimension",
+            "max_image_dimension", "tree_format", "timeout_ms",
+        )
+    },
+    "click": {key: {} for key in (
+        "target", "delivery_mode", "element_token", "session", "button", "count",
+    )},
+    "start_session": {"session": {}},
+    "end_session": {"session": {}},
+}
+
+
+class _FakeRuntime:
+    def __init__(self, command, args, env):
+        self.command = command
+        self.args = args
+        self.env = env
+        self.calls = []
+        self.count = 0
+        self.snapshot_sequence = 0
+        self.closed = False
+        self.tools = [
+            SimpleNamespace(name=name, input_schema={"type": "object", "properties": props})
+            for name, props in REMOTE_SCHEMAS.items()
+        ]
+        self.manifest = Path(env["CUA_DRIVER_CAPABILITY_MANIFEST_FILE"]).read_text(encoding="utf-8")
+
+    def list_tools(self):
+        return self.tools
+
+    def call_tool(self, name, arguments, *, timeout_seconds=None, cancellation_check=None):
+        self.calls.append((name, dict(arguments)))
+        if cancellation_check is not None and cancellation_check():
+            raise InterruptedError("cancelled")
+        if name == "list_apps":
+            return SimpleNamespace(is_error=False, structured_content={"apps": [{
+                "pid": 1234, "name": "Fixture", "running": True,
+                "launch_path": str(Path(sys.executable).resolve()), "bundle_id": None,
+            }]})
+        if name == "list_windows":
+            return SimpleNamespace(is_error=False, structured_content={"windows": [{
+                "pid": 1234, "window_id": 7, "title": "Fixture",
+                "app_name": "Fixture", "is_on_screen": True,
+            }]})
+        if name in {"start_session", "end_session"}:
+            return SimpleNamespace(is_error=False, structured_content={"session": arguments.get("session")})
+        if name == "get_window_state":
+            self.snapshot_sequence += 1
+            elements = [
+                {
+                    "element_index": 0, "element_token": f"s1234abcd:{self.snapshot_sequence}",
+                    "label": "Increment", "role": "button", "value": "",
+                    "actions": ["click"], "enabled": True, "is_password": False,
+                },
+                {
+                    "element_index": 1, "element_token": None,
+                    "label": f"Count: {self.count}", "role": "text", "value": str(self.count),
+                    "actions": [], "enabled": True, "is_password": False,
+                },
+                {
+                    "element_index": 2, "element_token": None,
+                    "label": "Password", "role": "text", "value": "do-not-expose",
+                    "actions": [], "enabled": True, "is_password": True,
+                },
+            ]
+            return SimpleNamespace(is_error=False, structured_content={
+                "title": "Fixture", "elements": elements,
+                "elements_complete": True, "degraded": False, "truncated": False,
+            })
+        if name == "click":
+            self.assert_click_scope(arguments)
+            self.count += 1
+            return SimpleNamespace(is_error=False, structured_content={"effect": "confirmed"})
+        raise AssertionError("unexpected remote tool " + name)
+
+    @staticmethod
+    def assert_click_scope(arguments):
+        assert arguments["target"] == {"kind": "window", "pid": 1234, "window_id": 7}
+        assert arguments["delivery_mode"] == "background"
+        assert arguments["button"] == "left" and arguments["count"] == 1
+        assert "x" not in arguments and "y" not in arguments
+
+    def close(self):
+        self.closed = True
+
+
+class CuaDriverDesktopProviderTests(unittest.TestCase):
+    def setUp(self):
+        self.runtime_holder = {}
+        def factory(command, args, env):
+            runtime = _FakeRuntime(command, args, env)
+            self.runtime_holder["runtime"] = runtime
+            return runtime
+        self.provider = CuaDriverDesktopProvider(
+            allowed_executables=(sys.executable,),
+            runtime_factory=factory,
+            binary_path=sys.executable,
+        )
+        self.runtime = self.runtime_holder["runtime"]
+        self.execution = ExecutionSessionId("cua-provider-test-execution")
+
+    def tearDown(self):
+        self.provider.close()
+
+    def _invocation(self, tool, arguments, observation=None):
+        return SimpleNamespace(
+            tool_name=tool,
+            arguments=arguments,
+            execution_session_id=str(self.execution),
+            resource_id=str(self.provider.resource_id(arguments)),
+            deadline_at=datetime.now(timezone.utc) + timedelta(seconds=10),
+            is_cancelled=lambda: False,
+            observation_id=observation["observation_id"] if observation else None,
+            observation_version=observation["revision"] if observation else None,
+            observed_at=datetime.fromisoformat(observation["observed_at"]) if observation else None,
+        )
+
+    @contextmanager
+    def _guard(self, entered):
+        entered.append(True)
+        yield
+
+    def test_bounded_manifest_and_local_tool_allowlist(self):
+        self.assertEqual(self.runtime.args, ["mcp", "--direct", "--legacy-mcp", "--text-only"])
+        self.assertEqual(self.runtime.env["CUA_DRIVER_PERMISSION_MODE"], "bounded")
+        self.assertEqual(self.runtime.env["CUA_DRIVER_CAPABILITY_MANIFEST_APPROVED"], "1")
+        self.assertIn("desktop:\n    display: false", self.runtime.manifest)
+        self.assertIn("launch: false", self.runtime.manifest)
+        self.assertIn("terminate: deny", self.runtime.manifest)
+        self.assertIn("    - click\n", self.runtime.manifest)
+        self.assertNotIn("type_text", self.runtime.manifest)
+        self.assertNotIn("clipboard_read", self.runtime.manifest)
+        self.assertNotIn("launch_app", self.runtime.manifest)
+
+        registry = ToolRegistry()
+        self.provider.register_tools(registry)
+        snapshot = registry.freeze()
+        self.assertTrue(snapshot.resolve_tool("desktop_click_v1").requires_approval)
+        self.assertEqual(snapshot.resolve_tool("desktop_click_v1").resource_kind, ResourceKind.DESKTOP)
+        self.assertEqual(
+            {definition.name for definition in snapshot.definitions},
+            {"desktop_inspect_v1", "desktop_click_v1"},
+        )
+
+    def test_discovery_inspection_approved_click_and_independent_readback(self):
+        windows = self.provider.discover_windows(1234)
+        self.assertEqual(windows, [{"window_id": 7, "title": "Fixture", "app_name": "Fixture"}])
+        session_id = self.provider.open_session(
+            self.execution, pid=1234, window_id=7, session_id="a" * 32,
+        )
+        initial = self.provider.execute(
+            self._invocation("desktop_inspect_v1", {"session_id": session_id}),
+            before_side_effect=lambda: None,
+            side_effect_guard=lambda: self._guard([]),
+        )
+        password = next(item for item in initial["elements"] if item["label"] == "Password")
+        self.assertTrue(password["sensitive"])
+        self.assertEqual(password["value"], "[REDACTED]")
+        self.assertIsNone(password["target_ref"])
+
+        target = next(item for item in initial["elements"] if item["label"] == "Increment")
+        args = {
+            "session_id": session_id,
+            "expected_revision": initial["revision"],
+            "expected_snapshot_hash": initial["snapshot_hash"],
+            "target_ref": target["target_ref"],
+        }
+        entered = []
+        result = self.provider.execute(
+            self._invocation("desktop_click_v1", args, initial),
+            before_side_effect=lambda: None,
+            side_effect_guard=lambda: self._guard(entered),
+        )
+        self.assertEqual(entered, [True])
+        click = next(call for call in self.runtime.calls if call[0] == "click")
+        self.assertEqual(click[1]["element_token"], "s1234abcd:2")
+        self.assertTrue(result["verified_change"])
+        self.assertEqual(result["observation"]["revision"], 2)
+        self.assertTrue(any(item["label"] == "Count: 1" for item in result["observation"]["elements"]))
+
+        with self.assertRaisesRegex(RuntimeError, "trusted Task context"):
+            self.provider.execute(
+                self._invocation("desktop_click_v1", args, initial),
+                before_side_effect=lambda: self.fail("stale click reached side-effect boundary"),
+                side_effect_guard=lambda: self.fail("stale click entered guard"),
+            )
+        self.assertEqual(sum(name == "click" for name, _ in self.runtime.calls), 1)
+
+    def test_unapproved_process_and_pid_reuse_are_rejected(self):
+        self.provider._approved_processes[5678] = (str(Path(sys.executable).resolve()), None)
+        with self.assertRaises(PermissionError):
+            self.provider.open_session(self.execution, pid=5678, window_id=7)
+        self.provider._approved_processes[1234] = ("/different/application", None)
+        with self.assertRaisesRegex(PermissionError, "PID was reused"):
+            self.provider.open_session(self.execution, pid=1234, window_id=7)
+
+
+if __name__ == "__main__":
+    unittest.main()
