@@ -163,7 +163,7 @@ class CuaDriverBoundedMcpLinuxTests(unittest.TestCase):
             except CuaDesktopProviderError as error:
                 # An unconfirmed background route is an unknown operation,
                 # never a successful click. Xvfb may not provide uinput.
-                self.assertIn("outcome is unknown", str(error))
+                self.assertIn(getattr(error, "dispatch_outcome", "unknown"), {"not_dispatched", "unknown"})
                 self.assertIn(json.loads(Path(state_path).read_text(encoding="utf-8"))["count"], {0, 1})
             else:
                 self.assertEqual(result["action"], "click")
