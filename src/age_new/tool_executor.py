@@ -19,7 +19,7 @@ from age_new.domain.events import DomainEvent
 from age_new.domain.ids import LeaseId, OperationId, ResourceLeaseId
 from age_new.domain.resource_leases import ResourceAccessMode
 from age_new.domain.tasks import TaskState
-from age_new.model_registry import ToolCallProposal
+from age_new.model_registry import ToolCallProposal, ToolCallResult
 from age_new.persistence.artifact_catalog import ArtifactObjectState
 from age_new.persistence.database import SQLiteDatabase
 from age_new.persistence.operation_journal import (
@@ -126,6 +126,15 @@ class ToolExecutionResult:
     artifact: ArtifactRef
     result_ref: str
     replayed: bool = False
+
+    def as_model_result(self, tool_name: str) -> ToolCallResult:
+        if self.status is not OperationStatus.SUCCEEDED:
+            raise ValueError("only a completed successful tool result can be returned to the model")
+        output_json = json.dumps(
+            {"result": self.result, "result_ref": self.result_ref},
+            sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False,
+        )
+        return ToolCallResult(self.call_id, tool_name, output_json, self.result_ref)
 
 
 class ToolExecutor:
