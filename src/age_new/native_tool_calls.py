@@ -1,7 +1,7 @@
 """Bounded orchestration between model tool proposals and the durable ToolExecutor."""
 from __future__ import annotations
 
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from hashlib import sha256
 import json
 import re
