@@ -85,7 +85,7 @@ class PlaywrightBrowserProviderTests(unittest.TestCase):
         initial = self._invocation(
             session_id, execution_session_id,
             tool_name="browser_navigate_v1",
-            arguments={"session_id": str(session_id), "url": self.url},
+            arguments={"session_id": str(session_id), "url": self.url + "?token=fixture-secret"},
         )
         result = self.provider.execute(
             initial,
@@ -93,6 +93,8 @@ class PlaywrightBrowserProviderTests(unittest.TestCase):
             side_effect_guard=lambda: self._guard(lambda: None, entered),
         )
         self.assertEqual(result["origin"], self.origin)
+        self.assertNotIn("token", result["page_url"])
+        self.assertNotIn("fixture-secret", str(result))
         self.assertEqual(result["revision"], 1)
         self.assertTrue(any(slot["label"] == "Continue" for slot in result["slots"]))
         password = next(slot for slot in result["slots"] if slot["label"] == "Password")
