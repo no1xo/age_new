@@ -1,0 +1,128 @@
+"""Bounded orchestration between model tool proposals and the durable ToolExecutor."""
+from __future__ import annotations
+
+from dataclasses import replace
+from hashlib import sha256
+import re
+from typing import Callable
+
+from age_new.context_compiler import (
+    ContextCompilationRequest,
+    ContextCompiler,
+    TokenCounter,
+)
+from age_new.model_registry import (
+    InferenceRequest,
+    InferenceResponse,
+    ToolCallRound,
+)
+from age_new.tool_executor import ToolExecutionContext, ToolExecutionResult, ToolExecutor
+
+
+class NativeToolCallCoordinator:
+    """Executes one model-returned tool-call batch and prepares a budgeted follow-up."""
+
+    def __init__(
+        self,
+        executor: ToolExecutor,
+        context_compiler: ContextCompiler,
+        *,
+        max_calls_per_response: int = 8,
+    ) -> None:
+        if not isinstance(executor, ToolExecutor):
+            raise TypeError("executor must be ToolExecutor")
+        if not isinstance(context_compiler, ContextCompiler):
+            raise TypeError("context_compiler must be ContextCompiler")
+        if (
+            isinstance(max_calls_per_response, bool)
+            or not isinstance(max_calls_per_response, int)
+            or not 1 <= max_calls_per_response <= 32
+        ):
+            raise ValueError("max_calls_per_response must be between 1 and 32")
+        self.executor = executor
+        self.context_compiler = context_compiler
+        self.max_calls_per_response = max_calls_per_response
+
+    def execute_response(
+        self,
+        request: InferenceRequest,
+        response: InferenceResponse,
+        context_resolver: Callable[[object], ToolExecutionContext],
+    ) -> ToolCallRound | None:
+        """Execute only proposals from the exact inference request and registry snapshot."""
+        if not isinstance(request, InferenceRequest):
+            raise TypeError("request must be InferenceRequest")
+        if not isinstance(response, InferenceResponse):
+            raise TypeError("response must be InferenceResponse")
+        if not callable(context_resolver):
+            raise TypeError("context_resolver must be callable")
+        if response.request_ref != request.request_ref or response.model_id != request.model_id:
+            raise ValueError("tool-call response does not match its inference request")
+        if tuple(request.tools) != self.executor.snapshot.definitions:
+            raise ValueError("inference tool declarations do not match the pinned ToolRegistry snapshot")
+        if not response.tool_calls:
+            return None
+        if len(response.tool_calls) > self.max_calls_per_response:
+            raise ValueError("provider returned more tool calls than the coordinator limit")
+
+        results = []
+        for proposal in response.tool_calls:
+            registration = self.executor.snapshot.resolve_tool(proposal.name)
+            context = context_resolver(proposal)
+            if not isinstance(context, ToolExecutionContext):
+                raise TypeError("context_resolver must return trusted ToolExecutionContext values")
+            key_material = f"{request.request_ref}:{proposal.call_id}".encode("utf-8")
+            idempotency_key = "native-tool:" + sha256(key_material).hexdigest()
+            result: ToolExecutionResult = self.executor.execute(
+                proposal,
+                context,
+                idempotency_key=idempotency_key,
+            )
+            results.append(result.as_model_result(registration.definition.name))
+
+        return ToolCallRound(
+            assistant_text=response.output_text,
+            tool_calls=response.tool_calls,
+            tool_results=tuple(results),
+        )
+
+    def prepare_followup_request(
+        self,
+        request: InferenceRequest,
+        completed_round: ToolCallRound,
+        compilation_request: ContextCompilationRequest,
+        token_counter: TokenCounter,
+        *,
+        request_ref: str,
+        tool_choice: str = "auto",
+    ) -> InferenceRequest:
+        """Recompile context with supplemental protocol-history budget, without duplicating it in prompt text."""
+        if not isinstance(request, InferenceRequest):
+            raise TypeError("request must be InferenceRequest")
+        if not isinstance(completed_round, ToolCallRound):
+            raise TypeError("completed_round must be ToolCallRound")
+        if not isinstance(compilation_request, ContextCompilationRequest):
+            raise TypeError("compilation_request must be ContextCompilationRequest")
+        if not callable(getattr(token_counter, "count_tokens", None)):
+            raise TypeError("token_counter must implement count_tokens(text)")
+        if not isinstance(request_ref, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", request_ref):
+            raise ValueError("request_ref must contain 1-128 safe characters")
+        if request_ref == request.request_ref:
+            raise ValueError("follow-up inference request_ref must be new")
+        if tool_choice not in {"auto", "none", "required"}:
+            raise ValueError("tool_choice must be auto, none or required")
+
+        history = (*request.tool_history, completed_round)
+        supplemental = tuple(item.budget_text() for item in history)
+        next_compilation = replace(
+            compilation_request,
+            supplemental_input_texts=supplemental,
+        )
+        compiled = self.context_compiler.compile(next_compilation, token_counter)
+        return replace(
+            request,
+            request_ref=request_ref,
+            context=compiled,
+            tool_history=history,
+            tool_choice=tool_choice,
+        )
