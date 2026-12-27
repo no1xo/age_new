@@ -444,7 +444,7 @@ class CuaDriverDesktopProviderTests(unittest.TestCase):
             "expected_snapshot_hash": initial["snapshot_hash"],
             "target_ref": target["target_ref"],
             "key": "enter",
-            "modifiers": ["primary"],
+            "modifiers": ("primary",),
         }
         result = self.provider.execute(
             self._invocation("desktop_press_key_v1", args, initial),
