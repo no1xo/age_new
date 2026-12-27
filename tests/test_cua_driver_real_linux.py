@@ -38,11 +38,13 @@ Gtk.main()
 
 @unittest.skipUnless(
     platform.system() == "Linux"
-    and find_spec("cua_driver") is not None
     and find_spec("mcp") is not None
+    and bool(os.environ.get("AGE_NEW_CUA_DRIVER_BINARY"))
+    and os.path.isfile(os.environ.get("AGE_NEW_CUA_DRIVER_BINARY", ""))
+    and bool(os.environ.get("AGE_NEW_CUA_DRIVER_BINARY_SHA256"))
     and bool(os.environ.get("DISPLAY"))
     and os.environ.get("AGE_NEW_CUA_REAL_E2E") == "1",
-    "requires the pinned Cua Driver package and an X11/AT-SPI desktop",
+    "requires the pinned Cua Driver binary, MCP SDK and an X11/AT-SPI desktop",
 )
 class CuaDriverBoundedMcpLinuxTests(unittest.TestCase):
     def test_bounded_mcp_inspects_and_clicks_only_the_approved_window(self):
@@ -56,6 +58,7 @@ class CuaDriverBoundedMcpLinuxTests(unittest.TestCase):
         provider = CuaDriverDesktopProvider(
             allowed_executables=("/usr/bin/python3",),
             binary_path=os.environ["AGE_NEW_CUA_DRIVER_BINARY"],
+            expected_binary_sha256=os.environ["AGE_NEW_CUA_DRIVER_BINARY_SHA256"],
             action_timeout_seconds=20,
         )
         execution = ExecutionSessionId("cua-real-linux-e2e")
