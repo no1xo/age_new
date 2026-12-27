@@ -156,7 +156,7 @@ class CuaDriverDesktopProvider:
 
     @staticmethod
     def _validate_bundle_id(value: str) -> str:
-        if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9-]+(?:\\.[A-Za-z0-9-]+)+", value):
+        if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+", value):
             raise ValueError("allowed macOS bundle IDs must be reverse-domain identifiers")
         return value
 
