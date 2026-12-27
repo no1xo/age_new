@@ -874,8 +874,6 @@ class CuaDriverDesktopProviderTests(unittest.TestCase):
                 status=VerificationStatus.PASSED,
                 evidence_refs=(
                     f"operation:{inspect_result.operation_id}",
-                    inspect_result.result_ref,
-                    tool_result.result_ref,
                     click_evidence["evidence_ref"],
                 ),
                 verifier_id="cua-native-e2e-independent-verifier",
