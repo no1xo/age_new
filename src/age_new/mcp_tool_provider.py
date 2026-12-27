@@ -137,6 +137,10 @@ def _normalize_closed_schema(schema: Mapping[str, object]) -> dict:
         if depth > 64:
             raise MCPToolPolicyError("MCP input schema exceeds maximum nesting depth")
         if isinstance(node, Mapping):
+            if "x-mcp-header" in node:
+                raise MCPToolPolicyError(
+                    "MCP header-parameter annotations require a separate explicit transport policy"
+                )
             result = {str(key): walk(value, depth + 1) for key, value in node.items()}
             node_type = node.get("type")
             is_object = (
