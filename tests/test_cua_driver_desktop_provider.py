@@ -13,7 +13,9 @@ import tempfile
 import unittest
 
 from age_new.domain.ids import ExecutionSessionId
-from age_new.domain.resource_leases import ResourceKind
+from age_new.domain.resource_leases import CHROMIUM_BROWSER_RESOURCE_ID, ResourceKind
+from age_new.age_work_browser_provider import AgeWorkBrowserProvider
+from age_new.browser_command_broker import BrowserCommandBroker
 from age_new.cua_driver_desktop_provider import (
     CuaDesktopProviderError,
     CuaDriverDesktopProvider,
@@ -515,6 +517,32 @@ class CuaDriverDesktopProviderTests(unittest.TestCase):
             self.provider.resource_id({"session_id": first}),
             self.provider.resource_id({"session_id": second}),
         )
+        self.assertNotEqual(
+            self.provider.resource_id({"session_id": first}),
+            CHROMIUM_BROWSER_RESOURCE_ID,
+        )
+
+    def test_chromium_window_shares_exclusive_resource_with_age_work(self):
+        self.process_identity[:] = [
+            "/opt/google/chrome/chrome", "com.google.Chrome", 1234.5,
+        ]
+        self.provider.discover_windows(1234)
+        session_id = self.provider.open_session(
+            self.execution, pid=1234, window_id=7, session_id="c" * 32,
+        )
+        age_work = AgeWorkBrowserProvider(
+            BrowserCommandBroker(), allowed_origins=("https://example.test",),
+        )
+        self.assertEqual(
+            self.provider.resource_id({"session_id": session_id}),
+            age_work.resource_id({"tab_id": "chrome-tab-21"}),
+        )
+        self.assertEqual(
+            self.provider.resource_id({"session_id": session_id}),
+            CHROMIUM_BROWSER_RESOURCE_ID,
+        )
+        self.assertIs(self.provider.resource_kind, ResourceKind.DESKTOP)
+        self.assertIs(age_work.resource_kind, ResourceKind.DESKTOP)
 
     def test_provider_close_bounds_total_session_cleanup_and_closes_runtime(self):
         self.provider.discover_windows(1234)
