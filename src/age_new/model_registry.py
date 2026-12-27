@@ -483,6 +483,7 @@ class ModelProvider(Protocol):
     @property
     def capabilities(self) -> tuple[ModelCapability, ...]:
         """Endpoint/provider capabilities available to the routing layer."""
+        ...
 
     def generate(self, descriptor: ModelDescriptor, request: InferenceRequest) -> InferenceResponse:
         """Submit one inference request and return normalized provider usage."""
