@@ -21,10 +21,10 @@ from age_new.domain import (
 from age_new.domain.events import DomainEvent
 from age_new.domain.contexts import ContextAssembly
 from age_new.domain.graph import ScopeRef, ScopeType
-from age_new.domain.ids import ModelId, ResourceId
+from age_new.domain.ids import ModelId, OperationId, ResourceId
 from age_new.domain.resource_leases import ResourceAccessMode, ResourceKind
 from age_new.persistence import SQLiteDatabase
-from age_new.persistence.operation_journal import IdempotencyConflict
+from age_new.persistence.operation_journal import IdempotencyConflict, OperationStatus
 from age_new.policy_runtime import PolicyPrincipal, PolicyRules, PolicyRuntime
 from age_new.resource_lease_manager import ResourceLeaseManager, ResourceLeaseRequest
 from age_new.task_assignment import TaskAssignmentService
@@ -37,7 +37,7 @@ from age_new.tool_executor import (
 from age_new.model_registry import (
     InferenceDispatcher, InferenceRequest, InferenceResponse, ModelCapability,
     ModelDescriptor, ModelModality, ModelRegistry, ProviderRegistry,
-    ToolCallProposal, ToolDefinition,
+    ToolCallProposal, ToolCallResultStatus, ToolDefinition,
 )
 from age_new.native_tool_calls import NativeToolCallCoordinator
 from age_new.token_usage import TokenUsageRecord, TokenUsageSource
@@ -438,6 +438,50 @@ class ToolExecutorTests(unittest.TestCase):
                     followup, repeated_response, lambda _: context,
                 )
             self.assertEqual(provider.calls, 1)
+
+            failed_proposal = ToolCallProposal(
+                "call-native-tool-known-failure",
+                "workspace_write_v1",
+                '{"path":"result.txt","content":"known failure"}',
+            )
+            failed_response = InferenceResponse(
+                request_ref=followup.request_ref,
+                model_id=model_id,
+                provider_request_ref="provider-native-tool-3",
+                output_text="",
+                finish_reason="tool_calls",
+                usage=TokenUsageRecord(
+                    provider_ref="model-provider",
+                    model_ref="model-tool-model",
+                    request_ref=followup.request_ref,
+                    input_tokens=25,
+                    output_tokens=0,
+                    total_tokens=25,
+                    source=TokenUsageSource.PROVIDER_REPORTED,
+                    observed_at=now,
+                ),
+                received_at=now,
+                tool_calls=(failed_proposal,),
+            )
+
+            def fail_known_operation(*args, **kwargs):
+                raise ToolExecutionError(
+                    OperationId.new(), OperationStatus.FAILED, "PermissionError",
+                )
+
+            executor.execute = fail_known_operation
+            failed_round = coordinator.execute_response(
+                followup, failed_response, lambda _: context,
+            )
+            self.assertEqual(
+                failed_round.tool_results[0].status,
+                ToolCallResultStatus.FAILED,
+            )
+            self.assertEqual(
+                failed_round.tool_results[0].error_code,
+                "PermissionError",
+            )
+            self.assertIsNone(failed_round.tool_results[0].result_ref)
 
     def test_cancellation_before_provider_invocation_is_recorded_as_failed(self):
         with tempfile.TemporaryDirectory() as temporary:
