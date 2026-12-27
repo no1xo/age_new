@@ -394,7 +394,7 @@ class OpenAISDKHTTPIntegrationTests(unittest.TestCase):
             max_images=2, max_image_bytes=1024, max_total_image_bytes=2048,
         )
         response = OpenAISDKProvider("sdk-http-provider", profile).generate(model, request)
-        self.assertEqual(response.output_text, "Chat Completions answer")
+        self.assertEqual(response.output_text, "chat fixture answer")
         content = _FixtureHandler.requests[-1]["body"]["messages"][0]["content"]
         self.assertEqual(content[1]["type"], "image_url")
         self.assertTrue(content[1]["image_url"]["url"].startswith("data:image/png;base64,"))
@@ -407,7 +407,7 @@ class OpenAISDKHTTPIntegrationTests(unittest.TestCase):
             max_images=2, max_image_bytes=1024, max_total_image_bytes=2048,
         )
         response = OpenAISDKProvider("sdk-http-provider", profile).generate(model, request)
-        self.assertEqual(response.output_text, "Responses answer")
+        self.assertEqual(response.output_text, "responses fixture answer")
         content = _FixtureHandler.requests[-1]["body"]["input"][0]["content"]
         self.assertEqual(content[1]["type"], "input_image")
         self.assertTrue(content[1]["image_url"].startswith("data:image/png;base64,"))
