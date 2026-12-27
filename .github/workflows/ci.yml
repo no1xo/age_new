@@ -6,11 +6,16 @@ on:
   push:
     branches: [main, "integration/**"]
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
 jobs:
   unit-tests:
+    timeout-minutes: 30
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -67,8 +72,8 @@ jobs:
         run: python -m unittest discover -s tests -p "test_context_graph_stress.py" -v
 
   windows-raw-input-validation:
+    timeout-minutes: 15
     runs-on: windows-latest
-    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -97,8 +102,8 @@ jobs:
           '@ | python -
           
   macos-iohid-input-validation:
+    timeout-minutes: 15
     runs-on: macos-latest
-    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -135,6 +140,7 @@ jobs:
           PY
           
   openai-sdk-http-integration:
+    timeout-minutes: 15
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -149,6 +155,7 @@ jobs:
         run: python -m unittest tests.test_openai_sdk_http_integration -v
 
   structured-output-validation:
+    timeout-minutes: 10
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -163,6 +170,7 @@ jobs:
         run: python -m unittest tests.test_openai_structured_output -v
 
   tool-registry-validation:
+    timeout-minutes: 15
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -177,6 +185,7 @@ jobs:
         run: python -m unittest tests.test_tool_registry tests.test_tool_executor tests.test_context_compiler tests.test_model_registry tests.test_openai_compatible_provider tests.test_openai_sdk_provider -v
 
   inference-routing-validation:
+    timeout-minutes: 10
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -191,6 +200,7 @@ jobs:
         run: python -m unittest tests.test_inference_routing -v
 
   mcp-client-validation:
+    timeout-minutes: 10
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -205,6 +215,7 @@ jobs:
         run: python -m unittest tests.test_mcp_client_runtime -v
 
   mcp-tool-provider-validation:
+    timeout-minutes: 15
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -219,6 +230,7 @@ jobs:
         run: python -m unittest tests.test_mcp_client_runtime tests.test_mcp_tool_provider tests.test_tool_registry -v
 
   mcp-server-registry-validation:
+    timeout-minutes: 15
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -233,6 +245,7 @@ jobs:
         run: python -m unittest tests.test_mcp_client_runtime tests.test_mcp_tool_provider tests.test_mcp_server_registry tests.test_tool_registry -v
 
   provider-discovery-validation:
+    timeout-minutes: 10
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -247,6 +260,7 @@ jobs:
         run: python -m unittest tests.test_provider_discovery -v
 
   vision-input-validation:
+    timeout-minutes: 15
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -261,6 +275,7 @@ jobs:
         run: python -m unittest tests.test_artifact_access tests.test_inference_image_inputs tests.test_openai_vision -v
 
   age-work-bridge-integration:
+    timeout-minutes: 15
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -283,8 +298,8 @@ jobs:
         run: python -m unittest tests.test_age_work_bridge_integration -v
 
   playwright-browser-validation:
+    timeout-minutes: 25
     runs-on: ubuntu-latest
-    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -300,8 +315,8 @@ jobs:
         run: python -m unittest tests.test_playwright_browser_provider tests.test_playwright_tool_execution_e2e -v
 
   cua-driver-desktop-validation:
+    timeout-minutes: 30
     runs-on: ubuntu-latest
-    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: sigstore/cosign-installer@d58896d6a1865668819e1d91763c7751a165e159 # v3.9.2
@@ -348,6 +363,7 @@ jobs:
         run: dbus-run-session -- xvfb-run -a sh -c 'openbox >/dev/null 2>&1 & python -m unittest tests.test_cua_driver_desktop_provider tests.test_cua_driver_tool_execution_e2e tests.test_cua_driver_real_linux -v'
 
   docker-compose-validation:
+    timeout-minutes: 20
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
