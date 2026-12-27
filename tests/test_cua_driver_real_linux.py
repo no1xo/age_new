@@ -119,9 +119,14 @@ class CuaDriverBoundedMcpLinuxTests(unittest.TestCase):
                     process_executable = os.readlink(f"/proc/{app.pid}/exe")
                 except OSError as error:
                     process_executable = type(error).__name__ + ": " + str(error)
+                try:
+                    process_identity = provider._resolve_process_identity(app.pid)
+                except Exception as error:
+                    process_identity = type(error).__name__ + ": " + str(error)
                 self.fail(
                     "bounded CUA Driver did not discover the allowed GTK window; "
                     f"pid={app.pid}, returncode={app.poll()}, exe={process_executable}, "
+                    f"allowlist={provider.allowed_executables}, identity={process_identity}, "
                     f"apps={app_listing}, windows={raw_windows}"
                 )
             provider.open_session(
