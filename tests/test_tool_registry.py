@@ -1,3 +1,4 @@
+import importlib.util
 import unittest
 
 from age_new.model_registry import ToolCallProposal, ToolDefinition
@@ -57,6 +58,7 @@ def _registration(**overrides):
     return ToolRegistration(**values)
 
 
+@unittest.skipUnless(importlib.util.find_spec("jsonschema"), "install the optional tools extra")
 class ToolRegistryTests(unittest.TestCase):
     def setUp(self):
         self.registry = ToolRegistry()
