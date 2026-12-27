@@ -262,3 +262,8 @@ The integration no longer installs the PyPI wheel. It requires an explicit absol
 #### CUA desktop resource identity correction (PR in progress, 2026-12-27)
 
 The first adapter revision keyed the durable resource lease by logical CUA session ID. That allowed two independent Age New sessions to acquire different leases for the same physical PID/window pair. The correction changes the resource identity to a stable host-local `(pid, window_id)` target so all logical sessions for one native window contend for the same `DESKTOP` resource lease. A focused regression opens two independent CUA sessions against the same window and asserts identical resource identity. This closes the multi-session exclusion gap; end-to-end ToolExecutor coverage remains the next gate.
+
+
+#### CUA ToolExecutor vertical-slice E2E (PR in progress, 2026-12-27)
+
+Adds an end-to-end local-fixture test that registers the bounded CUA provider in ToolRegistry and executes an accessibility inspection plus approval-bound click through ToolExecutor, PolicyRuntime, shared/exclusive DESKTOP resource leases, fencing and OperationJournal. The initial inspection now enters the fenced resource guard as well; resource-scoped read operations must satisfy the same lease-publication contract as actions. The click continues to require a fresh observation, exact target reference and approval, then performs independent post-action accessibility readback. The real signed-binary Xvfb test remains a separate CI acceptance check.

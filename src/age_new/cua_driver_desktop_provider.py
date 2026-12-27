@@ -392,7 +392,12 @@ class CuaDriverDesktopProvider:
         if session.closed:
             raise CuaDesktopProviderError("desktop session is closed")
         if invocation.tool_name == "desktop_inspect_v1":
-            return self._observe(session)
+            # Resource-scoped reads must enter the same fenced guard as actions;
+            # ToolExecutor validates the lease and policy decision at this boundary.
+            with side_effect_guard():
+                if invocation.is_cancelled():
+                    raise InterruptedError("desktop inspection cancelled before read")
+                return self._observe(session)
         if invocation.tool_name == "desktop_click_v1":
             return self._click(invocation, session, side_effect_guard)
         raise ValueError("unsupported Cua Driver desktop tool")
