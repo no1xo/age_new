@@ -1,3 +1,4 @@
+from hashlib import sha256
 import importlib.util
 import unittest
 
@@ -25,7 +26,7 @@ class _Provider:
         self.execute_calls = 0
 
     def resource_id(self, arguments):
-        return ResourceId("workspace-file:" + __import__("hashlib").sha256(str(arguments["path"]).encode()).hexdigest())
+        return ResourceId("workspace-file:" + sha256(str(arguments["path"]).encode()).hexdigest())
 
     def execute(self, invocation, *, before_side_effect, side_effect_guard):
         self.execute_calls += 1
