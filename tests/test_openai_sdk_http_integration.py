@@ -14,8 +14,8 @@ from age_new.context_compiler import CompiledContext
 from age_new.domain.ids import ArtifactReferenceId, ModelId
 from age_new.model_registry import (
     InferenceRequest, InferenceStreamEventType, ModelCapability, ModelDescriptor, ModelModality,
-    ImageInput,
-    StructuredOutputSpec,
+    ImageInput, StructuredOutputSpec, ToolCallProposal, ToolCallResult,
+    ToolCallRound, ToolDefinition,
 )
 from age_new.openai_compatible_provider import (
     OpenAICompatibleAPI, OpenAICompatibleEndpointProfile,
@@ -95,7 +95,42 @@ class _FixtureHandler(BaseHTTPRequestHandler):
             self.wfile.write(encoded)
             return
 
-        if body.get("response_format", {}).get("type") == "json_schema":
+        if body.get("previous_response_id"):
+            payload = {
+                "id": "resp-tool-followup-fixture",
+                "object": "response",
+                "created_at": 1760000000,
+                "status": "completed",
+                "error": None,
+                "incomplete_details": None,
+                "model": "fixture-model",
+                "output": [{
+                    "id": "msg-tool-followup-fixture",
+                    "type": "message",
+                    "status": "completed",
+                    "role": "assistant",
+                    "content": [{
+                        "type": "output_text",
+                        "annotations": [],
+                        "text": "responses tool follow-up answer",
+                    }],
+                }],
+                "parallel_tool_calls": False,
+                "tool_choice": "auto",
+                "tools": [],
+                "top_p": 1.0,
+                "temperature": 1.0,
+                "truncation": "disabled",
+                "usage": {
+                    "input_tokens": 15,
+                    "input_tokens_details": {"cached_tokens": 0},
+                    "output_tokens": 6,
+                    "output_tokens_details": {"reasoning_tokens": 0},
+                    "total_tokens": 21,
+                },
+                "metadata": {},
+            }
+        elif body.get("response_format", {}).get("type") == "json_schema":
             structured_text = json.dumps({"answer": "sdk structured answer", "confidence": 0.91})
             payload = {
                 "id": "chatcmpl-structured-fixture",
@@ -360,6 +395,57 @@ class OpenAISDKHTTPIntegrationTests(unittest.TestCase):
             _FixtureHandler.requests[-1]["body"]["text"]["format"]["name"],
             "answer_result",
         )
+
+    def test_installed_sdk_responses_tool_result_followup_uses_previous_response_id(self):
+        model = replace(
+            self.model,
+            capabilities=(ModelCapability.TEXT_GENERATION, ModelCapability.TOOL_CALLING),
+        )
+        tool = ToolDefinition.from_schema(
+            "lookup", {
+                "type": "object", "properties": {"key": {"type": "string"}},
+                "required": ["key"], "additionalProperties": False,
+            },
+        )
+        proposal = ToolCallProposal(
+            "call-sdk-http-tool",
+            "lookup",
+            '{"key":"delta"}',
+            provider_item_ref="fc-sdk-http-item",
+        )
+        result_ref = "sha256:" + "e" * 64
+        result = ToolCallResult(
+            proposal.call_id,
+            proposal.name,
+            '{"result":{"value":11},"result_ref":"' + result_ref + '"}',
+            result_ref,
+        )
+        history = ToolCallRound(
+            "Calling lookup.", (proposal,), (result,),
+            provider_request_ref="resp-sdk-http-prior",
+        )
+        request = InferenceRequest(
+            "sdk-http-tool-followup",
+            model.model_id,
+            self.request.context,
+            128,
+            required_capabilities=(ModelCapability.TEXT_GENERATION, ModelCapability.TOOL_CALLING),
+            tools=(tool,),
+            tool_history=(history,),
+        )
+        profile = OpenAICompatibleEndpointProfile.from_base_url(
+            self.base_url,
+            OpenAICompatibleAPI.RESPONSES,
+            capabilities=(ModelCapability.TEXT_GENERATION, ModelCapability.TOOL_CALLING),
+            supports_previous_response_id=True,
+        )
+        response = OpenAISDKProvider("sdk-http-provider", profile).generate(model, request)
+        sent = _FixtureHandler.requests[-1]["body"]
+        self.assertEqual(sent["previous_response_id"], "resp-sdk-http-prior")
+        self.assertEqual(sent["input"][0]["type"], "function_call_output")
+        self.assertEqual(sent["input"][0]["call_id"], "call-sdk-http-tool")
+        self.assertIn(result_ref, sent["input"][0]["output"])
+        self.assertEqual(response.output_text, "responses tool follow-up answer")
 
     def _vision_model_and_request(self):
         image_bytes = b"\x89PNG\r\n\x1a\n" + b"SDK vision fixture"
