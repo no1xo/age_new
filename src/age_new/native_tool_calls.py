@@ -236,6 +236,8 @@ class NativeToolCallCoordinator:
         if tool_choice not in {"auto", "none", "required"}:
             raise ValueError("tool_choice must be auto, none or required")
 
+        if compilation_request.supplemental_input_texts:
+            raise ValueError("base compilation request must not contain unrelated supplemental input")
         if compilation_request.budget.reserved_output_tokens != request.max_output_tokens:
             raise ValueError("follow-up context must preserve the request output-token reserve")
         if compilation_request.budget.available_input_tokens != request.context.available_input_tokens:
