@@ -6,7 +6,7 @@ from age_new.domain.ids import ModelId
 from age_new.model_registry import (
     InferenceDispatcher, InferenceRequest, InferenceResponse,
     ModelCapability, ModelDescriptor, ModelModality, ModelRegistry,
-    ModelStatus, ProviderRegistry, ToolCallProposal,
+    ModelStatus, ProviderRegistry, ToolCallProposal, ToolCallResult, ToolCallRound, ToolDefinition,
 )
 from age_new.token_usage import TokenUsageRecord, TokenUsageSource
 
@@ -217,6 +217,50 @@ class ModelRegistryTests(unittest.TestCase):
                 InferenceRequest("request-1", self.model.model_id, self.context(), 20)
             )
 
+
+    def test_tool_call_round_requires_exact_call_result_correlation(self):
+        proposal = ToolCallProposal("call-round-1", "lookup", '{"key":"value"}')
+        result = ToolCallResult(
+            "call-round-1", "lookup",
+            '{"result":{"value":1},"result_ref":"sha256:' + "a" * 64 + '"}',
+            "sha256:" + "a" * 64,
+        )
+        round_item = ToolCallRound("Looking up the value.", (proposal,), (result,))
+        self.assertIn("call-round-1", round_item.budget_text())
+        self.assertIn("sha256:", round_item.budget_text())
+        with self.assertRaises(ValueError):
+            ToolCallRound(
+                "", (proposal,),
+                (ToolCallResult(
+                    "different-call", "lookup",
+                    '{"result":{},"result_ref":"sha256:' + "a" * 64 + '"}',
+                    "sha256:" + "a" * 64,
+                ),),
+            )
+
+    def test_inference_request_validates_tool_history_against_registered_declarations(self):
+        tool = ToolDefinition.from_schema(
+            "lookup", {"type": "object", "properties": {}, "additionalProperties": False},
+        )
+        proposal = ToolCallProposal("call-history-1", "lookup", "{}")
+        result = ToolCallResult(
+            "call-history-1", "lookup",
+            '{"result":{"ok":true},"result_ref":"sha256:' + "b" * 64 + '"}',
+            "sha256:" + "b" * 64,
+        )
+        history = ToolCallRound("", (proposal,), (result,))
+        request = InferenceRequest(
+            "request-history", self.model.model_id, self.context(), 20,
+            required_capabilities=(ModelCapability.TEXT_GENERATION, ModelCapability.TOOL_CALLING),
+            tools=(tool,), tool_history=(history,),
+        )
+        self.assertEqual(request.tool_history, (history,))
+        with self.assertRaises(ValueError):
+            InferenceRequest(
+                "request-history-2", self.model.model_id, self.context(), 20,
+                required_capabilities=(ModelCapability.TEXT_GENERATION,),
+                tools=(tool,), tool_history=(history,),
+            )
 
     def test_dispatcher_rejects_undeclared_tool_proposals_from_any_provider(self):
         registry = ModelRegistry()
