@@ -353,6 +353,25 @@ class ToolExecutorTests(unittest.TestCase):
                 provider_ref = "model-provider"
 
                 def generate(self, descriptor, inference_request):
+                    if inference_request.tool_history:
+                        return InferenceResponse(
+                            request_ref=inference_request.request_ref,
+                            model_id=model_id,
+                            provider_request_ref="provider-native-tool-2",
+                            output_text="The requested file was written successfully.",
+                            finish_reason="stop",
+                            usage=TokenUsageRecord(
+                                provider_ref="model-provider",
+                                model_ref="model-tool-model",
+                                request_ref=inference_request.request_ref,
+                                input_tokens=25,
+                                output_tokens=7,
+                                total_tokens=32,
+                                source=TokenUsageSource.PROVIDER_REPORTED,
+                                observed_at=now,
+                            ),
+                            received_at=now,
+                        )
                     return response
 
             models = ModelRegistry()
@@ -370,17 +389,6 @@ class ToolExecutorTests(unittest.TestCase):
             providers = ProviderRegistry()
             providers.register(_ModelProvider())
             dispatcher = InferenceDispatcher(models, providers)
-            coordinator = NativeToolCallCoordinator(executor, ContextCompiler())
-            dispatched, completed_round = coordinator.dispatch_and_execute(
-                dispatcher, request, lambda _: context,
-            )
-            self.assertIs(dispatched, response)
-            self.assertIsNotNone(completed_round)
-            self.assertEqual(completed_round.tool_results[0].call_id, proposal.call_id)
-            self.assertIn("sha256:", completed_round.tool_results[0].output_json)
-            self.assertEqual(provider.calls, 1)
-            self.assertEqual(provider.effects, 1)
-
             scope = ScopeRef(ScopeType.WORKSPACE, WorkspaceId("workspace-tool-executor"))
             assembly = ContextAssembly(
                 assembly_id=ContextAssemblyId("tool-round-assembly"),
@@ -399,21 +407,31 @@ class ToolExecutorTests(unittest.TestCase):
                     "Write the requested file.", required=True,
                 ),),
             )
-            followup = coordinator.prepare_followup_request(
+            coordinator = NativeToolCallCoordinator(executor, ContextCompiler())
+            run_result = coordinator.run(
+                dispatcher,
                 request,
-                completed_round,
                 compilation_request,
                 WordCounter(),
-                request_ref="inference-tool-round-2",
+                lambda _: context,
+                request_ref_factory=lambda _previous, _index: "inference-tool-round-2",
             )
+            completed_round = run_result.tool_rounds[0]
+            followup = run_result.final_request
+            self.assertEqual(run_result.final_response.output_text, "The requested file was written successfully.")
+            self.assertEqual(len(run_result.tool_rounds), 1)
+            self.assertEqual(completed_round.tool_results[0].call_id, proposal.call_id)
+            self.assertEqual(completed_round.provider_request_ref, "provider-native-tool-1")
+            self.assertIn("sha256:", completed_round.tool_results[0].output_json)
             self.assertEqual(len(followup.tool_history), 1)
             self.assertGreater(followup.context.supplemental_input_tokens, 0)
             self.assertNotIn(proposal.call_id, followup.context.text)
             self.assertEqual(provider.calls, 1)
+            self.assertEqual(provider.effects, 1)
             repeated_response = replace(
-                dispatched,
+                response,
                 request_ref=followup.request_ref,
-                usage=replace(dispatched.usage, request_ref=followup.request_ref),
+                usage=replace(response.usage, request_ref=followup.request_ref),
             )
             with self.assertRaisesRegex(ValueError, "reused a tool call ID"):
                 coordinator.execute_response(
