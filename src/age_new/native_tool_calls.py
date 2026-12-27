@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 from hashlib import sha256
+import json
 import re
 from typing import Callable
 
@@ -15,9 +16,14 @@ from age_new.model_registry import (
     InferenceDispatcher,
     InferenceRequest,
     InferenceResponse,
+    ToolCallResult,
+    ToolCallResultStatus,
     ToolCallRound,
 )
-from age_new.tool_executor import ToolExecutionContext, ToolExecutionResult, ToolExecutor
+from age_new.persistence.operation_journal import OperationStatus
+from age_new.tool_executor import (
+    ToolExecutionContext, ToolExecutionError, ToolExecutionResult, ToolExecutor,
+)
 
 
 class NativeToolCallCoordinator:
@@ -86,12 +92,36 @@ class NativeToolCallCoordinator:
                 raise TypeError("context_resolver must return trusted ToolExecutionContext values")
             key_material = f"{request.request_ref}:{proposal.call_id}".encode("utf-8")
             idempotency_key = "native-tool:" + sha256(key_material).hexdigest()
-            result: ToolExecutionResult = self.executor.execute(
-                proposal,
-                context,
-                idempotency_key=idempotency_key,
-            )
-            results.append(result.as_model_result(registration.definition.name))
+            try:
+                result: ToolExecutionResult = self.executor.execute(
+                    proposal,
+                    context,
+                    idempotency_key=idempotency_key,
+                )
+            except ToolExecutionError as error:
+                if error.status is not OperationStatus.FAILED:
+                    raise
+                error_code = error.error_code or "ToolOperationNotReplayable"
+                if error_code in {"InterruptedError", "TimeoutError"}:
+                    raise
+                output_json = json.dumps(
+                    {
+                        "status": "failed",
+                        "error_code": error_code,
+                        "operation_id": str(error.operation_id),
+                    },
+                    sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+                )
+                results.append(ToolCallResult(
+                    proposal.call_id,
+                    registration.definition.name,
+                    output_json,
+                    None,
+                    ToolCallResultStatus.FAILED,
+                    error_code,
+                ))
+            else:
+                results.append(result.as_model_result(registration.definition.name))
 
         return ToolCallRound(
             assistant_text=response.output_text,
