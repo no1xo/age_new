@@ -29,11 +29,11 @@ from age_new.domain.resource_leases import ResourceAccessMode, ResourceKind
 from age_new.model_registry import (
     InferenceDispatcher, InferenceRequest, InferenceResponse, ModelCapability,
     ModelDescriptor, ModelModality, ModelRegistry, ProviderRegistry,
-    ToolCallProposal, ToolCallResultStatus,
+    ToolCallProposal,
 )
 from age_new.native_tool_calls import NativeToolCallCoordinator
 from age_new.persistence import SQLiteDatabase
-from age_new.policy_runtime import PolicyPrincipal, PolicyRules, PolicyRuntime
+from age_new.policy_runtime import PolicyDenied, PolicyPrincipal, PolicyRules, PolicyRuntime
 from age_new.playwright_browser_provider import PlaywrightBrowserProvider
 from age_new.resource_lease_manager import ResourceLeaseManager, ResourceLeaseRequest
 from age_new.task_assignment import TaskAssignmentService
@@ -625,26 +625,24 @@ class NativeToolCallPlaywrightE2ETests(unittest.TestCase):
                     executor, ContextCompiler(), max_calls_per_response=1,
                     max_rounds=2, max_total_calls=2,
                 )
-                run = coordinator.run(
-                    dispatcher, request, compilation_request, counter,
-                    lambda _proposal: execution_context,
-                    request_ref_factory=lambda _previous, index: (
-                        f"native-playwright-failure-followup-{index}"
-                    ),
-                )
+                with self.assertRaises(PolicyDenied):
+                    coordinator.run(
+                        dispatcher, request, compilation_request, counter,
+                        lambda _proposal: execution_context,
+                        request_ref_factory=lambda _previous, index: (
+                            f"native-playwright-failure-followup-{index}"
+                        ),
+                    )
 
-                self.assertEqual(len(run.tool_rounds), 1)
-                failed_call = run.tool_rounds[0].tool_results[0]
-                self.assertEqual(failed_call.status, ToolCallResultStatus.FAILED)
-                self.assertEqual(len(model_provider.calls), 2)
+                # Authorization fails before an operation intent is persisted or
+                # the browser provider is invoked; no retry/follow-up is issued.
+                self.assertEqual(len(model_provider.calls), 1)
                 self.assertEqual(
                     browser._sessions[str(session_id)].page.url, "about:blank",
                 )
                 with database.transaction() as unit:
                     operations = unit.list_task_operations(task_id)
-                self.assertEqual(len(operations), 1)
-                self.assertEqual(operations[0].status.value, "failed")
-                self.assertTrue(operations[0].policy_decision_ref)
+                self.assertEqual(operations, ())
 
                 failed_at = datetime.now(timezone.utc)
                 with database.transaction() as unit:
