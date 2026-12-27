@@ -35,7 +35,7 @@ label.get_accessible().set_name("Count")
 input_entry = Gtk.Entry()
 input_entry.set_placeholder_text("Search")
 input_entry.get_accessible().set_name("Search")
-state = {"count": 0, "input": ""}
+state = {"count": 0, "input": "", "submitted": False}
 state_path = os.environ["AGE_NEW_CUA_FIXTURE_STATE"]
 def publish_state():
     with open(state_path, "w", encoding="utf-8") as stream:
@@ -47,7 +47,11 @@ def increment(_button):
 def input_changed(entry):
     state["input"] = entry.get_text()
     publish_state()
+def input_activated(_entry):
+    state["submitted"] = True
+    publish_state()
 input_entry.connect("changed", input_changed)
+input_entry.connect("activate", input_activated)
 button = Gtk.Button(label="Increment")
 button.connect("clicked", increment)
 box.pack_start(label, True, True, 0)
@@ -190,6 +194,28 @@ class CuaDriverBoundedMcpLinuxTests(unittest.TestCase):
                 if item["target_ref"] == editable[0]["target_ref"]
             )
             self.assertEqual(redacted["value"], "[REDACTED]")
+
+            key_arguments = {
+                "session_id": session_id,
+                "expected_revision": set_result["observation"]["revision"],
+                "expected_snapshot_hash": set_result["observation"]["snapshot_hash"],
+                "target_ref": redacted["target_ref"],
+                "key": "enter",
+                "modifiers": [],
+            }
+            key_result = provider.execute(
+                _invocation(
+                    provider, execution, "desktop_press_key_v1",
+                    key_arguments, set_result["observation"],
+                ),
+                before_side_effect=lambda: None,
+                side_effect_guard=_guard,
+            )
+            self.assertEqual(key_result["driver_effect"], "confirmed")
+            self.assertTrue(
+                json.loads(Path(state_path).read_text(encoding="utf-8"))["submitted"],
+                "the window-scoped virtual Enter key was not independently observed",
+            )
 
             other = subprocess.Popen(
                 ["/usr/bin/xmessage", "-title", "Unapproved CUA Target", "must remain out of scope"],
