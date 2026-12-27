@@ -33,7 +33,7 @@ from age_new.policy_runtime import (
 )
 from age_new.resource_lease_manager import ResourceLeaseManager
 from age_new.task_leases import TaskLeaseManager
-from age_new.tool_registry import ToolProvider, ToolRegistrySnapshot
+from age_new.tool_registry import ToolRegistrySnapshot
 
 
 class ToolExecutionError(RuntimeError):
@@ -64,6 +64,7 @@ class ToolExecutionContext:
     observation_id: str | None = None
     observation_version: int | None = None
     observed_at: datetime | None = None
+    cancellation_check: Callable[[], bool] = lambda: False
 
     def __post_init__(self) -> None:
         if not isinstance(self.principal, PolicyPrincipal):
@@ -92,6 +93,8 @@ class ToolExecutionContext:
             self.observed_at.tzinfo is None or self.observed_at.utcoffset() is None
         ):
             raise ValueError("observed_at must be timezone-aware")
+        if not callable(self.cancellation_check):
+            raise TypeError("cancellation_check must be callable")
 
 
 @dataclass(frozen=True, slots=True)
@@ -108,6 +111,7 @@ class ToolInvocation:
     agent_id: str
     resource_id: str | None
     deadline_at: datetime
+    is_cancelled: Callable[[], bool]
 
 
 @dataclass(frozen=True, slots=True)
@@ -187,7 +191,7 @@ class ToolExecutor:
         with self.database.transaction() as unit:
             durable_task = unit.get_task(task_lease.task_id)
             if durable_task is None:
-                raise ToolExecutionError(OperationId.new(), OperationStatus.FAILED)
+                raise KeyError("leased Task no longer exists")
             task = durable_task.task
             workspace_id = task.contract.workspace_id
             if (
@@ -312,13 +316,17 @@ class ToolExecutor:
             agent_id=str(task_lease.agent_id),
             resource_id=str(resource_id) if resource_id is not None else None,
             deadline_at=deadline_at,
+            is_cancelled=context.cancellation_check,
         )
         authorized = False
+        provider_invoked = False
         guard_entered = False
 
         def before_side_effect() -> None:
             nonlocal authorized
             current = self._now()
+            if context.cancellation_check():
+                raise InterruptedError("tool execution was cancelled")
             if current >= deadline_at:
                 raise TimeoutError("tool execution deadline expired before side effect")
             self.policy_runtime.revalidate(
@@ -358,6 +366,7 @@ class ToolExecutor:
 
         try:
             before_side_effect()
+            provider_invoked = True
             result = provider.execute(
                 invocation,
                 before_side_effect=before_side_effect,
@@ -367,6 +376,8 @@ class ToolExecutor:
                 raise RuntimeError("provider returned without entering the registered resource guard")
             if registration.side_effect and not (authorized and guard_entered):
                 raise RuntimeError("provider returned without policy authorization inside the resource guard")
+            if context.cancellation_check():
+                raise InterruptedError("tool execution was cancelled before result acceptance")
             if self._now() >= deadline_at:
                 raise TimeoutError("tool execution deadline expired before result acceptance")
             result_bytes = json.dumps(
@@ -424,7 +435,8 @@ class ToolExecutor:
         except Exception as error:
             status = (
                 OperationStatus.OUTCOME_UNKNOWN
-                if registration.side_effect else OperationStatus.FAILED
+                if registration.side_effect and provider_invoked
+                else OperationStatus.FAILED
             )
             try:
                 self._complete_failure(
