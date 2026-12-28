@@ -1,5 +1,8 @@
 import importlib.util
+from contextlib import suppress
+from pathlib import Path
 import sys
+import tempfile
 import unittest
 
 if importlib.util.find_spec("mcp"):
@@ -8,6 +11,7 @@ if importlib.util.find_spec("mcp"):
 from age_new.mcp_client_runtime import (
     MCPClientClosed,
     MCPClientRuntime,
+    MCPClientTransportError,
     MCPRequestTimeout,
 )
 
@@ -38,6 +42,38 @@ class MCPClientRuntimeTests(unittest.TestCase):
 
         with self.assertRaises(MCPClientClosed):
             runtime.list_tools()
+
+    def test_stdio_child_process_exit_during_tool_call_is_a_transport_failure(self):
+        from mcp.client.stdio import StdioServerParameters
+
+        fixture = Path(__file__).parent / "fixtures" / "mcp_crash_server.py"
+        with tempfile.TemporaryDirectory() as temporary:
+            runtime = MCPClientRuntime(
+                StdioServerParameters(
+                    command=sys.executable,
+                    args=["-u", str(fixture)],
+                    cwd=temporary,
+                ),
+                read_timeout_seconds=5,
+            )
+            try:
+                self.assertEqual([tool.name for tool in runtime.list_tools()], ["click"])
+                with self.assertRaises(MCPClientTransportError):
+                    runtime.call_tool(
+                        "click",
+                        {
+                            "target": {"kind": "window", "pid": 1234, "window_id": 7},
+                            "delivery_mode": "background",
+                            "element_token": "fixture-token",
+                            "session": "fixture-session",
+                            "button": "left",
+                            "count": 1,
+                        },
+                        timeout_seconds=5,
+                    )
+            finally:
+                with suppress(Exception):
+                    runtime.close()
 
     def test_remote_plain_http_and_url_credentials_are_rejected_before_connect(self):
         with self.assertRaisesRegex(ValueError, "must use HTTPS"):

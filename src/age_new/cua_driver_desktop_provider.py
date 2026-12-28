@@ -20,7 +20,9 @@ from uuid import uuid4
 
 from age_new.domain.ids import ExecutionSessionId, ResourceId
 from age_new.domain.resource_leases import CHROMIUM_BROWSER_RESOURCE_ID, ResourceKind
-from age_new.mcp_client_runtime import MCPClientClosed, MCPClientRuntime
+from age_new.mcp_client_runtime import (
+    MCPClientClosed, MCPClientRuntime, MCPClientTransportError,
+)
 from age_new.model_registry import ToolDefinition
 from age_new.tool_registry import ToolRegistration, ToolRegistry
 from age_new.tool_executor import ToolExecutionNotDispatched, ToolExecutionOutcomeUnknown
@@ -395,7 +397,10 @@ class CuaDriverDesktopProvider:
         """Fail the shared CUA runtime closed after an ambiguous transport failure."""
         try:
             return self._call(name, arguments, timeout=timeout, cancelled=cancelled)
-        except (MCPClientClosed, TimeoutError, InterruptedError, ConnectionError, OSError):
+        except (
+            MCPClientClosed, MCPClientTransportError, TimeoutError,
+            InterruptedError, ConnectionError, OSError,
+        ):
             # One stdio MCP process owns every logical desktop session. Once a
             # request may still be executing remotely, no session may issue a
             # follow-up action until a fresh provider/runtime is constructed.

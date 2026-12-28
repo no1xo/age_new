@@ -34,6 +34,10 @@ class MCPClientClosed(RuntimeError):
     """The MCP client runtime has already been closed."""
 
 
+class MCPClientTransportError(RuntimeError):
+    """The MCP transport ended without a definitive tool result."""
+
+
 class MCPRequestTimeout(TimeoutError):
     """A bounded MCP request timed out; a remote tool may still have executed."""
 
@@ -266,6 +270,14 @@ class MCPClientRuntime:
                     command.future.set_exception(
                         MCPRequestTimeout("MCP tool call timed out; remote outcome may be unknown")
                     )
+                elif isinstance(error, Exception):
+                    # A tool request that loses its stdio/HTTP transport has no
+                    # definitive result. Normalize SDK/AnyIO-specific exceptions
+                    # so execution providers can invalidate every session sharing
+                    # this client and preserve the side effect as outcome-unknown.
+                    command.future.set_exception(MCPClientTransportError(
+                        "MCP tool call ended without a definitive remote response"
+                    ))
                 else:
                     command.future.set_exception(error)
             else:
