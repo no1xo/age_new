@@ -71,13 +71,37 @@ class CoreRuntimeTests(unittest.TestCase):
             recovery=recovery,
             server_factory=server_factory,
         )
+        self.assertEqual(runtime.health(), {"status": "stopped"})
         self.assertIs(runtime.start(), server)
+        self.assertEqual(runtime.health(), {"status": "ready"})
         self.assertEqual([event[0] for event in events], [
             "journal", "database", "recovery", "server",
         ])
         database.initialize.assert_called_once()
         self.assertEqual(events[-1][2]["port"], 8766)
         self.assertEqual(events[-1][2]["workspace_id"].value, "workspace-test")
+        self.assertEqual(events[-1][2]["health_provider"](), {"status": "ready"})
+        runtime.close()
+        self.assertEqual(runtime.health(), {"status": "stopped"})
+
+    def test_health_reports_starting_during_server_composition(self):
+        server = Mock()
+
+        def server_factory(database, **kwargs):
+            self.assertEqual(kwargs["health_provider"](), {"status": "starting"})
+            return server
+
+        runtime = CoreRuntime(
+            self.config,
+            journal_factory=lambda path: object(),
+            database_factory=lambda path, **kwargs: Mock(),
+            recovery=lambda database: None,
+            server_factory=server_factory,
+        )
+        runtime.start()
+        self.assertEqual(runtime.health(), {"status": "ready"})
+        runtime.close()
+        self.assertEqual(runtime.health(), {"status": "stopped"})
 
     def test_recovery_failure_prevents_listener_construction(self):
         database = Mock()
@@ -91,6 +115,7 @@ class CoreRuntimeTests(unittest.TestCase):
         )
         with self.assertRaisesRegex(RuntimeError, "recovery failed"):
             runtime.start()
+        self.assertEqual(runtime.health(), {"status": "failed"})
         database.initialize.assert_called_once()
         server_factory.assert_not_called()
 

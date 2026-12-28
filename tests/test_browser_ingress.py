@@ -696,6 +696,58 @@ class BrowserObservationIngressTests(unittest.TestCase):
         recover.assert_called_once_with(database)
         create_server.assert_not_called()
 
+    def test_loopback_health_endpoint_reports_runtime_readiness_without_credentials(self):
+        server = create_browser_ingress_server(
+            self.database,
+            extension_id="a" * 32,
+            pairing_token="pairing-token-" + "b" * 48,
+            workspace_id=WorkspaceId("workspace-test"),
+            port=0,
+            health_provider=lambda: {"status": "ready"},
+        )
+        worker = threading.Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        try:
+            url = f"http://127.0.0.1:{server.server_address[1]}/health"
+            with urllib.request.urlopen(url, timeout=3) as response:
+                self.assertEqual(response.status, 200)
+                self.assertEqual(json.loads(response.read()), {"status": "ready"})
+                self.assertEqual(response.headers.get("Cache-Control"), "no-store")
+
+            spoofed = urllib.request.Request(url, headers={"Host": "example.com"})
+            with self.assertRaises(urllib.error.HTTPError) as forbidden:
+                urllib.request.urlopen(spoofed, timeout=3)
+            self.assertEqual(forbidden.exception.code, 403)
+        finally:
+            server.shutdown()
+            server.server_close()
+            worker.join(timeout=3)
+
+        unavailable_server = create_browser_ingress_server(
+            self.database,
+            extension_id="a" * 32,
+            pairing_token="pairing-token-" + "b" * 48,
+            workspace_id=WorkspaceId("workspace-test"),
+            port=0,
+            health_provider=lambda: {"status": "failed"},
+        )
+        unavailable_worker = threading.Thread(
+            target=unavailable_server.serve_forever, daemon=True,
+        )
+        unavailable_worker.start()
+        try:
+            unavailable_url = (
+                f"http://127.0.0.1:{unavailable_server.server_address[1]}/health"
+            )
+            with self.assertRaises(urllib.error.HTTPError) as error:
+                urllib.request.urlopen(unavailable_url, timeout=3)
+            self.assertEqual(error.exception.code, 503)
+            self.assertEqual(json.loads(error.exception.read()), {"status": "failed"})
+        finally:
+            unavailable_server.shutdown()
+            unavailable_server.server_close()
+            unavailable_worker.join(timeout=3)
+
     def test_loopback_http_ingress_persists_and_rebuilds_context_graph(self):
         server = create_browser_ingress_server(
             self.database,
