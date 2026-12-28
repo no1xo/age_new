@@ -331,8 +331,10 @@ class CuaDriverDesktopProvider:
                 )
 
     def _call(self, name: str, arguments: Mapping[str, object], *, timeout: float | None = None, cancelled=None) -> dict:
-        if self._runtime is None or self._closed or self._failed:
-            raise CuaDesktopProviderError("Cua Driver MCP runtime is unavailable")
+        if self._runtime is None or self._closed:
+            raise CuaDesktopProviderError("Cua Driver MCP runtime is closed")
+        if self._failed:
+            raise CuaDesktopProviderError("Cua Driver MCP runtime is unavailable after an ambiguous transport failure")
         result = self._runtime.call_tool(
             name,
             arguments,
@@ -445,8 +447,10 @@ class CuaDriverDesktopProvider:
         window_id: int,
         session_id: str | None = None,
     ) -> str:
-        if self._closed or self._failed:
-            raise CuaDesktopProviderError("desktop provider is unavailable")
+        if self._closed:
+            raise CuaDesktopProviderError("desktop provider is closed")
+        if self._failed:
+            raise CuaDesktopProviderError("desktop provider is unavailable after an ambiguous transport failure")
         if not isinstance(execution_session_id, ExecutionSessionId):
             raise TypeError("execution_session_id must be ExecutionSessionId")
         if isinstance(pid, bool) or not isinstance(pid, int) or pid < 1:
