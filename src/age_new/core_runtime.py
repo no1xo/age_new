@@ -1,0 +1,151 @@
+"""Application configuration, dependency composition, and process lifecycle."""
+from __future__ import annotations
+
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+import os
+from pathlib import Path
+from typing import Any, Callable
+
+from age_new.domain.ids import WorkspaceId
+from age_new.persistence import SQLiteDatabase, TombstoneJournal
+
+
+@dataclass(frozen=True, slots=True)
+class CoreRuntimeConfig:
+    """Validated process configuration; credentials are excluded from repr."""
+
+    database_path: Path
+    tombstone_journal_path: Path
+    extension_id: str
+    pairing_token: str = field(repr=False)
+    workspace_id: str
+    browser_bridge_port: int = 8766
+
+    @classmethod
+    def from_environment(
+        cls, environ: Mapping[str, str] | None = None,
+    ) -> "CoreRuntimeConfig":
+        values = os.environ if environ is None else environ
+        required = {
+            "AGE_NEW_DB_PATH": values.get("AGE_NEW_DB_PATH"),
+            "AGE_NEW_TOMBSTONE_JOURNAL_PATH": values.get("AGE_NEW_TOMBSTONE_JOURNAL_PATH"),
+            "AGE_NEW_EXTENSION_ID": values.get("AGE_NEW_EXTENSION_ID"),
+            "AGE_NEW_BROWSER_BRIDGE_TOKEN": values.get("AGE_NEW_BROWSER_BRIDGE_TOKEN"),
+            "AGE_NEW_WORKSPACE_ID": values.get("AGE_NEW_WORKSPACE_ID"),
+        }
+        if any(not value for value in required.values()):
+            raise SystemExit(
+                "AGE_NEW_DB_PATH, AGE_NEW_TOMBSTONE_JOURNAL_PATH, AGE_NEW_EXTENSION_ID, "
+                "AGE_NEW_BROWSER_BRIDGE_TOKEN, and AGE_NEW_WORKSPACE_ID must be configured"
+            )
+        try:
+            port = int(values.get("AGE_NEW_BROWSER_BRIDGE_PORT", "8766"))
+        except ValueError as error:
+            raise SystemExit("AGE_NEW_BROWSER_BRIDGE_PORT must be an integer") from error
+        if not 0 <= port <= 65535:
+            raise SystemExit("AGE_NEW_BROWSER_BRIDGE_PORT must be between 0 and 65535")
+        return cls(
+            database_path=Path(required["AGE_NEW_DB_PATH"]),
+            tombstone_journal_path=Path(required["AGE_NEW_TOMBSTONE_JOURNAL_PATH"]),
+            extension_id=required["AGE_NEW_EXTENSION_ID"],
+            pairing_token=required["AGE_NEW_BROWSER_BRIDGE_TOKEN"],
+            workspace_id=required["AGE_NEW_WORKSPACE_ID"],
+            browser_bridge_port=port,
+        )
+
+
+def _recover_context_graph(database: SQLiteDatabase) -> None:
+    """Complete Event Store-derived graph recovery before opening the listener."""
+    from age_new.browser_ingress import _recover_context_graph_before_serving
+
+    _recover_context_graph_before_serving(database)
+
+
+def _create_browser_ingress_server(
+    database: SQLiteDatabase, *, extension_id: str, pairing_token: str,
+    workspace_id: WorkspaceId, port: int,
+):
+    """Compose the current HTTP adapter without making it a runtime dependency."""
+    from age_new.browser_ingress import create_browser_ingress_server
+
+    return create_browser_ingress_server(
+        database,
+        extension_id=extension_id,
+        pairing_token=pairing_token,
+        workspace_id=workspace_id,
+        port=port,
+    )
+
+
+class CoreRuntime:
+    """Owns startup ordering, dependency wiring, serving, and shutdown."""
+
+    def __init__(
+        self,
+        config: CoreRuntimeConfig,
+        *,
+        database_factory: Callable[..., SQLiteDatabase] | None = None,
+        journal_factory: Callable[..., TombstoneJournal] | None = None,
+        recovery: Callable[[SQLiteDatabase], None] | None = None,
+        server_factory: Callable[..., Any] | None = None,
+    ) -> None:
+        self.config = config
+        self._database_factory = database_factory or SQLiteDatabase
+        self._journal_factory = journal_factory or TombstoneJournal
+        self._recovery = recovery or _recover_context_graph
+        self._server_factory = server_factory or _create_browser_ingress_server
+        self._server: Any | None = None
+
+    @classmethod
+    def from_environment(
+        cls, environ: Mapping[str, str] | None = None,
+    ) -> "CoreRuntime":
+        return cls(CoreRuntimeConfig.from_environment(environ))
+
+    def start(self):
+        """Initialize durable state and recover projections before binding HTTP."""
+        if self._server is not None:
+            raise RuntimeError("Core Runtime is already started")
+        journal = self._journal_factory(self.config.tombstone_journal_path)
+        database = self._database_factory(
+            self.config.database_path, tombstone_journal=journal,
+        )
+        # Journal replay is part of initialize(); graph recovery must follow it.
+        # A missing journal is never auto-created during ordinary service startup.
+        database.initialize()
+        self._recovery(database)
+        server = self._server_factory(
+            database,
+            extension_id=self.config.extension_id,
+            pairing_token=self.config.pairing_token,
+            workspace_id=WorkspaceId(self.config.workspace_id),
+            port=self.config.browser_bridge_port,
+        )
+        self._server = server
+        return server
+
+    def close(self) -> None:
+        """Close the listener once; durable stores use per-transaction connections."""
+        server, self._server = self._server, None
+        if server is not None:
+            server.server_close()
+
+    def serve_forever(self) -> None:
+        """Run the composed service and always close the listener on exit."""
+        server = self.start()
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            pass
+        finally:
+            self.close()
+
+
+def main() -> None:
+    """Load process configuration and run the application lifecycle."""
+    CoreRuntime.from_environment().serve_forever()
+
+
+if __name__ == "__main__":
+    main()
