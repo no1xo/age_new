@@ -546,6 +546,55 @@ class CuaDriverDesktopProviderTests(unittest.TestCase):
             )
         self.assertEqual(sum(name == "click" for name, _ in self.runtime.calls), 1)
 
+    def test_connection_disconnect_invalidates_all_desktop_sessions(self):
+        self.provider.discover_windows(1234)
+        first = self.provider.open_session(
+            self.execution, pid=1234, window_id=7, session_id="1" * 32,
+        )
+        second = self.provider.open_session(
+            self.execution, pid=1234, window_id=7, session_id="2" * 32,
+        )
+        initial = self.provider.execute(
+            self._invocation("desktop_inspect_v1", {"session_id": first}),
+            before_side_effect=lambda: None,
+            side_effect_guard=lambda: self._guard([]),
+        )
+        target = next(item for item in initial["elements"] if item["label"] == "Increment")
+        arguments = {
+            "session_id": first,
+            "expected_revision": initial["revision"],
+            "expected_snapshot_hash": initial["snapshot_hash"],
+            "target_ref": target["target_ref"],
+        }
+        self.runtime.next_results["click"] = ConnectionError(
+            "MCP transport disconnected; remote outcome may be unknown",
+        )
+        with self.assertRaises(ToolExecutionOutcomeUnknown) as raised:
+            self.provider.execute(
+                self._invocation("desktop_click_v1", arguments, initial),
+                before_side_effect=lambda: None,
+                side_effect_guard=lambda: self._guard([]),
+            )
+
+        self.assertEqual(raised.exception.error_code, "cua_click_dispatch_or_result_unknown")
+        self.assertTrue(self.provider._failed)
+        self.assertTrue(self.provider._sessions[first].closed)
+        self.assertTrue(self.provider._sessions[second].closed)
+        self.assertIsNone(self.provider._sessions[first].current)
+        self.assertIsNone(self.provider._sessions[second].current)
+        self.assertEqual(sum(name == "click" for name, _ in self.runtime.calls), 1)
+        with self.assertRaisesRegex(CuaDesktopProviderError, "desktop session is closed"):
+            self.provider.execute(
+                self._invocation("desktop_inspect_v1", {"session_id": second}),
+                before_side_effect=lambda: None,
+                side_effect_guard=lambda: self._guard([]),
+            )
+        with self.assertRaisesRegex(CuaDesktopProviderError, "desktop provider is unavailable"):
+            self.provider.open_session(
+                self.execution, pid=1234, window_id=7, session_id="3" * 32,
+            )
+        self.assertEqual(sum(name == "click" for name, _ in self.runtime.calls), 1)
+
     def test_window_scoped_press_key_maps_primary_and_rejects_exit_shortcuts(self):
         self.provider.discover_windows(1234)
         session_id = self.provider.open_session(
