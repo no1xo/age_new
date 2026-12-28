@@ -1013,46 +1013,10 @@ def _recover_context_graph_before_serving(database):
 
 
 def main() -> None:
-    """Run the standalone loopback ingress using explicit environment configuration."""
-    database_path = os.environ.get("AGE_NEW_DB_PATH")
-    tombstone_journal_path = os.environ.get("AGE_NEW_TOMBSTONE_JOURNAL_PATH")
-    extension_id = os.environ.get("AGE_NEW_EXTENSION_ID")
-    pairing_token = os.environ.get("AGE_NEW_BROWSER_BRIDGE_TOKEN")
-    workspace_id = os.environ.get("AGE_NEW_WORKSPACE_ID")
-    if (
-        not database_path or not tombstone_journal_path
-        or not extension_id or not pairing_token or not workspace_id
-    ):
-        raise SystemExit(
-            "AGE_NEW_DB_PATH, AGE_NEW_TOMBSTONE_JOURNAL_PATH, AGE_NEW_EXTENSION_ID, "
-            "AGE_NEW_BROWSER_BRIDGE_TOKEN, and AGE_NEW_WORKSPACE_ID must be configured"
-        )
-    try:
-        port = int(os.environ.get("AGE_NEW_BROWSER_BRIDGE_PORT", "8766"))
-    except ValueError as error:
-        raise SystemExit("AGE_NEW_BROWSER_BRIDGE_PORT must be an integer") from error
-    journal = TombstoneJournal(Path(tombstone_journal_path))
-    database = SQLiteDatabase(
-        Path(database_path), tombstone_journal=journal,
-    )
-    # Do not auto-create a missing journal here: a lost journal must fail closed.
-    database.initialize()
-    # Journal replay completes inside initialize(); graph recovery must follow it.
-    # A failed/incomplete rebuild prevents the service from accepting observations.
-    _recover_context_graph_before_serving(database)
-    server = create_browser_ingress_server(
-        database,
-        extension_id=extension_id,
-        pairing_token=pairing_token,
-        workspace_id=WorkspaceId(workspace_id),
-        port=port,
-    )
-    try:
-        server.serve_forever()
-    except KeyboardInterrupt:
-        pass
-    finally:
-        server.server_close()
+    """Backward-compatible adapter to the centralized application runtime."""
+    from age_new.core_runtime import main as run_core_runtime
+
+    run_core_runtime()
 
 
 if __name__ == "__main__":
