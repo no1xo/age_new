@@ -520,13 +520,14 @@ class CuaDriverDesktopProviderTests(unittest.TestCase):
         self.runtime.next_results["click"] = TimeoutError(
             "MCP tool call timed out; remote outcome may be unknown",
         )
-        with self.assertRaises(TimeoutError):
+        with self.assertRaises(ToolExecutionOutcomeUnknown) as raised:
             self.provider.execute(
                 self._invocation("desktop_click_v1", arguments, initial),
                 before_side_effect=lambda: None,
                 side_effect_guard=lambda: self._guard([]),
             )
 
+        self.assertEqual(raised.exception.error_code, "cua_click_dispatch_or_result_unknown")
         self.assertTrue(self.provider._failed)
         self.assertTrue(self.provider._sessions[first].closed)
         self.assertTrue(self.provider._sessions[second].closed)
