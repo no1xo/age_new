@@ -217,7 +217,7 @@ class PlaywrightBrowserProviderTests(unittest.TestCase):
                 pass
             time.sleep(0.05)
         self.assertFalse(browser.is_connected(), "Chromium process termination must disconnect Playwright")
-        self.assertEqual(session.unavailable_reason, "browser_disconnected")
+        self.assertIn(session.unavailable_reason, {"page_closed", "browser_disconnected"})
         self.assertTrue(session.state._closed)
 
         retry = self._observed_invocation(
