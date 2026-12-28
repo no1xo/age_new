@@ -184,18 +184,20 @@ class PlaywrightBrowserProviderTests(unittest.TestCase):
         )
         session = self.provider._sessions[str(session_id)]
         browser = self.provider._browser
-        executable = os.path.realpath(self.provider._playwright.chromium.executable_path)
         browser_pids = []
         for entry in os.scandir("/proc"):
             if not entry.name.isdigit():
                 continue
             pid = int(entry.name)
             try:
-                if os.path.realpath(f"/proc/{pid}/exe") != executable:
+                executable_name = os.path.basename(os.readlink(f"/proc/{pid}/exe")).lower()
+                if "chrome" not in executable_name and "chromium" not in executable_name:
                     continue
                 with open(f"/proc/{pid}/cmdline", "rb") as cmdline_file:
                     argv = tuple(part for part in cmdline_file.read().split(bytes([0])) if part)
                 if any(arg.startswith(b"--type=") for arg in argv):
+                    continue
+                if b"--remote-debugging-pipe" not in argv:
                     continue
                 if not any(arg.startswith(b"--user-data-dir=") for arg in argv):
                     continue
