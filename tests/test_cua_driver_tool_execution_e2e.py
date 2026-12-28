@@ -390,7 +390,7 @@ class CuaDriverToolExecutionE2ETests(unittest.TestCase):
 
                 def cancel_before_dispatch():
                     cancellation_checks["count"] += 1
-                    return cancellation_checks["count"] >= 3
+                    return cancellation_checks["count"] >= 5
 
                 cancel_context = ToolExecutionContext(
                     principal=principal,
