@@ -291,9 +291,9 @@ Wayland does not provide general arbitrary non-focused-window input. Its `libei`
 **Acceptance still required:** physical user keyboard/mouse activity must be exercised concurrently with an agent task on each supported OS; focus, foreground-window and physical-cursor preservation must be independently observed; agent-process termination must verify cleanup/reclamation without stealing or dropping the user's input. Linux/X11 fixture CI is evidence for that fixture path only, not a substitute for physical macOS/Windows or Wayland acceptance.
 
 
-#### Durable tool-operation envelope (implementation status to verify)
+#### Durable tool-operation envelope (implemented; reconciliation remains open)
 
-The canonical `tool.operation_prepared` event is being extended with a non-secret execution envelope: operation and idempotency identity, request hash, provider/configuration identity, capability/action, policy decision, exact resource and fencing lease, observation revision, and a hash of the approval reference. Raw arguments and approval tokens are deliberately excluded. This creates the durable provenance needed for future adapter-specific reconciliation; it does not itself reconcile, retry, or reopen an `OUTCOME_UNKNOWN` operation.
+The canonical `tool.operation_prepared` event carries a non-secret execution envelope alongside the durable operation record. `OperationExecutionEnvelope` verifies the event type, Task and operation identity, idempotency key, argument digest, policy decision reference, attempt binding and tool identity against the journal row. The CUA ToolExecutor E2E reads the envelope and asserts provider/configuration identity, capability/action, exact resource and fencing lease, observation revision, and a hash of the approval reference; raw arguments, approval tokens, target references, session IDs, field values and key values are excluded. This supplies durable provenance for adapter-specific reconciliation; it does not itself reconcile, retry, or reopen an `OUTCOME_UNKNOWN` operation.
 
 #### Bounded desktop keyboard input (implemented; CI contract coverage present)
 
