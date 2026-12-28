@@ -74,6 +74,20 @@ class ToolExecutionNotDispatched(RuntimeError):
         self.error_code = error_code
 
 
+class ToolExecutionOutcomeUnknown(RuntimeError):
+    """Provider cannot establish whether an external side effect completed."""
+
+    def __init__(self, error_code: str) -> None:
+        if (
+            not isinstance(error_code, str) or not error_code
+            or len(error_code) > 64 or not error_code.isascii()
+            or not error_code.isidentifier() or error_code != error_code.lower()
+        ):
+            raise ValueError("error_code must be a lowercase machine-readable identifier")
+        super().__init__(error_code)
+        self.error_code = error_code
+
+
 @dataclass(frozen=True, slots=True)
 class ToolExecutionContext:
     """Trusted server-side authority supplied by the Task execution runtime."""
@@ -609,7 +623,7 @@ class ToolExecutor:
             )
             error_code = (
                 error.error_code
-                if isinstance(error, ToolExecutionNotDispatched)
+                if isinstance(error, (ToolExecutionNotDispatched, ToolExecutionOutcomeUnknown))
                 else type(error).__name__
             )
             try:

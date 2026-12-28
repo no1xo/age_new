@@ -33,6 +33,7 @@ from age_new.tool_executor import (
     ToolExecutionContext,
     ToolExecutionError,
     ToolExecutionNotDispatched,
+    ToolExecutionOutcomeUnknown,
     ToolExecutor,
 )
 from age_new.model_registry import (
@@ -492,6 +493,50 @@ class ToolExecutorTests(unittest.TestCase):
                 operation = unit.get_operation(raised.exception.operation_id)
             self.assertEqual(operation.status.value, "failed")
 
+
+    def test_typed_unknown_outcome_is_durable_and_idempotency_never_retries(self):
+        class UnknownWriter(_WorkspaceWriter):
+            def execute(self, invocation, *, before_side_effect, side_effect_guard):
+                self.calls += 1
+                before_side_effect()
+                with side_effect_guard():
+                    self.effects += 1
+                    raise ToolExecutionOutcomeUnknown("browser_command_result_timeout")
+
+        with tempfile.TemporaryDirectory() as temporary:
+            provider = UnknownWriter()
+            executor, provider, context, database = self._runtime(
+                Path(temporary), provider,
+            )
+            proposal = ToolCallProposal(
+                "call-tool-unknown", "workspace_write_v1",
+                '{"path":"result.txt","content":"uncertain dispatch"}',
+            )
+            with self.assertRaises(ToolExecutionError) as raised:
+                executor.execute(
+                    proposal, context,
+                    idempotency_key="task-tool-call-unknown",
+                )
+            self.assertEqual(raised.exception.status.value, "outcome_unknown")
+            self.assertEqual(
+                raised.exception.error_code, "browser_command_result_timeout",
+            )
+            with database.transaction() as unit:
+                operation = unit.get_operation(raised.exception.operation_id)
+            self.assertEqual(operation.status.value, "outcome_unknown")
+            self.assertEqual(operation.error_code, "browser_command_result_timeout")
+            self.assertEqual(provider.calls, 1)
+            self.assertEqual(provider.effects, 1)
+
+            with self.assertRaises(ToolExecutionError) as replay:
+                executor.execute(
+                    proposal, context,
+                    idempotency_key="task-tool-call-unknown",
+                )
+            self.assertEqual(replay.exception.status.value, "outcome_unknown")
+            self.assertEqual(replay.exception.operation_id, raised.exception.operation_id)
+            self.assertEqual(provider.calls, 1)
+            self.assertEqual(provider.effects, 1)
 
     def test_provider_proven_not_dispatched_is_failed_not_outcome_unknown(self):
         class _NotDispatchedWriter(_WorkspaceWriter):
