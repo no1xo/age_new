@@ -681,22 +681,19 @@ class BrowserObservationIngressTests(unittest.TestCase):
             "AGE_NEW_WORKSPACE_ID": "workspace-test",
         }
         database = Mock()
-        rebuilder = Mock()
-        rebuilder.is_current.return_value = False
-        rebuilder.rebuild.side_effect = RuntimeError("projection replay failed")
 
         with (
             patch.dict(os.environ, environment, clear=False),
-            patch("age_new.browser_ingress.TombstoneJournal"),
-            patch("age_new.browser_ingress.SQLiteDatabase", return_value=database),
-            patch("age_new.browser_ingress.GraphProjectionRebuilder", return_value=rebuilder),
-            patch("age_new.browser_ingress.create_browser_ingress_server") as create_server,
+            patch("age_new.core_runtime.TombstoneJournal"),
+            patch("age_new.core_runtime.SQLiteDatabase", return_value=database),
+            patch("age_new.core_runtime._recover_context_graph", side_effect=RuntimeError("projection replay failed")) as recover,
+            patch("age_new.core_runtime._create_browser_ingress_server") as create_server,
         ):
             with self.assertRaisesRegex(RuntimeError, "projection replay failed"):
                 main()
 
         database.initialize.assert_called_once()
-        rebuilder.rebuild.assert_called_once()
+        recover.assert_called_once_with(database)
         create_server.assert_not_called()
 
     def test_loopback_http_ingress_persists_and_rebuilds_context_graph(self):

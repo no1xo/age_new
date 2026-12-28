@@ -8,6 +8,9 @@ version = "0.1.0"
 description = "Model-independent, event-driven agent operating system core"
 requires-python = ">=3.11"
 
+[project.scripts]
+age-new = "age_new.core_runtime:main"
+
 [project.optional-dependencies]
 tiktoken = ["tiktoken>=0.7,<1"]
 openai = ["openai>=1.66,<3"]

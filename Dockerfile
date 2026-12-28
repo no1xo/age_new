@@ -24,4 +24,4 @@ USER 10001:10001
 
 EXPOSE 8766
 
-CMD ["python", "-m", "age_new.browser_ingress"]
+CMD ["age-new"]
