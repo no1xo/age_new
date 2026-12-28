@@ -16,6 +16,7 @@ from types import SimpleNamespace
 
 from age_new.domain.ids import ExecutionSessionId
 from age_new.cua_driver_desktop_provider import CuaDriverDesktopProvider, CuaDesktopProviderError
+from age_new.tool_executor import ToolExecutionNotDispatched, ToolExecutionOutcomeUnknown
 
 
 _GTK_FIXTURE = r'''
@@ -159,7 +160,7 @@ class CuaDriverBoundedMcpLinuxTests(unittest.TestCase):
                     before_side_effect=lambda: None,
                     side_effect_guard=lambda: _guard(),
                 )
-            except CuaDesktopProviderError as error:
+            except (CuaDesktopProviderError, ToolExecutionNotDispatched, ToolExecutionOutcomeUnknown) as error:
                 # An unconfirmed background route is an unknown operation,
                 # never a successful click. Xvfb may not provide uinput.
                 self.assertIn(getattr(error, "dispatch_outcome", "unknown"), {"not_dispatched", "unknown"})
@@ -229,7 +230,7 @@ class CuaDriverBoundedMcpLinuxTests(unittest.TestCase):
                     before_side_effect=lambda: None,
                     side_effect_guard=_guard,
                 )
-            except CuaDesktopProviderError as error:
+            except (CuaDesktopProviderError, ToolExecutionNotDispatched, ToolExecutionOutcomeUnknown) as error:
                 # Unknown outcomes may already have crossed the dispatch
                 # boundary. Never retry; only accept the structured outcome.
                 self.assertIn(getattr(error, "dispatch_outcome", "unknown"), {"not_dispatched", "unknown"})
