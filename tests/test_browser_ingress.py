@@ -86,6 +86,27 @@ class BrowserObservationIngressTests(unittest.TestCase):
             authorization="Bearer " + "pairing-token-" + "b" * 48,
         )
 
+    def test_injected_agent_runtime_is_shared_and_database_scoped(self):
+        agent_runtime = AgentRuntime(self.database)
+        ingress = BrowserObservationIngress(
+            self.database,
+            extension_id="a" * 32,
+            pairing_token="pairing-token-" + "b" * 48,
+            workspace_id=WorkspaceId("workspace-test"),
+            agent_runtime=agent_runtime,
+        )
+        self.assertIs(ingress._agent_runtime, agent_runtime)
+
+        other_database = SQLiteDatabase(Path(self.temp_dir.name) / "other.sqlite3")
+        with self.assertRaisesRegex(ValueError, "must use the ingress database"):
+            BrowserObservationIngress(
+                other_database,
+                extension_id="a" * 32,
+                pairing_token="pairing-token-" + "b" * 48,
+                workspace_id=WorkspaceId("workspace-test"),
+                agent_runtime=agent_runtime,
+            )
+
     def test_authenticated_observation_is_durably_appended_with_redaction(self):
         observation = self.accept()
         self.assertEqual(observation.sequence, 1)
