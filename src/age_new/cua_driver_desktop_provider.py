@@ -20,7 +20,7 @@ from uuid import uuid4
 
 from age_new.domain.ids import ExecutionSessionId, ResourceId
 from age_new.domain.resource_leases import CHROMIUM_BROWSER_RESOURCE_ID, ResourceKind
-from age_new.mcp_client_runtime import MCPClientRuntime
+from age_new.mcp_client_runtime import MCPClientClosed, MCPClientRuntime
 from age_new.model_registry import ToolDefinition
 from age_new.tool_registry import ToolRegistration, ToolRegistry
 
@@ -164,6 +164,7 @@ class CuaDriverDesktopProvider:
         self._sessions: dict[str, _DesktopSession] = {}
         self._approved_processes: dict[int, tuple[str, str | None, float]] = {}
         self._closed = False
+        self._failed = False
         self._runtime = None
         self._tempdir = tempfile.TemporaryDirectory(prefix="age-new-cua-bounded-")
         self._manifest_path = Path(self._tempdir.name) / "capability-manifest.yaml"
@@ -330,8 +331,8 @@ class CuaDriverDesktopProvider:
                 )
 
     def _call(self, name: str, arguments: Mapping[str, object], *, timeout: float | None = None, cancelled=None) -> dict:
-        if self._runtime is None or self._closed:
-            raise CuaDesktopProviderError("Cua Driver MCP runtime is closed")
+        if self._runtime is None or self._closed or self._failed:
+            raise CuaDesktopProviderError("Cua Driver MCP runtime is unavailable")
         result = self._runtime.call_tool(
             name,
             arguments,
@@ -357,6 +358,20 @@ class CuaDriverDesktopProvider:
         if not isinstance(structured, Mapping):
             raise CuaDesktopProviderError("Cua Driver MCP tool did not return structured JSON: " + name)
         return dict(structured)
+
+    def _session_call(self, session: _DesktopSession, name: str, arguments: Mapping[str, object], *, timeout: float | None = None, cancelled=None) -> dict:
+        """Fail the shared CUA runtime closed after an ambiguous transport failure."""
+        try:
+            return self._call(name, arguments, timeout=timeout, cancelled=cancelled)
+        except (MCPClientClosed, TimeoutError, InterruptedError, ConnectionError, OSError):
+            # One stdio MCP process owns every logical desktop session. Once a
+            # request may still be executing remotely, no session may issue a
+            # follow-up action until a fresh provider/runtime is constructed.
+            self._failed = True
+            for active in self._sessions.values():
+                active.closed = True
+                active.current = None
+            raise
 
     @staticmethod
     def _bundle_id_for_executable(executable: str) -> str | None:
@@ -430,8 +445,8 @@ class CuaDriverDesktopProvider:
         window_id: int,
         session_id: str | None = None,
     ) -> str:
-        if self._closed:
-            raise CuaDesktopProviderError("desktop provider is closed")
+        if self._closed or self._failed:
+            raise CuaDesktopProviderError("desktop provider is unavailable")
         if not isinstance(execution_session_id, ExecutionSessionId):
             raise TypeError("execution_session_id must be ExecutionSessionId")
         if isinstance(pid, bool) or not isinstance(pid, int) or pid < 1:
@@ -499,7 +514,7 @@ class CuaDriverDesktopProvider:
                 # independently. Reserve the remaining shutdown path for closing
                 # the MCP runtime even when a remote end_session call stalls.
                 cleanup_deadline = time.monotonic() + self.action_timeout_seconds
-                for session in sessions:
+                for session in (() if self._failed else sessions):
                     remaining = cleanup_deadline - time.monotonic()
                     if remaining < 0.1:
                         break
@@ -644,7 +659,7 @@ class CuaDriverDesktopProvider:
         }
 
     def _capture(self, session: _DesktopSession, *, timeout: float | None = None, cancelled=None, reveal_target_ref: str | None = None) -> dict:
-        state = self._call("get_window_state", {
+        state = self._session_call(session, "get_window_state", {
             "pid": session.pid,
             "window_id": session.window_id,
             "session": session.driver_session,
@@ -787,8 +802,8 @@ class CuaDriverDesktopProvider:
         with side_effect_guard():
             if invocation.is_cancelled():
                 raise InterruptedError("desktop click cancelled before dispatch")
-            result = self._call(
-                "click", arguments,
+            result = self._session_call(
+                session, "click", arguments,
                 timeout=self._remaining(invocation),
                 cancelled=invocation.is_cancelled,
             )
@@ -843,8 +858,8 @@ class CuaDriverDesktopProvider:
             if invocation.is_cancelled():
                 raise InterruptedError("desktop value action cancelled before dispatch")
             try:
-                result = self._call(
-                    "set_value", arguments,
+                result = self._session_call(
+                    session, "set_value", arguments,
                     timeout=self._remaining(invocation),
                     cancelled=invocation.is_cancelled,
                 )
@@ -950,8 +965,8 @@ class CuaDriverDesktopProvider:
             if invocation.is_cancelled():
                 raise InterruptedError("desktop key action cancelled before dispatch")
             try:
-                result = self._call(
-                    "press_key", arguments,
+                result = self._session_call(
+                    session, "press_key", arguments,
                     timeout=self._remaining(invocation),
                     cancelled=invocation.is_cancelled,
                 )
