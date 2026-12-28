@@ -11,7 +11,9 @@ from age_new.browser_bridge import (
     BrowserObservation, BrowserObservationReason, BrowserOrigin, BrowserSessionId,
     BrowserSlot, BrowserSlotKind,
 )
-from age_new.browser_command_broker import AcceptedBrowserObservation, BrowserCommandBroker
+from age_new.browser_command_broker import (
+    AcceptedBrowserObservation, BrowserCommandBroker, BrowserCommandState,
+)
 from age_new.age_work_browser_provider import AgeWorkBrowserProvider
 from age_new.domain import (
     ContextId, ConversationId, ExecutionSessionId, LeaseId, ModelId,
@@ -19,7 +21,9 @@ from age_new.domain import (
 )
 from age_new.domain.ids import OperationId
 from age_new.domain.resource_leases import ResourceKind
-from age_new.tool_executor import ToolExecutionNotDispatched, ToolInvocation
+from age_new.tool_executor import (
+    ToolExecutionNotDispatched, ToolExecutionOutcomeUnknown, ToolInvocation,
+)
 from age_new.tool_registry import ToolRegistry
 
 
@@ -179,6 +183,53 @@ class AgeWorkBrowserProviderTests(unittest.TestCase):
                 side_effect_guard=lambda: self.fail("must not enter guard"),
             )
         self.assertEqual(raised.exception.error_code, "browser_target_not_actionable")
+
+    def test_claimed_command_timeout_remains_outcome_unknown(self):
+        class ClaimThenTimeoutBroker(BrowserCommandBroker):
+            def enqueue(self, request, accepted, authorize_dispatch):
+                super().enqueue(request, accepted, authorize_dispatch)
+                self.claimed = self.poll(
+                    tab_id=str(request.tab_id),
+                    browser_session_id=str(request.browser_session_id),
+                    page_id=str(request.page_id),
+                    sequence=request.expected_sequence,
+                    revision=request.expected_revision,
+                    snapshot_hash=request.expected_snapshot_hash,
+                    observation_event_id=request.observation_id,
+                    observation_source_id=accepted.observation_source_id,
+                    wait_seconds=0,
+                )
+                if self.claimed is None:
+                    raise AssertionError("fixture failed to claim command")
+
+        broker = ClaimThenTimeoutBroker()
+        broker.sync_context(self.source_id, "context-21", active=True)
+        broker.record_observation(self.accepted)
+        provider = AgeWorkBrowserProvider(
+            broker, allowed_origins=("https://example.test",),
+        )
+        invocation = replace(
+            self._invocation(),
+            deadline_at=datetime.now(timezone.utc) + timedelta(milliseconds=80),
+        )
+
+        @contextmanager
+        def guard():
+            yield
+
+        with self.assertRaises(ToolExecutionOutcomeUnknown) as raised:
+            provider.execute(
+                invocation,
+                before_side_effect=lambda: None,
+                side_effect_guard=guard,
+            )
+
+        self.assertEqual(raised.exception.error_code, "browser_command_result_timeout")
+        self.assertEqual(
+            broker.state_for(str(invocation.operation_id)),
+            BrowserCommandState.OUTCOME_UNKNOWN,
+        )
+        self.assertIsNotNone(broker.claimed)
 
     def test_missing_attachment_is_proven_not_dispatched(self):
         self.broker.detach_tab(
