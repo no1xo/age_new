@@ -21,7 +21,7 @@ from age_new.domain.graph import ScopeRef, ScopeType
 from age_new.domain.ids import ArtifactReferenceId
 from age_new.domain.resource_leases import ResourceAccessMode, ResourceKind
 from age_new.model_registry import ToolCallProposal
-from age_new.persistence import SQLiteDatabase
+from age_new.persistence import RecoveryDisposition, RecoveryPlanner, SQLiteDatabase
 from age_new.persistence.artifact_access import ArtifactReadService
 from age_new.persistence.artifact_catalog import ArtifactCatalog
 from age_new.policy_runtime import PolicyPrincipal, PolicyRules, PolicyRuntime
@@ -350,8 +350,14 @@ class PlaywrightToolExecutionE2ETests(unittest.TestCase):
                 )
                 original_observe = provider._observe
 
+                post_disconnect_state = {}
+
                 def lose_post_action_observation(_session):
-                    raise TimeoutError("simulated observation loss after the browser click")
+                    # The click has already changed the page. Simulate the browser
+                    # transport disconnect before independent post-action readback.
+                    post_disconnect_state["status"] = _session.page.locator("#status").inner_text()
+                    provider._on_browser_disconnected()
+                    raise TimeoutError("simulated browser disconnect after the browser click")
 
                 provider._observe = lose_post_action_observation
                 try:
@@ -364,10 +370,10 @@ class PlaywrightToolExecutionE2ETests(unittest.TestCase):
                 finally:
                     provider._observe = original_observe
                 self.assertEqual(unknown_result.exception.status.value, "outcome_unknown")
-                self.assertEqual(
-                    provider._sessions[str(session_id)].page.locator("#status").inner_text(),
-                    "unknown-clicked",
-                )
+                self.assertEqual(post_disconnect_state["status"], "unknown-clicked")
+                disconnected_session = provider._sessions[str(session_id)]
+                self.assertEqual(disconnected_session.unavailable_reason, "browser_disconnected")
+                self.assertTrue(disconnected_session.state._closed)
                 with self.assertRaises(ToolOperationNotReplayable):
                     executor.execute(
                         unknown_proposal,
@@ -381,6 +387,9 @@ class PlaywrightToolExecutionE2ETests(unittest.TestCase):
                 self.assertEqual(len(operations), 7)
                 self.assertEqual(sum(item.status.value == "succeeded" for item in operations), 6)
                 self.assertEqual(sum(item.status.value == "outcome_unknown" for item in operations), 1)
+                recovery = RecoveryPlanner().inspect(database, task_id)
+                self.assertEqual(recovery.disposition, RecoveryDisposition.RECONCILIATION_REQUIRED)
+                self.assertEqual(recovery.unresolved_operation_ids, (operations[-1].operation_id,))
                 self.assertTrue(all(item.policy_decision_ref for item in operations))
                 self.assertEqual(final_resource.lease.status.value, "active")
                 for result in (navigation, screenshot, downloaded, filled, clicked, submitted):
