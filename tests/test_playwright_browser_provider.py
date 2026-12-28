@@ -3,6 +3,10 @@ from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib.util import find_spec
+import os
+import signal
+import sys
+import time
 from threading import Thread
 from types import SimpleNamespace
 import unittest
@@ -164,6 +168,86 @@ class PlaywrightBrowserProviderTests(unittest.TestCase):
                 side_effect_guard=lambda: self.fail("unavailable session must not enter policy side-effect guard"),
             )
         self.assertEqual(session.unavailable_reason, "page_closed")
+
+    @unittest.skipUnless(sys.platform == "linux" and os.path.isdir("/proc"), "requires Linux procfs")
+    def test_os_killed_chromium_process_invalidates_sessions_and_requires_new_session(self):
+        tab = TabId("playwright-os-kill-tab")
+        execution = ExecutionSessionId("playwright-os-kill-execution")
+        session_id = self.provider.open_session(tab, execution)
+        self.provider.execute(
+            self._invocation(
+                session_id, execution, tool_name="browser_navigate_v1",
+                arguments={"session_id": str(session_id), "url": self.url},
+            ),
+            before_side_effect=lambda: None,
+            side_effect_guard=lambda: self._guard(lambda: None, []),
+        )
+        session = self.provider._sessions[str(session_id)]
+        browser = self.provider._browser
+        browser_pids = []
+        for entry in os.scandir("/proc"):
+            if not entry.name.isdigit():
+                continue
+            pid = int(entry.name)
+            try:
+                executable_name = os.path.basename(os.readlink(f"/proc/{pid}/exe")).lower()
+                if "chrome" not in executable_name and "chromium" not in executable_name:
+                    continue
+                with open(f"/proc/{pid}/cmdline", "rb") as cmdline_file:
+                    argv = tuple(part for part in cmdline_file.read().split(bytes([0])) if part)
+                if any(arg.startswith(b"--type=") for arg in argv):
+                    continue
+                if b"--remote-debugging-pipe" not in argv:
+                    continue
+                if not any(arg.startswith(b"--user-data-dir=") for arg in argv):
+                    continue
+                browser_pids.append(pid)
+            except (FileNotFoundError, PermissionError, ProcessLookupError):
+                continue
+
+        self.assertEqual(len(browser_pids), 1, "must identify exactly the provider's Chromium browser process")
+        os.kill(browser_pids[0], signal.SIGKILL)
+        deadline = time.monotonic() + 10
+        while browser.is_connected() and time.monotonic() < deadline:
+            try:
+                # Drive the sync Playwright dispatcher so the real browser-close
+                # notification is consumed after the OS process exits.
+                session.page.wait_for_timeout(50)
+            except Exception:
+                pass
+            time.sleep(0.05)
+        self.assertFalse(browser.is_connected(), "Chromium process termination must disconnect Playwright")
+        self.assertIn(session.unavailable_reason, {"page_closed", "browser_disconnected"})
+        self.assertTrue(session.state._closed)
+
+        retry = self._observed_invocation(
+            session_id, execution, tool_name="browser_click_v1",
+            arguments={"target_ref": "slot-4"},
+        )
+        with self.assertRaisesRegex(RuntimeError, "instead of replaying"):
+            self.provider.execute(
+                retry,
+                before_side_effect=lambda: self.fail("dead browser session must fail before side effect"),
+                side_effect_guard=lambda: self.fail("dead browser session must not enter side-effect guard"),
+            )
+
+        fresh_execution = ExecutionSessionId("playwright-os-kill-fresh-execution")
+        fresh_session_id = self.provider.open_session(
+            TabId("playwright-os-kill-fresh-tab"), fresh_execution,
+        )
+        self.assertNotEqual(fresh_session_id, session_id)
+        fresh_session = self.provider._sessions[str(fresh_session_id)]
+        self.assertIsNone(fresh_session.unavailable_reason)
+        observed = self.provider.execute(
+            self._invocation(
+                fresh_session_id, fresh_execution, tool_name="browser_navigate_v1",
+                arguments={"session_id": str(fresh_session_id), "url": self.url},
+            ),
+            before_side_effect=lambda: None,
+            side_effect_guard=lambda: self._guard(lambda: None, []),
+        )
+        self.assertEqual(observed["origin"], self.origin)
+        self.assertIsNone(fresh_session.unavailable_reason)
 
     def test_inspection_rejects_mismatched_trusted_task_observation(self):
         tab_id = TabId("playwright-mismatch-tab")
