@@ -1,8 +1,14 @@
 import unittest
 from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 from unittest.mock import Mock
 
+from age_new.agent_runtime import AgentRuntime
 from age_new.core_runtime import CoreRuntime, CoreRuntimeConfig
+from age_new.persistence import SQLiteDatabase
+from age_new.task_assignment import TaskAssignmentService
+from age_new.task_supervisor import TaskSupervisor, TaskSupervisorTransport
 
 
 class CoreRuntimeTests(unittest.TestCase):
@@ -83,6 +89,61 @@ class CoreRuntimeTests(unittest.TestCase):
         self.assertEqual(events[-1][2]["health_provider"](), {"status": "ready"})
         runtime.close()
         self.assertEqual(runtime.health(), {"status": "stopped"})
+
+    def test_runtime_composes_shared_agent_and_task_services_after_recovery(self):
+        with TemporaryDirectory() as temporary:
+            database = SQLiteDatabase(Path(temporary) / "runtime.sqlite3")
+            server = Mock()
+            observed = {}
+
+            def server_factory(value, **kwargs):
+                observed.update(kwargs)
+                self.assertIs(value, database)
+                return server
+
+            runtime = CoreRuntime(
+                self.config,
+                journal_factory=lambda path: object(),
+                database_factory=lambda path, **kwargs: database,
+                recovery=lambda value: None,
+                server_factory=server_factory,
+            )
+            with self.assertRaisesRegex(RuntimeError, "unavailable"):
+                _ = runtime.services
+
+            runtime.start()
+            services = runtime.services
+            self.assertIsInstance(services.agent_runtime, AgentRuntime)
+            self.assertIsInstance(services.task_assignment, TaskAssignmentService)
+            self.assertIsInstance(services.task_supervisor, TaskSupervisor)
+            self.assertIsInstance(services.supervisor_transport, TaskSupervisorTransport)
+            self.assertIs(services.agent_runtime.database, database)
+            self.assertIs(services.task_assignment.database, database)
+            self.assertIs(services.task_supervisor.database, database)
+            self.assertIs(services.supervisor_transport.supervisor, services.task_supervisor)
+            self.assertIs(observed["runtime_services"], services)
+            runtime.close()
+            with self.assertRaisesRegex(RuntimeError, "unavailable"):
+                _ = runtime.services
+
+    def test_runtime_composition_failure_prevents_listener_construction(self):
+        class DatabaseWithoutTransactions:
+            def initialize(self):
+                return None
+
+        database = DatabaseWithoutTransactions()
+        server_factory = Mock()
+        runtime = CoreRuntime(
+            self.config,
+            journal_factory=lambda path: object(),
+            database_factory=lambda path, **kwargs: database,
+            recovery=lambda value: None,
+            server_factory=server_factory,
+        )
+        with self.assertRaisesRegex(TypeError, "database must provide transaction"):
+            runtime.start()
+        self.assertEqual(runtime.health(), {"status": "failed"})
+        server_factory.assert_not_called()
 
     def test_health_reports_starting_during_server_composition(self):
         server = Mock()
