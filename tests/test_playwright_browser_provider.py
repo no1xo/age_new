@@ -194,7 +194,7 @@ class PlaywrightBrowserProviderTests(unittest.TestCase):
                 if os.path.realpath(f"/proc/{pid}/exe") != executable:
                     continue
                 with open(f"/proc/{pid}/cmdline", "rb") as cmdline_file:
-                    argv = tuple(part for part in cmdline_file.read().split(b"\\0") if part)
+                    argv = tuple(part for part in cmdline_file.read().split(bytes([0])) if part)
                 if any(arg.startswith(b"--type=") for arg in argv):
                     continue
                 if not any(arg.startswith(b"--user-data-dir=") for arg in argv):
