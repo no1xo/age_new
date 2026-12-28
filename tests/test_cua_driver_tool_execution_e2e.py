@@ -368,6 +368,70 @@ class CuaDriverToolExecutionE2ETests(unittest.TestCase):
                     1,
                 )
 
+                # Cancellation after the fresh pre-action observation but before dispatch
+                # is a definite no-op: the provider must not send a click and the
+                # failed operation must remain non-replayable.
+                latest = pressed.result["observation"]
+                cancel_target = next(
+                    item for item in latest["elements"] if item["label"] == "Increment"
+                )
+                cancel_arguments = {
+                    "session_id": session_id,
+                    "expected_revision": latest["revision"],
+                    "expected_snapshot_hash": latest["snapshot_hash"],
+                    "target_ref": cancel_target["target_ref"],
+                }
+                cancel_proposal = proposal(
+                    "cua-e2e-cancelled-click", "desktop_click_v1", cancel_arguments,
+                )
+                cancel_digest = snapshot.arguments_sha256(cancel_proposal)
+                approved_actions.add(("click", cancel_digest))
+                cancellation_checks = {"count": 0}
+
+                def cancel_before_dispatch():
+                    cancellation_checks["count"] += 1
+                    return cancellation_checks["count"] >= 7
+
+                cancel_context = ToolExecutionContext(
+                    principal=principal,
+                    task_lease_id=task_lease.lease_id,
+                    task_fencing_token=task_lease.fencing_token,
+                    resource_lease_id=write_lease.lease.lease_id,
+                    resource_fencing_token=write_lease.lease.fencing_token,
+                    approval_reference="test-approval:" + cancel_digest,
+                    observation_id=latest["observation_id"],
+                    observation_version=latest["revision"],
+                    observed_at=datetime.fromisoformat(latest["observed_at"]),
+                    cancellation_check=cancel_before_dispatch,
+                )
+                with self.assertRaises(ToolExecutionError) as cancelled_error:
+                    executor.execute(
+                        cancel_proposal,
+                        cancel_context,
+                        idempotency_key="cua-e2e-cancelled-click",
+                    )
+                self.assertEqual(cancelled_error.exception.status, OperationStatus.FAILED)
+                self.assertEqual(
+                    cancelled_error.exception.error_code,
+                    "cua_click_cancelled_before_dispatch",
+                )
+                self.assertEqual(
+                    sum(name == "click" for name, _ in runtime_holder["runtime"].calls),
+                    1,
+                    "cancelled click must not reach the CUA runtime",
+                )
+                with self.assertRaises(ToolOperationNotReplayable):
+                    executor.execute(
+                        cancel_proposal,
+                        cancel_context,
+                        idempotency_key="cua-e2e-cancelled-click",
+                    )
+                self.assertEqual(
+                    sum(name == "click" for name, _ in runtime_holder["runtime"].calls),
+                    1,
+                    "duplicate cancelled operation must not dispatch",
+                )
+
                 # A timed-out CUA click may have reached the desktop. The provider
                 # invalidates its shared MCP process sessions; ToolExecutor persists
                 # OUTCOME_UNKNOWN and duplicate delivery must not dispatch again.
@@ -445,10 +509,14 @@ class CuaDriverToolExecutionE2ETests(unittest.TestCase):
                         key: unit.get_operation_execution_envelope(operation.operation_id)
                         for key, operation in envelope_operations.items()
                     }
-                self.assertEqual(len(operations), 5)
+                self.assertEqual(len(operations), 6)
                 self.assertEqual(
                     sum(item.status is OperationStatus.SUCCEEDED for item in operations),
                     4,
+                )
+                self.assertEqual(
+                    sum(item.status is OperationStatus.FAILED for item in operations),
+                    1,
                 )
                 self.assertEqual(
                     sum(item.status is OperationStatus.OUTCOME_UNKNOWN for item in operations),
