@@ -11,6 +11,8 @@ import unittest
 
 from tests.test_cua_driver_desktop_provider import _FakeRuntime
 
+from age_new.mcp_client_runtime import MCPClientRuntime
+
 from age_new.agent_runtime import AgentRuntime
 from age_new.artifacts import LocalFilesystemArtifactStorage
 from age_new.domain import (
@@ -47,6 +49,58 @@ from age_new.tool_executor import (
 )
 from age_new.tool_registry import ToolRegistry
 from age_new.cua_driver_desktop_provider import CuaDriverDesktopProvider
+
+
+_CRASH_SUBPROCESS = object()
+
+
+class _CrashOnClickRuntime:
+    """Keep deterministic desktop setup, but route the ambiguous click to a real MCP child."""
+
+    def __init__(self, command, args, env):
+        self.fake = _FakeRuntime(command, args, env)
+        self.calls = self.fake.calls
+        self.next_results = self.fake.next_results
+        self.crash_runtime = None
+
+    def list_tools(self):
+        return self.fake.list_tools()
+
+    def call_tool(self, name, arguments, *, timeout_seconds=None, cancellation_check=None):
+        if name == "click" and self.next_results.get(name) is _CRASH_SUBPROCESS:
+            self.next_results.pop(name)
+            self.calls.append((name, dict(arguments)))
+            from mcp.client.stdio import StdioServerParameters
+
+            fixture = Path(__file__).parent / "fixtures" / "mcp_crash_server.py"
+            self.crash_runtime = MCPClientRuntime(
+                StdioServerParameters(
+                    command=sys.executable,
+                    args=["-u", str(fixture)],
+                ),
+                read_timeout_seconds=5,
+            )
+            self.crash_runtime.list_tools()
+            return self.crash_runtime.call_tool(
+                name,
+                arguments,
+                timeout_seconds=timeout_seconds,
+                cancellation_check=cancellation_check,
+            )
+        return self.fake.call_tool(
+            name,
+            arguments,
+            timeout_seconds=timeout_seconds,
+            cancellation_check=cancellation_check,
+        )
+
+    def close(self):
+        if self.crash_runtime is not None:
+            try:
+                self.crash_runtime.close()
+            except Exception:
+                pass
+        self.fake.close()
 
 
 class _WordCounter:
@@ -132,7 +186,7 @@ class CuaDriverToolExecutionE2ETests(unittest.TestCase):
             runtime_holder = {}
 
             def runtime_factory(command, args, env):
-                runtime = _FakeRuntime(command, args, env)
+                runtime = _CrashOnClickRuntime(command, args, env)
                 runtime_holder["runtime"] = runtime
                 return runtime
 
@@ -463,9 +517,7 @@ class CuaDriverToolExecutionE2ETests(unittest.TestCase):
                     observation_version=latest["revision"],
                     observed_at=datetime.fromisoformat(latest["observed_at"]),
                 )
-                runtime_holder["runtime"].next_results["click"] = TimeoutError(
-                    "MCP acknowledgement lost; remote click outcome is unknown",
-                )
+                runtime_holder["runtime"].next_results["click"] = _CRASH_SUBPROCESS
                 with self.assertRaises(ToolExecutionError) as unknown_error:
                     executor.execute(
                         ambiguous_proposal,
