@@ -913,9 +913,14 @@ class CuaDriverDesktopProvider:
                     "cua_set_value_readback_unavailable"
                 ) from None
             session.redacted_fields.add(field_key)
-            observed = self._observe(
-                session, timeout=self._remaining(invocation), cancelled=invocation.is_cancelled,
-            )
+            try:
+                observed = self._observe(
+                    session, timeout=self._remaining(invocation), cancelled=invocation.is_cancelled,
+                )
+            except Exception:
+                raise ToolExecutionOutcomeUnknown(
+                    "cua_set_value_readback_unavailable"
+                ) from None
             if not verified:
                 raise ToolExecutionOutcomeUnknown("cua_set_value_effect_not_verified")
         return {
