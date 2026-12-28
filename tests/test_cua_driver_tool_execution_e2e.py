@@ -30,6 +30,7 @@ from age_new.model_registry import (
 from age_new.native_tool_calls import NativeToolCallCoordinator
 from age_new.persistence import SQLiteDatabase
 from age_new.persistence.operation_journal import OperationStatus
+from age_new.persistence.recovery import RecoveryDisposition, RecoveryPlanner
 from age_new.policy_runtime import PolicyPrincipal, PolicyRules, PolicyRuntime
 from age_new.resource_lease_manager import ResourceLeaseManager, ResourceLeaseRequest
 from age_new.task_assignment import TaskAssignmentService
@@ -40,7 +41,10 @@ from age_new.context_compiler import (
     ContextSegment, TokenCount,
 )
 from age_new.token_usage import TokenUsageRecord, TokenUsageSource
-from age_new.tool_executor import ToolExecutionContext, ToolExecutor
+from age_new.tool_executor import (
+    ToolExecutionContext, ToolExecutionError, ToolExecutor,
+    ToolOperationNotReplayable,
+)
 from age_new.tool_registry import ToolRegistry
 from age_new.cua_driver_desktop_provider import CuaDriverDesktopProvider
 
@@ -53,7 +57,7 @@ class _WordCounter:
 @unittest.skipUnless(find_spec("jsonschema") is not None, "install the optional tools extra")
 @unittest.skipUnless(os.environ.get("AGE_NEW_RUN_TOOL_SCHEMA_TESTS") == "1", "run in the dedicated tools-extra CI job")
 class CuaDriverToolExecutionE2ETests(unittest.TestCase):
-    def test_inspect_and_approved_click_run_through_policy_fencing_and_journal(self):
+    def test_desktop_actions_and_ambiguous_transport_are_journaled_without_replay(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             database = SQLiteDatabase(root / "cua-tool-e2e.sqlite3")
@@ -364,6 +368,73 @@ class CuaDriverToolExecutionE2ETests(unittest.TestCase):
                     1,
                 )
 
+                # A timed-out CUA click may have reached the desktop. The provider
+                # invalidates its shared MCP process sessions; ToolExecutor persists
+                # OUTCOME_UNKNOWN and duplicate delivery must not dispatch again.
+                latest = pressed.result["observation"]
+                increment_target = next(
+                    item for item in latest["elements"] if item["label"] == "Increment"
+                )
+                ambiguous_arguments = {
+                    "session_id": session_id,
+                    "expected_revision": latest["revision"],
+                    "expected_snapshot_hash": latest["snapshot_hash"],
+                    "target_ref": increment_target["target_ref"],
+                }
+                ambiguous_proposal = proposal(
+                    "cua-e2e-ambiguous-click",
+                    "desktop_click_v1",
+                    ambiguous_arguments,
+                )
+                ambiguous_digest = snapshot.arguments_sha256(ambiguous_proposal)
+                approved_actions.add(("click", ambiguous_digest))
+                ambiguous_context = ToolExecutionContext(
+                    principal=principal,
+                    task_lease_id=task_lease.lease_id,
+                    task_fencing_token=task_lease.fencing_token,
+                    resource_lease_id=write_lease.lease.lease_id,
+                    resource_fencing_token=write_lease.lease.fencing_token,
+                    approval_reference="test-approval:" + ambiguous_digest,
+                    observation_id=latest["observation_id"],
+                    observation_version=latest["revision"],
+                    observed_at=datetime.fromisoformat(latest["observed_at"]),
+                )
+                runtime_holder["runtime"].next_results["click"] = TimeoutError(
+                    "MCP acknowledgement lost; remote click outcome is unknown",
+                )
+                with self.assertRaises(ToolExecutionError) as unknown_error:
+                    executor.execute(
+                        ambiguous_proposal,
+                        ambiguous_context,
+                        idempotency_key="cua-e2e-ambiguous-click",
+                    )
+                self.assertEqual(
+                    unknown_error.exception.status,
+                    OperationStatus.OUTCOME_UNKNOWN,
+                )
+                self.assertTrue(provider._failed)
+                self.assertTrue(provider._sessions[session_id].closed)
+                click_dispatches = sum(
+                    name == "click" for name, _ in runtime_holder["runtime"].calls
+                )
+                self.assertEqual(click_dispatches, 2)
+                with self.assertRaises(ToolOperationNotReplayable):
+                    executor.execute(
+                        ambiguous_proposal,
+                        ambiguous_context,
+                        idempotency_key="cua-e2e-ambiguous-click",
+                    )
+                self.assertEqual(
+                    sum(name == "click" for name, _ in runtime_holder["runtime"].calls),
+                    click_dispatches,
+                )
+                recovery_plan = RecoveryPlanner().inspect(database, task_id)
+                self.assertEqual(
+                    recovery_plan.disposition,
+                    RecoveryDisposition.RECONCILIATION_REQUIRED,
+                )
+                self.assertEqual(len(recovery_plan.unresolved_operation_ids), 1)
+
                 with database.transaction() as unit:
                     operations = unit.list_task_operations(task_id)
                     envelope_operations = {
@@ -374,8 +445,15 @@ class CuaDriverToolExecutionE2ETests(unittest.TestCase):
                         key: unit.get_operation_execution_envelope(operation.operation_id)
                         for key, operation in envelope_operations.items()
                     }
-                self.assertEqual(len(operations), 4)
-                self.assertTrue(all(item.status is OperationStatus.SUCCEEDED for item in operations))
+                self.assertEqual(len(operations), 5)
+                self.assertEqual(
+                    sum(item.status is OperationStatus.SUCCEEDED for item in operations),
+                    4,
+                )
+                self.assertEqual(
+                    sum(item.status is OperationStatus.OUTCOME_UNKNOWN for item in operations),
+                    1,
+                )
 
                 expected_envelopes = (
                     ("cua-e2e-click", "desktop_click_v1", "desktop.click", "click", click_digest, click_context),
