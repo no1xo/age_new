@@ -209,6 +209,12 @@ class PlaywrightBrowserProviderTests(unittest.TestCase):
         os.kill(browser_pids[0], signal.SIGKILL)
         deadline = time.monotonic() + 10
         while browser.is_connected() and time.monotonic() < deadline:
+            try:
+                # Drive the sync Playwright dispatcher so the real browser-close
+                # notification is consumed after the OS process exits.
+                session.page.wait_for_timeout(50)
+            except Exception:
+                pass
             time.sleep(0.05)
         self.assertFalse(browser.is_connected(), "Chromium process termination must disconnect Playwright")
         self.assertEqual(session.unavailable_reason, "browser_disconnected")
