@@ -23,6 +23,7 @@ from age_new.cua_driver_desktop_provider import (
     _VALUE_SECRET,
 )
 from age_new.tool_registry import ToolRegistry
+from age_new.tool_executor import ToolExecutionNotDispatched, ToolExecutionOutcomeUnknown
 
 
 REMOTE_SCHEMAS = {
@@ -60,6 +61,7 @@ class _FakeRuntime:
         self.snapshot_sequence = 0
         self.closed = False
         self.next_results = {}
+        self.fail_readback_after_click = False
         self.tools = [
             SimpleNamespace(name=name, input_schema={"type": "object", "properties": props})
             for name, props in REMOTE_SCHEMAS.items()
@@ -86,6 +88,8 @@ class _FakeRuntime:
         if name in {"start_session", "end_session"}:
             return SimpleNamespace(is_error=False, structured_content={"session": arguments.get("session")})
         if name == "get_window_state":
+            if self.fail_readback_after_click and self.count > 0:
+                raise RuntimeError("fixture_readback_unavailable_after_click")
             self.snapshot_sequence += 1
             elements = [
                 {
@@ -306,6 +310,66 @@ class CuaDriverDesktopProviderTests(unittest.TestCase):
             )
         self.assertEqual(sum(name == "click" for name, _ in self.runtime.calls), 1)
 
+    def test_click_readback_loss_after_dispatch_is_unknown_and_not_replayed(self):
+        self.provider.discover_windows(1234)
+        session_id = self.provider.open_session(
+            self.execution, pid=1234, window_id=7, session_id="b" * 32,
+        )
+        initial = self.provider.execute(
+            self._invocation("desktop_inspect_v1", {"session_id": session_id}),
+            before_side_effect=lambda: None,
+            side_effect_guard=lambda: self._guard([]),
+        )
+        target = next(item for item in initial["elements"] if item["label"] == "Increment")
+        self.runtime.fail_readback_after_click = True
+        args = {
+            "session_id": session_id,
+            "expected_revision": initial["revision"],
+            "expected_snapshot_hash": initial["snapshot_hash"],
+            "target_ref": target["target_ref"],
+        }
+        invocation = self._invocation("desktop_click_v1", args, initial)
+        with self.assertRaises(ToolExecutionOutcomeUnknown) as raised:
+            self.provider.execute(
+                invocation,
+                before_side_effect=lambda: self.fail("click dispatch guard owns preflight"),
+                side_effect_guard=lambda: self._guard([]),
+            )
+        self.assertEqual(raised.exception.error_code, "cua_click_readback_unavailable")
+        self.assertEqual(self.runtime.count, 1)
+        self.assertEqual(sum(name == "click" for name, _ in self.runtime.calls), 1)
+
+    def test_click_refusal_proves_not_dispatched(self):
+        self.provider.discover_windows(1234)
+        session_id = self.provider.open_session(
+            self.execution, pid=1234, window_id=7, session_id="c" * 32,
+        )
+        initial = self.provider.execute(
+            self._invocation("desktop_inspect_v1", {"session_id": session_id}),
+            before_side_effect=lambda: None,
+            side_effect_guard=lambda: self._guard([]),
+        )
+        target = next(item for item in initial["elements"] if item["label"] == "Increment")
+        self.runtime.next_results["click"] = SimpleNamespace(
+            is_error=True,
+            structured_content={"code": "background_unavailable", "effect": "refused"},
+        )
+        args = {
+            "session_id": session_id,
+            "expected_revision": initial["revision"],
+            "expected_snapshot_hash": initial["snapshot_hash"],
+            "target_ref": target["target_ref"],
+        }
+        with self.assertRaises(ToolExecutionNotDispatched) as raised:
+            self.provider.execute(
+                self._invocation("desktop_click_v1", args, initial),
+                before_side_effect=lambda: self.fail("refusal must not reach dispatch guard"),
+                side_effect_guard=lambda: self._guard([]),
+            )
+        self.assertEqual(raised.exception.error_code, "cua_click_refused_before_dispatch")
+        self.assertEqual(self.runtime.count, 0)
+        self.assertEqual(sum(name == "click" for name, _ in self.runtime.calls), 1)
+
     def test_structured_background_refusal_preserves_machine_readable_code(self):
         self.runtime.next_results["click"] = SimpleNamespace(
             is_error=True,
@@ -420,12 +484,13 @@ class CuaDriverDesktopProviderTests(unittest.TestCase):
             "target_ref": target["target_ref"],
             "value": value,
         }
-        with self.assertRaisesRegex(RuntimeError, "outcome is unknown"):
+        with self.assertRaises(ToolExecutionOutcomeUnknown) as raised:
             self.provider.execute(
                 self._invocation("desktop_set_value_v1", args, initial),
                 before_side_effect=lambda: None,
                 side_effect_guard=lambda: self._guard([]),
             )
+        self.assertEqual(raised.exception.error_code, "cua_set_value_effect_not_verified")
         self.assertEqual(sum(name == "set_value" for name, _ in self.runtime.calls), 1)
         current = self.provider._sessions[session_id].current
         field = next(item for item in current.payload["elements"] if item["label"] == "Search")
