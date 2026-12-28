@@ -23,7 +23,7 @@ from age_new.domain import (
 )
 from age_new.domain.resource_leases import CHROMIUM_BROWSER_RESOURCE_ID, ResourceKind
 from age_new.model_registry import ToolDefinition
-from age_new.tool_executor import ToolExecutionNotDispatched
+from age_new.tool_executor import ToolExecutionNotDispatched, ToolExecutionOutcomeUnknown
 from age_new.tool_registry import ToolRegistration, ToolRegistry
 
 
@@ -218,7 +218,7 @@ class AgeWorkBrowserProvider:
         except BrowserCommandNotDispatched as error:
             raise ToolExecutionNotDispatched(error.error_code) from None
         except BrowserCommandOutcomeUnknown as error:
-            raise RuntimeError(error.error_code) from None
+            raise ToolExecutionOutcomeUnknown(error.error_code) from None
 
         # Revalidate Task and resource fences before accepting returned evidence.
         with side_effect_guard():
