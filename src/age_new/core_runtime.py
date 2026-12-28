@@ -8,8 +8,11 @@ from pathlib import Path
 import threading
 from typing import Any, Callable
 
+from age_new.agent_runtime import AgentRuntime
 from age_new.domain.ids import WorkspaceId
 from age_new.persistence import SQLiteDatabase, TombstoneJournal
+from age_new.task_assignment import TaskAssignmentService
+from age_new.task_supervisor import TaskSupervisor, TaskSupervisorTransport
 
 
 @dataclass(frozen=True, slots=True)
@@ -56,6 +59,27 @@ class CoreRuntimeConfig:
         )
 
 
+@dataclass(frozen=True, slots=True)
+class CoreRuntimeServices:
+    """Shared application services composed over one initialized database."""
+
+    agent_runtime: AgentRuntime
+    task_assignment: TaskAssignmentService
+    task_supervisor: TaskSupervisor
+    supervisor_transport: TaskSupervisorTransport
+
+
+def _compose_runtime_services(database: SQLiteDatabase) -> CoreRuntimeServices:
+    """Wire existing Agent and Task services without starting background workers."""
+    supervisor = TaskSupervisor(database)
+    return CoreRuntimeServices(
+        agent_runtime=AgentRuntime(database),
+        task_assignment=TaskAssignmentService(database),
+        task_supervisor=supervisor,
+        supervisor_transport=TaskSupervisorTransport(supervisor),
+    )
+
+
 def _recover_context_graph(database: SQLiteDatabase) -> None:
     """Complete Event Store-derived graph recovery before opening the listener."""
     from age_new.browser_ingress import _recover_context_graph_before_serving
@@ -67,6 +91,7 @@ def _create_browser_ingress_server(
     database: SQLiteDatabase, *, extension_id: str, pairing_token: str,
     workspace_id: WorkspaceId, port: int,
     health_provider: Callable[[], Mapping[str, str]],
+    runtime_services: CoreRuntimeServices,
 ):
     """Compose the current HTTP adapter without making it a runtime dependency."""
     from age_new.browser_ingress import create_browser_ingress_server
@@ -78,6 +103,7 @@ def _create_browser_ingress_server(
         workspace_id=workspace_id,
         port=port,
         health_provider=health_provider,
+        agent_runtime=runtime_services.agent_runtime,
     )
 
 
@@ -99,6 +125,7 @@ class CoreRuntime:
         self._recovery = recovery or _recover_context_graph
         self._server_factory = server_factory or _create_browser_ingress_server
         self._server: Any | None = None
+        self._services: CoreRuntimeServices | None = None
         self._state = "stopped"
         self._state_lock = threading.Lock()
 
@@ -107,6 +134,14 @@ class CoreRuntime:
         cls, environ: Mapping[str, str] | None = None,
     ) -> "CoreRuntime":
         return cls(CoreRuntimeConfig.from_environment(environ))
+
+    @property
+    def services(self) -> CoreRuntimeServices:
+        """Return composed services only while the application is running."""
+        with self._state_lock:
+            if self._state != "ready" or self._services is None:
+                raise RuntimeError("Core Runtime services are unavailable before readiness or after shutdown")
+            return self._services
 
     def health(self) -> dict[str, str]:
         """Return lifecycle readiness only; this is not a dependency health probe."""
@@ -128,6 +163,7 @@ class CoreRuntime:
             # A missing journal is never auto-created during ordinary service startup.
             database.initialize()
             self._recovery(database)
+            services = _compose_runtime_services(database)
             server = self._server_factory(
                 database,
                 extension_id=self.config.extension_id,
@@ -135,13 +171,16 @@ class CoreRuntime:
                 workspace_id=WorkspaceId(self.config.workspace_id),
                 port=self.config.browser_bridge_port,
                 health_provider=self.health,
+                runtime_services=services,
             )
             with self._state_lock:
                 self._server = server
+                self._services = services
                 self._state = "ready"
             return server
         except BaseException:
             with self._state_lock:
+                self._services = None
                 self._state = "failed"
             raise
 
@@ -151,6 +190,7 @@ class CoreRuntime:
             if self._state == "starting":
                 raise RuntimeError("Core Runtime cannot close while startup is in progress")
             server, self._server = self._server, None
+            self._services = None
             if server is None:
                 if self._state != "failed":
                     self._state = "stopped"

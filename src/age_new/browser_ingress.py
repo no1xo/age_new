@@ -75,6 +75,7 @@ class BrowserObservationIngress:
         extension_id: str,
         pairing_token: str,
         workspace_id: WorkspaceId,
+        agent_runtime: AgentRuntime | None = None,
     ) -> None:
         if not isinstance(database, SQLiteDatabase):
             raise TypeError("database must be SQLiteDatabase")
@@ -84,7 +85,10 @@ class BrowserObservationIngress:
             raise ValueError("pairing_token must contain at least 32 characters")
         if not isinstance(workspace_id, WorkspaceId):
             raise TypeError("workspace_id must be an explicitly configured WorkspaceId")
+        if agent_runtime is not None and agent_runtime.database is not database:
+            raise ValueError("agent_runtime must use the ingress database")
         self._database = database
+        self._agent_runtime = agent_runtime or AgentRuntime(database)
         self._workspace_id = workspace_id
         self._origin = f"chrome-extension://{extension_id}"
         self._token = pairing_token.encode("utf-8")
@@ -221,7 +225,7 @@ class BrowserObservationIngress:
                     observation = replace(observation, context_id=observed_context_id)
                     context_provenance = "system_observed"
             if observation.conversation_id is not None:
-                AgentRuntime(self._database).ensure_primary_agent_in_unit(
+                self._agent_runtime.ensure_primary_agent_in_unit(
                     unit, self._workspace_id, observation.tab_id, observation.conversation_id,
                 )
             event = DomainEvent.now(
@@ -392,7 +396,7 @@ class BrowserObservationIngress:
             latest_payload = json.loads(latest["payload_json"])
             if latest_payload.get("browser_session_id") != session_id:
                 raise StaleBrowserObservation("tab close does not match the latest browser session")
-            suspended = AgentRuntime(self._database).suspend_tab_agents_in_unit(
+            suspended = self._agent_runtime.suspend_tab_agents_in_unit(
                 unit, self._workspace_id, tab_id,
             )
             close_event = DomainEvent.now(
@@ -788,6 +792,7 @@ def create_browser_ingress_server(
     command_broker: BrowserCommandBroker | None = None,
     port: int = 8766,
     health_provider: Callable[[], Mapping[str, str]] | None = None,
+    agent_runtime: AgentRuntime | None = None,
 ) -> ThreadingHTTPServer:
     """Create a loopback-only ingress; command routes require an injected broker."""
     if isinstance(port, bool) or not isinstance(port, int) or not 0 <= port <= 65535:
@@ -795,6 +800,7 @@ def create_browser_ingress_server(
     ingress = BrowserObservationIngress(
         database, extension_id=extension_id, pairing_token=pairing_token,
         workspace_id=workspace_id,
+        agent_runtime=agent_runtime,
     )
     allowed_host = ""
 
