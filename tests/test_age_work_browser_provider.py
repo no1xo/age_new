@@ -192,7 +192,7 @@ class AgeWorkBrowserProviderTests(unittest.TestCase):
                     tab_id=str(request.tab_id),
                     browser_session_id=str(request.browser_session_id),
                     page_id=str(request.page_id),
-                    sequence=request.expected_sequence,
+                    sequence=accepted.observation.sequence,
                     revision=request.expected_revision,
                     snapshot_hash=request.expected_snapshot_hash,
                     observation_event_id=request.observation_id,
