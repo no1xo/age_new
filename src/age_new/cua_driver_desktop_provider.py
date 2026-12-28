@@ -23,6 +23,7 @@ from age_new.domain.resource_leases import CHROMIUM_BROWSER_RESOURCE_ID, Resourc
 from age_new.mcp_client_runtime import MCPClientClosed, MCPClientRuntime
 from age_new.model_registry import ToolDefinition
 from age_new.tool_registry import ToolRegistration, ToolRegistry
+from age_new.tool_executor import ToolExecutionNotDispatched, ToolExecutionOutcomeUnknown
 
 
 _LABEL_SECRET = re.compile(
@@ -360,6 +361,35 @@ class CuaDriverDesktopProvider:
         if not isinstance(structured, Mapping):
             raise CuaDesktopProviderError("Cua Driver MCP tool did not return structured JSON: " + name)
         return dict(structured)
+
+    def _call_side_effect(
+        self,
+        session: _DesktopSession,
+        name: str,
+        arguments: Mapping[str, object],
+        *,
+        timeout: float | None,
+        cancelled,
+    ) -> dict:
+        """Preserve definite pre-dispatch refusals and fail closed on ambiguity."""
+        try:
+            return self._session_call(
+                session, name, arguments, timeout=timeout, cancelled=cancelled,
+            )
+        except CuaDriverRefusal as error:
+            if error.dispatch_outcome == "not_dispatched":
+                raise ToolExecutionNotDispatched(
+                    f"cua_{name}_refused_before_dispatch"
+                ) from None
+            raise ToolExecutionOutcomeUnknown(
+                f"cua_{name}_dispatch_outcome_unknown"
+            ) from None
+        except (ToolExecutionNotDispatched, ToolExecutionOutcomeUnknown):
+            raise
+        except Exception:
+            raise ToolExecutionOutcomeUnknown(
+                f"cua_{name}_dispatch_or_result_unknown"
+            ) from None
 
     def _session_call(self, session: _DesktopSession, name: str, arguments: Mapping[str, object], *, timeout: float | None = None, cancelled=None) -> dict:
         """Fail the shared CUA runtime closed after an ambiguous transport failure."""
@@ -805,21 +835,22 @@ class CuaDriverDesktopProvider:
         }
         with side_effect_guard():
             if invocation.is_cancelled():
-                raise InterruptedError("desktop click cancelled before dispatch")
-            result = self._session_call(
+                raise ToolExecutionNotDispatched("cua_click_cancelled_before_dispatch")
+            result = self._call_side_effect(
                 session, "click", arguments,
                 timeout=self._remaining(invocation),
                 cancelled=invocation.is_cancelled,
             )
             effect = result.get("effect")
-            observed = self._observe(
-                session, timeout=self._remaining(invocation), cancelled=invocation.is_cancelled,
-            )
+            try:
+                observed = self._observe(
+                    session, timeout=self._remaining(invocation), cancelled=invocation.is_cancelled,
+                )
+            except Exception:
+                raise ToolExecutionOutcomeUnknown("cua_click_readback_unavailable") from None
             verified_change = observed["snapshot_hash"] != current.snapshot_hash
             if effect != "confirmed" or not verified_change:
-                raise CuaDesktopProviderError(
-                    "desktop click outcome is unknown: driver confirmation and independent state change are both required"
-                )
+                raise ToolExecutionOutcomeUnknown("cua_click_effect_not_verified")
         return {
             "action": "click",
             "status": "verified",
@@ -860,9 +891,9 @@ class CuaDriverDesktopProvider:
         }
         with side_effect_guard():
             if invocation.is_cancelled():
-                raise InterruptedError("desktop value action cancelled before dispatch")
+                raise ToolExecutionNotDispatched("cua_set_value_cancelled_before_dispatch")
             try:
-                result = self._session_call(
+                result = self._call_side_effect(
                     session, "set_value", arguments,
                     timeout=self._remaining(invocation),
                     cancelled=invocation.is_cancelled,
@@ -888,21 +919,31 @@ class CuaDriverDesktopProvider:
                         after_slot["role"].strip().lower(),
                         after_slot["label"].strip().casefold(),
                     )
+            except (ToolExecutionNotDispatched, ToolExecutionOutcomeUnknown):
+                session.redacted_fields.add(field_key)
+                with suppress(Exception):
+                    self._observe(session, timeout=self._remaining(invocation), cancelled=invocation.is_cancelled)
+                raise
             except Exception:
                 # The remote call may have crossed the side-effect boundary even
                 # when its response is missing. Never persist a possible field value.
                 session.redacted_fields.add(field_key)
                 with suppress(Exception):
                     self._observe(session, timeout=self._remaining(invocation), cancelled=invocation.is_cancelled)
-                raise
+                raise ToolExecutionOutcomeUnknown(
+                    "cua_set_value_readback_unavailable"
+                ) from None
             session.redacted_fields.add(field_key)
-            observed = self._observe(
-                session, timeout=self._remaining(invocation), cancelled=invocation.is_cancelled,
-            )
-            if not verified:
-                raise CuaDesktopProviderError(
-                    "desktop value outcome is unknown: CUA confirmation and exact independent readback are both required; do not retry blindly"
+            try:
+                observed = self._observe(
+                    session, timeout=self._remaining(invocation), cancelled=invocation.is_cancelled,
                 )
+            except Exception:
+                raise ToolExecutionOutcomeUnknown(
+                    "cua_set_value_readback_unavailable"
+                ) from None
+            if not verified:
+                raise ToolExecutionOutcomeUnknown("cua_set_value_effect_not_verified")
         return {
             "action": "set_value",
             "status": "verified",
@@ -967,9 +1008,9 @@ class CuaDriverDesktopProvider:
         redact_target_value = slot["editable"]
         with side_effect_guard():
             if invocation.is_cancelled():
-                raise InterruptedError("desktop key action cancelled before dispatch")
+                raise ToolExecutionNotDispatched("cua_press_key_cancelled_before_dispatch")
             try:
-                result = self._session_call(
+                result = self._call_side_effect(
                     session, "press_key", arguments,
                     timeout=self._remaining(invocation),
                     cancelled=invocation.is_cancelled,
@@ -995,16 +1036,22 @@ class CuaDriverDesktopProvider:
                 observed = self._observe(
                     session, timeout=self._remaining(invocation), cancelled=invocation.is_cancelled,
                 )
-            except Exception:
+            except (ToolExecutionNotDispatched, ToolExecutionOutcomeUnknown):
                 if redact_target_value:
                     session.redacted_fields.add(field_key)
                     with suppress(Exception):
                         self._observe(session, timeout=self._remaining(invocation), cancelled=invocation.is_cancelled)
                 raise
+            except Exception:
+                if redact_target_value:
+                    session.redacted_fields.add(field_key)
+                    with suppress(Exception):
+                        self._observe(session, timeout=self._remaining(invocation), cancelled=invocation.is_cancelled)
+                raise ToolExecutionOutcomeUnknown(
+                    "cua_press_key_readback_unavailable"
+                ) from None
             if effect != "confirmed":
-                raise CuaDesktopProviderError(
-                    "desktop key outcome is unknown: CUA did not confirm window-scoped background delivery; do not retry blindly"
-                )
+                raise ToolExecutionOutcomeUnknown("cua_press_key_effect_not_confirmed")
         return {
             "action": "press_key",
             "status": "dispatched",
