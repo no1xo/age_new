@@ -3,7 +3,11 @@ from datetime import datetime, timezone
 from http.server import ThreadingHTTPServer
 from importlib.util import find_spec
 import json
+import os
+import signal
+import sys
 import tempfile
+import time
 from threading import Thread
 import unittest
 from pathlib import Path
@@ -353,9 +357,52 @@ class PlaywrightToolExecutionE2ETests(unittest.TestCase):
                 post_disconnect_state = {}
 
                 def lose_post_action_observation(_session):
-                    # The click has already changed the page. Simulate the browser
-                    # transport disconnect before independent post-action readback.
+                    # The click has already changed the page. On Linux, kill the
+                    # actual Playwright Chromium process before independent readback;
+                    # other platforms retain the deterministic transport-loss path.
                     post_disconnect_state["status"] = _session.page.locator("#status").inner_text()
+                    if sys.platform == "linux" and os.path.isdir("/proc"):
+                        browser_pids = []
+                        for entry in os.scandir("/proc"):
+                            if not entry.name.isdigit():
+                                continue
+                            pid = int(entry.name)
+                            try:
+                                executable_name = os.path.basename(os.readlink(f"/proc/{pid}/exe")).lower()
+                                if "chrome" not in executable_name and "chromium" not in executable_name:
+                                    continue
+                                with open(f"/proc/{pid}/cmdline", "rb") as cmdline_file:
+                                    argv = tuple(part for part in cmdline_file.read().split(bytes([0])) if part)
+                                if any(arg.startswith(b"--type=") for arg in argv):
+                                    continue
+                                if b"--remote-debugging-pipe" not in argv:
+                                    continue
+                                if not any(arg.startswith(b"--user-data-dir=") for arg in argv):
+                                    continue
+                                browser_pids.append(pid)
+                            except (FileNotFoundError, PermissionError, ProcessLookupError):
+                                continue
+                        if len(browser_pids) != 1:
+                            raise AssertionError(
+                                "must identify exactly the E2E's Playwright Chromium browser process"
+                            )
+                        os.kill(browser_pids[0], signal.SIGKILL)
+                        browser = provider._browser
+                        deadline = time.monotonic() + 10
+                        while browser.is_connected() and time.monotonic() < deadline:
+                            try:
+                                _session.page.wait_for_timeout(50)
+                            except Exception:
+                                pass
+                            time.sleep(0.05)
+                        if browser.is_connected():
+                            raise AssertionError("Chromium process termination did not disconnect Playwright")
+                        try:
+                            original_observe(_session)
+                        except Exception as error:
+                            post_disconnect_state["transport_error"] = type(error).__name__
+                            raise
+                        raise AssertionError("post-action observation unexpectedly succeeded after process kill")
                     provider._on_browser_disconnected()
                     raise TimeoutError("simulated browser disconnect after the browser click")
 
@@ -372,7 +419,7 @@ class PlaywrightToolExecutionE2ETests(unittest.TestCase):
                 self.assertEqual(unknown_result.exception.status.value, "outcome_unknown")
                 self.assertEqual(post_disconnect_state["status"], "unknown-clicked")
                 disconnected_session = provider._sessions[str(session_id)]
-                self.assertEqual(disconnected_session.unavailable_reason, "browser_disconnected")
+                self.assertIn(disconnected_session.unavailable_reason, {"browser_disconnected", "page_closed"})
                 self.assertTrue(disconnected_session.state._closed)
                 with self.assertRaises(ToolOperationNotReplayable):
                     executor.execute(
