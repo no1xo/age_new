@@ -15,7 +15,7 @@ import os
 import json
 import re
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from age_new.browser_command_broker import (
     AcceptedBrowserObservation, BrowserCommandBroker, BrowserCommandBrokerError,
@@ -787,6 +787,7 @@ def create_browser_ingress_server(
     workspace_id: WorkspaceId,
     command_broker: BrowserCommandBroker | None = None,
     port: int = 8766,
+    health_provider: Callable[[], Mapping[str, str]] | None = None,
 ) -> ThreadingHTTPServer:
     """Create a loopback-only ingress; command routes require an injected broker."""
     if isinstance(port, bool) or not isinstance(port, int) or not 0 <= port <= 65535:
@@ -824,6 +825,20 @@ def create_browser_ingress_server(
                 self.client_address[0] in {"127.0.0.1", "::1"}
                 and self.headers.get("Host") == allowed_host
             )
+
+        def do_GET(self) -> None:
+            if not self._trusted_transport():
+                self._json(403, {"error": "forbidden"})
+                return
+            if self.path != "/health" or health_provider is None:
+                self._json(404, {"error": "not_found"})
+                return
+            try:
+                status = dict(health_provider())
+            except Exception:
+                self._json(503, {"status": "unavailable"})
+                return
+            self._json(200 if status.get("status") == "ready" else 503, status)
 
         def do_OPTIONS(self) -> None:
             if not self._trusted_transport() or self.headers.get("Origin") != ingress._origin:

@@ -5,6 +5,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 import os
 from pathlib import Path
+import threading
 from typing import Any, Callable
 
 from age_new.domain.ids import WorkspaceId
@@ -65,6 +66,7 @@ def _recover_context_graph(database: SQLiteDatabase) -> None:
 def _create_browser_ingress_server(
     database: SQLiteDatabase, *, extension_id: str, pairing_token: str,
     workspace_id: WorkspaceId, port: int,
+    health_provider: Callable[[], Mapping[str, str]],
 ):
     """Compose the current HTTP adapter without making it a runtime dependency."""
     from age_new.browser_ingress import create_browser_ingress_server
@@ -75,6 +77,7 @@ def _create_browser_ingress_server(
         pairing_token=pairing_token,
         workspace_id=workspace_id,
         port=port,
+        health_provider=health_provider,
     )
 
 
@@ -96,6 +99,8 @@ class CoreRuntime:
         self._recovery = recovery or _recover_context_graph
         self._server_factory = server_factory or _create_browser_ingress_server
         self._server: Any | None = None
+        self._state = "stopped"
+        self._state_lock = threading.Lock()
 
     @classmethod
     def from_environment(
@@ -103,33 +108,59 @@ class CoreRuntime:
     ) -> "CoreRuntime":
         return cls(CoreRuntimeConfig.from_environment(environ))
 
+    def health(self) -> dict[str, str]:
+        """Return lifecycle readiness only; this is not a dependency health probe."""
+        with self._state_lock:
+            return {"status": self._state}
+
     def start(self):
         """Initialize durable state and recover projections before binding HTTP."""
-        if self._server is not None:
-            raise RuntimeError("Core Runtime is already started")
-        journal = self._journal_factory(self.config.tombstone_journal_path)
-        database = self._database_factory(
-            self.config.database_path, tombstone_journal=journal,
-        )
-        # Journal replay is part of initialize(); graph recovery must follow it.
-        # A missing journal is never auto-created during ordinary service startup.
-        database.initialize()
-        self._recovery(database)
-        server = self._server_factory(
-            database,
-            extension_id=self.config.extension_id,
-            pairing_token=self.config.pairing_token,
-            workspace_id=WorkspaceId(self.config.workspace_id),
-            port=self.config.browser_bridge_port,
-        )
-        self._server = server
-        return server
+        with self._state_lock:
+            if self._server is not None or self._state in {"starting", "stopping"}:
+                raise RuntimeError("Core Runtime is already started or changing state")
+            self._state = "starting"
+        try:
+            journal = self._journal_factory(self.config.tombstone_journal_path)
+            database = self._database_factory(
+                self.config.database_path, tombstone_journal=journal,
+            )
+            # Journal replay is part of initialize(); graph recovery must follow it.
+            # A missing journal is never auto-created during ordinary service startup.
+            database.initialize()
+            self._recovery(database)
+            server = self._server_factory(
+                database,
+                extension_id=self.config.extension_id,
+                pairing_token=self.config.pairing_token,
+                workspace_id=WorkspaceId(self.config.workspace_id),
+                port=self.config.browser_bridge_port,
+                health_provider=self.health,
+            )
+            with self._state_lock:
+                self._server = server
+                self._state = "ready"
+            return server
+        except BaseException:
+            with self._state_lock:
+                self._state = "failed"
+            raise
 
     def close(self) -> None:
         """Close the listener once; durable stores use per-transaction connections."""
-        server, self._server = self._server, None
-        if server is not None:
+        with self._state_lock:
+            if self._state == "starting":
+                raise RuntimeError("Core Runtime cannot close while startup is in progress")
+            server, self._server = self._server, None
+            if server is None:
+                if self._state != "failed":
+                    self._state = "stopped"
+                return
+            self._state = "stopping"
+        try:
             server.server_close()
+        finally:
+            with self._state_lock:
+                self._state = "stopped"
 
     def serve_forever(self) -> None:
         """Run the composed service and always close the listener on exit."""
