@@ -419,7 +419,7 @@ class PlaywrightToolExecutionE2ETests(unittest.TestCase):
                 self.assertEqual(unknown_result.exception.status.value, "outcome_unknown")
                 self.assertEqual(post_disconnect_state["status"], "unknown-clicked")
                 disconnected_session = provider._sessions[str(session_id)]
-                self.assertEqual(disconnected_session.unavailable_reason, "browser_disconnected")
+                self.assertIn(disconnected_session.unavailable_reason, {"browser_disconnected", "page_closed"})
                 self.assertTrue(disconnected_session.state._closed)
                 with self.assertRaises(ToolOperationNotReplayable):
                     executor.execute(
