@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from typing import Callable
 
@@ -14,6 +14,7 @@ from age_new.domain.tasks import CriterionVerification, TaskState
 from age_new.persistence.database import SQLiteDatabase
 from age_new.persistence.operation_journal import OperationStatus
 from age_new.task_leases import TaskLeaseManager
+from age_new.task_cancellation import TaskCancellationRegistry, TaskCancellationToken
 from age_new.task_supervisor import TaskSupervisorTransport
 from age_new.tool_executor import (
     ToolExecutionContext,
@@ -50,6 +51,7 @@ class TaskExecutionService:
         task_lease_manager: TaskLeaseManager,
         tool_executor: ToolExecutor,
         *,
+        cancellation_registry: TaskCancellationRegistry | None = None,
         clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
     ) -> None:
         if task_lease_manager.database is not database:
@@ -58,9 +60,12 @@ class TaskExecutionService:
             raise TypeError("tool_executor must provide execute()")
         if not callable(clock):
             raise TypeError("clock must be callable")
+        if cancellation_registry is not None and not isinstance(cancellation_registry, TaskCancellationRegistry):
+            raise TypeError("cancellation_registry must be TaskCancellationRegistry or None")
         self.database = database
         self.task_lease_manager = task_lease_manager
         self.tool_executor = tool_executor
+        self.cancellation_registry = cancellation_registry or TaskCancellationRegistry()
         self.clock = clock
 
     def _now(self) -> datetime:
@@ -143,25 +148,39 @@ class TaskExecutionService:
             raise TypeError("request must be InferenceRequest")
         if not callable(context_resolver):
             raise TypeError("context_resolver must be callable")
-        execution_binding = self.bind(task_id, lease_id, fencing_token)
-        return coordinator.run(
-            dispatcher,
-            request,
-            compilation_request,
-            token_counter,
-            context_resolver,
-            request_ref_factory=request_ref_factory,
-            execution_binding=execution_binding,
+        token = self.cancellation_registry.register(
+            task_id, linked_token=request.cancellation_token,
         )
+        try:
+            token.raise_if_cancelled()
+            bound_request = replace(request, cancellation_token=token)
+            execution_binding = self.bind(
+                task_id, lease_id, fencing_token, cancellation_token=token,
+            )
+            return coordinator.run(
+                dispatcher,
+                bound_request,
+                compilation_request,
+                token_counter,
+                context_resolver,
+                request_ref_factory=request_ref_factory,
+                execution_binding=execution_binding,
+            )
+        finally:
+            self.cancellation_registry.unregister(task_id, token)
 
     def bind(
         self,
         task_id: TaskId,
         lease_id: LeaseId,
         fencing_token: int,
+        *,
+        cancellation_token: TaskCancellationToken | None = None,
     ) -> "TaskExecutionBinding":
         """Create a non-generic tool boundary bound to one active Task lease."""
-        return TaskExecutionBinding(self, task_id, lease_id, fencing_token)
+        return TaskExecutionBinding(
+            self, task_id, lease_id, fencing_token, cancellation_token,
+        )
 
     def _validate_running_task(
         self,
@@ -293,10 +312,17 @@ class TaskExecutionBinding:
     task_id: TaskId
     lease_id: LeaseId
     fencing_token: int
+    _cancellation_token: TaskCancellationToken | None = field(
+        default=None, repr=False, compare=False,
+    )
 
     def __post_init__(self) -> None:
         if not isinstance(self._service, TaskExecutionService):
             raise TypeError("service must be TaskExecutionService")
+        if self._cancellation_token is not None and not isinstance(
+            self._cancellation_token, TaskCancellationToken,
+        ):
+            raise TypeError("cancellation token must be TaskCancellationToken or None")
         self._service._validate_running_task(
             self.task_id, self.lease_id, self.fencing_token,
         )
@@ -319,6 +345,15 @@ class TaskExecutionBinding:
         ):
             raise TaskExecutionNotAdmissible(
                 "model tool context does not belong to the bound Task lease"
+            )
+        if self._cancellation_token is not None:
+            self._cancellation_token.raise_if_cancelled()
+            context = replace(
+                context,
+                cancellation_check=lambda: (
+                    self._cancellation_token.is_cancelled
+                    or context.cancellation_check()
+                ),
             )
         return self._service.execute_tool(
             proposal, context, idempotency_key=idempotency_key,
