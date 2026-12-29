@@ -164,6 +164,8 @@ class CoreRuntimeTests(unittest.TestCase):
             self.assertIsNotNone(services.task_execution)
             self.assertIs(services.task_execution.database, database)
             self.assertIs(services.task_execution.task_lease_manager, services.task_lease_manager)
+            self.assertIs(services.task_execution.cancellation_registry, services.task_cancellation_registry)
+            self.assertIs(services.task_supervisor.cancellation_registry, services.task_execution.cancellation_registry)
             runtime.close()
             with self.assertRaisesRegex(RuntimeError, "unavailable"):
                 _ = runtime.services
