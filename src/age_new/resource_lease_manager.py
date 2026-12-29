@@ -223,9 +223,9 @@ class ResourceLeaseManager:
         if len(resource_ids) != len(set(resource_ids)):
             raise ValueError("a resource may appear only once in one acquisition request")
         ordered = tuple(sorted(normalized, key=lambda item: item.resource_id.value))
-        now = self._now()
 
         with self.database.transaction() as unit_of_work:
+            now = self._now()
             task_record = unit_of_work.get_task(task_id)
             if task_record is None:
                 raise StaleResourceLease("resource owner Task does not exist")
@@ -412,8 +412,8 @@ class ResourceLeaseManager:
             raise TypeError("lease_id must be ResourceLeaseId")
         if not isinstance(task_lease_id, LeaseId):
             raise TypeError("task_lease_id must be LeaseId")
-        now = self._now()
         with self.database.transaction() as unit_of_work:
+            now = self._now()
             record = unit_of_work.get_resource_lease(lease_id)
             if record is None:
                 raise StaleResourceLease("resource lease does not exist")
@@ -457,8 +457,8 @@ class ResourceLeaseManager:
             raise TypeError("lease_id must be ResourceLeaseId")
         if not isinstance(task_lease_id, LeaseId):
             raise TypeError("task_lease_id must be LeaseId")
-        now = self._now()
         with self.database.transaction() as unit_of_work:
+            now = self._now()
             latest = unit_of_work.get_resource_lease(lease_id)
             if latest is None:
                 raise StaleResourceLease("resource lease does not exist")
@@ -496,8 +496,8 @@ class ResourceLeaseManager:
         *,
         outbox_destinations: tuple[str, ...] = (),
     ) -> ResourceLeaseRecord:
-        now = self._now()
         with self.database.transaction() as unit_of_work:
+            now = self._now()
             current = unit_of_work.get_resource_lease(lease_id)
             if current is None:
                 raise StaleResourceLease("resource lease does not exist")
@@ -528,9 +528,9 @@ class ResourceLeaseManager:
     ) -> tuple[ResourceLeaseRecord, ...]:
         if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 1000:
             raise ValueError("limit must be an integer between 1 and 1000")
-        now = self._now()
         expired: list[ResourceLeaseRecord] = []
         with self.database.transaction() as unit_of_work:
+            now = self._now()
             for current in unit_of_work.due_resource_leases(now=now, limit=limit):
                 closed = current.lease.close(LeaseStatus.EXPIRED, at=now)
                 updated = unit_of_work.update_resource_lease(
