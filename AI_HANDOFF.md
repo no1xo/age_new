@@ -6,10 +6,10 @@
 
 ## Current verified state
 
-- Main includes PR #309, merge commit 00f598b9f01d72e99ab89105f190f67654bf1367. TaskExecutionService now rejects overlapping model/tool loops for the same Task within one service instance, preventing an earlier caller from unregistering cancellation while another turn remains active.
-- PR #309 GitHub-hosted CI run 52628540461 passed 18/18 jobs.
-- Post-merge main CI run 52629001026 passed 18/18 jobs, including unit/regression, macOS IOHID, Windows Raw Input, macOS Intel and Windows Playwright process termination, Playwright browser, Linux CUA desktop, MCP/provider, Docker Compose, and Age Work bridge validation. Broad Context Graph stress steps were skipped by workflow conditions.
-- PR #308 added this root AI handoff. PR #309 is the latest runtime correction; the documentation evidence sync for #309 is tracked separately.
+- Main includes PR #311, merge commit 101f60444a73fb0521d39033bf22c5c93aea6ba4. Task assignment, direct lease acquisition, and heartbeat renewal now cap lease expiry at the Task contract deadline; impossible coordinated renewal bounds are rejected before durable lease mutation.
+- PR #311 GitHub-hosted CI run 52631178125 passed 18/18 jobs. Broad Context Graph stress steps were skipped by workflow conditions.
+- Post-merge main CI run 52633867392 is in progress; do not treat post-merge validation as complete until all required jobs finish successfully.
+- PR #309 added the prior Task model-turn single-flight guard; PR #311 is the latest runtime correction.
 - The recent admission safety work (#297–#306) includes durable reservation renewal, coordinated Task-lease heartbeat, expiry prevalidation, concurrent renewal protection, and Task/workspace-scoped compensating cleanup.
 
 ## Architecture and safety invariants
