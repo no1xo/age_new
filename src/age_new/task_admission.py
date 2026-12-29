@@ -45,7 +45,7 @@ class TaskAdmissionGate(Protocol):
         """Reserve policy/resource admission and return version-bound evidence."""
 
     def release(self, evidence: TaskAdmissionEvidence) -> None:
-        """Release a reservation when assignment cannot be committed or Task ends."""
+        """Idempotently release a reservation on deferral or non-running Task state."""
 
 
 class TaskAdmissionStatus(StrEnum):
