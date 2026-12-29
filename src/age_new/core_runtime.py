@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from datetime import datetime
 from dataclasses import dataclass, field
 import math
 import os
@@ -12,7 +13,7 @@ from typing import Any, Callable
 from uuid import uuid4
 
 from age_new.agent_runtime import AgentRuntime
-from age_new.domain.ids import WorkspaceId
+from age_new.domain.ids import LeaseId, WorkspaceId
 from age_new.domain.tasks import TaskAdmissionEvidence
 from age_new.fair_scheduler import FairTaskScheduler
 from age_new.persistence import OutboxDispatcher, SQLiteDatabase, TombstoneJournal
@@ -329,6 +330,46 @@ class CoreRuntime:
         if admission is None:
             raise RuntimeError("Task admission is not configured")
         return admission.renew_reservation(evidence, expires_at=expires_at)
+
+    def heartbeat_task_and_renew_admission(
+        self,
+        lease_id: LeaseId,
+        fencing_token: int,
+        evidence: TaskAdmissionEvidence,
+        *,
+        task_lease_ttl_seconds: int | float,
+        admission_expires_at: datetime,
+    ):
+        """Explicitly heartbeat the owning Task lease before renewing its admission reservation.
+
+        The Task lease is renewed first so a failed/ambiguous external admission renewal
+        cannot leave a longer-lived admission reservation backed by an expired lease.
+        This is a synchronous host-invoked operation, not a background heartbeat loop.
+        A successful Task heartbeat may remain extended if admission renewal then fails.
+        """
+        if not isinstance(lease_id, LeaseId):
+            raise TypeError("lease_id must be LeaseId")
+        if not isinstance(evidence, TaskAdmissionEvidence):
+            raise TypeError("evidence must be TaskAdmissionEvidence")
+        if not isinstance(admission_expires_at, datetime) or admission_expires_at.tzinfo is None or admission_expires_at.utcoffset() is None:
+            raise ValueError("admission_expires_at must be timezone-aware")
+        admission = self.services.task_admission
+        if admission is None:
+            raise RuntimeError("Task admission is not configured")
+        leases = self.services.task_lease_manager
+        current = leases.validate(lease_id, fencing_token)
+        if current.lease.task_id != evidence.task_id:
+            raise ValueError("Task lease does not own the admission evidence Task")
+        renewed_lease = leases.heartbeat(
+            lease_id, fencing_token, ttl_seconds=task_lease_ttl_seconds,
+        )
+        target_expiry = admission_expires_at.astimezone(renewed_lease.lease.expires_at.tzinfo)
+        if target_expiry > renewed_lease.lease.expires_at:
+            raise ValueError("admission reservation expiry cannot exceed renewed Task lease expiry")
+        renewed_admission = admission.renew_reservation(
+            evidence, expires_at=admission_expires_at,
+        )
+        return renewed_lease, renewed_admission
 
     def close(self) -> None:
         """Close the listener once; durable stores use per-transaction connections."""
