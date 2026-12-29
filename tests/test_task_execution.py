@@ -94,6 +94,9 @@ class TaskExecutionServiceTests(unittest.TestCase):
         )
         self.lease_id = assignment.lease.lease.lease_id
         self.fencing_token = assignment.lease.lease.fencing_token
+        # TaskAssignmentService owns lease issuance time; the injected execution
+        # clock must not precede that validity boundary.
+        self.now = assignment.lease.lease.issued_at
         self.tool_executor = _ToolExecutor()
         self.service = TaskExecutionService(
             self.database,
