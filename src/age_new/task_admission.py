@@ -281,7 +281,10 @@ class TaskAdmissionCoordinator:
             task_version=payload["task_version"],
             policy_decision_ref=payload["policy_decision_ref"],
             resource_reservation_ref=payload["resource_reservation_ref"],
-            evaluated_at=datetime.fromisoformat(payload["evaluated_at"]),
+            evaluated_at=(
+                datetime.fromisoformat(payload["evaluated_at"])
+                if "evaluated_at" in payload else admission_event.timestamp
+            ),
             expires_at=datetime.fromisoformat(payload["expires_at"]),
         )
         self.admission_gate.release(evidence)
