@@ -397,6 +397,24 @@ class TaskAssignmentService:
                 outbox_destinations=outbox_destinations,
             )
 
+            lease_expires_at = min(
+                now + ttl,
+                task.contract.deadline or now + ttl,
+            )
+            if admission_evidence is not None:
+                # Keep the execution lease strictly inside the reservation window.
+                # Compute this after acquiring the writer lock; a TTL derived before
+                # the transaction can become longer than the remaining reservation
+                # after lock contention.
+                lease_expires_at = min(
+                    lease_expires_at,
+                    admission_evidence.expires_at - timedelta(seconds=1),
+                )
+            if lease_expires_at <= now:
+                raise TaskNotAdmissible(
+                    "admission reservation expires before a bounded Task lease can be issued"
+                )
+
             lease = TaskLease(
                 lease_id=LeaseId.new(),
                 task_id=task_id,
@@ -407,10 +425,7 @@ class TaskAssignmentService:
                 status=LeaseStatus.ACTIVE,
                 issued_at=now,
                 heartbeat_at=now,
-                expires_at=min(
-                    now + ttl,
-                    task.contract.deadline or now + ttl,
-                ),
+                expires_at=lease_expires_at,
             )
             lease_record = unit_of_work.create_task_lease(lease)
             lease_event = DomainEvent.now(
