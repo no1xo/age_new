@@ -12,7 +12,7 @@ from age_new.domain.ids import (
     AgentId, AttemptId, ExecutionSessionId, LeaseId, TaskId,
 )
 from age_new.domain.leases import LeaseStatus, TaskLease
-from age_new.domain.tasks import TERMINAL_STATES, TaskState
+from age_new.domain.tasks import TERMINAL_STATES, TaskAdmissionEvidence, TaskState
 from age_new.persistence.agent_repository import AgentRecord
 from age_new.persistence.database import SQLiteDatabase
 from age_new.persistence.task_lease_repository import TaskLeaseRecord
@@ -88,6 +88,73 @@ class TaskAssignmentService:
             raise ValueError("lease_ttl_seconds is outside the permitted range")
         return timedelta(seconds=value)
 
+
+    def assign_first_compatible_agent(
+        self,
+        task_id: TaskId,
+        *,
+        admission_evidence: TaskAdmissionEvidence,
+        lease_ttl_seconds: int | float = 60,
+        outbox_destinations: tuple[str, ...] = (),
+    ) -> TaskAssignmentResult:
+        """Select a dormant capability-compatible Agent, then atomically assign.
+
+        Candidate discovery is advisory. Each assignment is revalidated under the
+        TaskAssignmentService transaction, so concurrent claims cannot double-own
+        either the Task or Agent.
+        """
+        if not isinstance(task_id, TaskId):
+            raise TypeError("task_id must be TaskId")
+        if not isinstance(admission_evidence, TaskAdmissionEvidence):
+            raise TypeError("admission_evidence must be TaskAdmissionEvidence")
+        with self.database.transaction() as unit_of_work:
+            task_record = unit_of_work.get_task(task_id)
+            if task_record is None:
+                raise TaskNotAdmissible("Task does not exist")
+            task = task_record.task
+            if (
+                admission_evidence.task_id != task_id
+                or admission_evidence.workspace_id != task.contract.workspace_id
+                or admission_evidence.task_version != task_record.version
+            ):
+                raise TaskNotAdmissible("Task admission evidence is stale or incorrectly scoped")
+            rows = unit_of_work.connection.execute(
+                """
+                SELECT agent_id FROM agents
+                WHERE workspace_id = ? AND state = 'dormant'
+                ORDER BY is_primary DESC, created_at, agent_id
+                """,
+                (str(task.contract.workspace_id),),
+            ).fetchall()
+            candidates = tuple(
+                record
+                for row in rows
+                if (record := unit_of_work.get_agent(AgentId(row["agent_id"]))) is not None
+                and set(task.contract.required_capabilities).issubset(
+                    record.agent.contract.capability_refs
+                )
+            )
+        if not candidates:
+            raise AgentUnavailable("no DORMANT Agent declares all Task required capabilities")
+        last_unavailable = None
+        for candidate in candidates:
+            try:
+                return self.assign(
+                    task_id,
+                    candidate.agent.contract.agent_id,
+                    AttemptId.new(),
+                    ExecutionSessionId.new(),
+                    lease_ttl_seconds=lease_ttl_seconds,
+                    outbox_destinations=outbox_destinations,
+                    admission_evidence=admission_evidence,
+                )
+            except AgentUnavailable as error:
+                last_unavailable = error
+        raise AgentUnavailable(
+            "all capability-compatible Agents became unavailable before assignment"
+        ) from last_unavailable
+
+
     def assign(
         self,
         task_id: TaskId,
@@ -97,6 +164,7 @@ class TaskAssignmentService:
         *,
         lease_ttl_seconds: int | float = 60,
         outbox_destinations: tuple[str, ...] = (),
+        admission_evidence: TaskAdmissionEvidence | None = None,
     ) -> TaskAssignmentResult:
         for name, value, expected in (
             ("task_id", task_id, TaskId),
@@ -116,6 +184,30 @@ class TaskAssignmentService:
             if task_record is None:
                 raise TaskNotAdmissible("Task does not exist")
             task = task_record.task
+            if admission_evidence is not None:
+                if not isinstance(admission_evidence, TaskAdmissionEvidence):
+                    raise TypeError("admission_evidence must be TaskAdmissionEvidence or None")
+                if (
+                    admission_evidence.task_id != task_id
+                    or admission_evidence.workspace_id != task.contract.workspace_id
+                    or admission_evidence.task_version != task_record.version
+                    or now < admission_evidence.evaluated_at
+                    or now >= admission_evidence.expires_at
+                ):
+                    raise TaskNotAdmissible("Task admission evidence is stale or scoped to another Task")
+                admission_event = DomainEvent.now(
+                    event_type="task.admission_accepted",
+                    sequence=unit_of_work.next_task_event_sequence(task_id),
+                    payload={
+                        "task_version": admission_evidence.task_version,
+                        "policy_decision_ref": admission_evidence.policy_decision_ref,
+                        "resource_reservation_ref": admission_evidence.resource_reservation_ref,
+                        "expires_at": admission_evidence.expires_at.isoformat(),
+                    },
+                    workspace_id=task.contract.workspace_id,
+                    task_id=task_id,
+                )
+                unit_of_work.append_event(admission_event)
             if task.contract.deadline is not None and now >= task.contract.deadline:
                 raise TaskAssignmentDeadlineExpired("Task deadline has elapsed")
 

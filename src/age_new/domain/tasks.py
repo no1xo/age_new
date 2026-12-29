@@ -217,6 +217,37 @@ class TaskContract:
 
 
 @dataclass(frozen=True, slots=True)
+class TaskAdmissionEvidence:
+    """Version-bound references proving separate policy and resource admission."""
+
+    task_id: TaskId
+    workspace_id: WorkspaceId
+    task_version: int
+    policy_decision_ref: str
+    resource_reservation_ref: str
+    evaluated_at: datetime
+    expires_at: datetime
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.task_id, TaskId) or not isinstance(self.workspace_id, WorkspaceId):
+            raise TypeError("admission evidence requires typed TaskId and WorkspaceId")
+        if isinstance(self.task_version, bool) or not isinstance(self.task_version, int) or self.task_version < 1:
+            raise ValueError("task_version must be a positive integer")
+        for name in ("policy_decision_ref", "resource_reservation_ref"):
+            value = getattr(self, name)
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(f"{name} must be non-empty")
+        if not isinstance(self.evaluated_at, datetime) or not isinstance(self.expires_at, datetime):
+            raise TypeError("evaluated_at and expires_at must be datetime values")
+        _require_aware(self.evaluated_at, "evaluated_at")
+        _require_aware(self.expires_at, "expires_at")
+        object.__setattr__(self, "evaluated_at", self.evaluated_at.astimezone(timezone.utc))
+        object.__setattr__(self, "expires_at", self.expires_at.astimezone(timezone.utc))
+        if self.expires_at <= self.evaluated_at:
+            raise ValueError("admission evidence must expire after evaluation")
+
+
+@dataclass(frozen=True, slots=True)
 class CriterionVerification:
     criterion_id: str
     status: VerificationStatus
