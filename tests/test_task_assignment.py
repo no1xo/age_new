@@ -132,6 +132,13 @@ class TaskAssignmentServiceTests(unittest.TestCase):
         )
 
 
+    def test_assignment_lease_expiry_is_capped_at_task_deadline(self):
+        agent_id = self.create_agent("deadline")
+        deadline = self.now + timedelta(seconds=5)
+        task = self.create_ready_task("deadline-bounded-lease", deadline=deadline)
+        result = self.assign(task, agent_id, suffix="deadline", ttl=30)
+        self.assertEqual(result.lease.lease.expires_at, deadline)
+
     def test_identical_active_assignment_retry_returns_existing_lease(self):
         agent_id = self.create_agent()
         task = self.create_ready_task("idempotent-assignment")
