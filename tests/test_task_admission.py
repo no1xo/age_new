@@ -7,6 +7,7 @@ from age_new.agent_runtime import AgentRuntime
 from age_new.domain import (
     AcceptanceCriterion,
     ConversationId,
+    CriterionVerification,
     DomainEvent,
     Task,
     TaskAdmissionEvidence,
@@ -15,6 +16,7 @@ from age_new.domain import (
     TaskPriority,
     TaskState,
     TabId,
+    VerificationStatus,
     WorkflowId,
     WorkspaceId,
 )
@@ -227,17 +229,14 @@ class TaskAdmissionCoordinatorTests(unittest.TestCase):
             with self.database.transaction() as unit:
                 current = unit.get_task(task_record.task.contract.task_id)
                 updated = current.task.with_verification(
-                    __import__("age_new.domain", fromlist=["CriterionVerification"]).CriterionVerification(
-                        "required",
-                        __import__("age_new.domain", fromlist=["VerificationStatus"]).VerificationStatus.PENDING,
-                    )
+                    CriterionVerification("required", VerificationStatus.PENDING)
                 )
                 unit.update_task(
                     updated,
                     DomainEvent.now(
-                        event_type="task.state_changed",
+                        event_type="task.verification_updated",
                         sequence=unit.next_task_event_sequence(task_record.task.contract.task_id),
-                        payload={"state": updated.state.value},
+                        payload={"verification_status": updated.verification_status.value},
                         workspace_id=self.workspace_id,
                         task_id=task_record.task.contract.task_id,
                     ),
