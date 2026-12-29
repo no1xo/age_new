@@ -13,6 +13,7 @@ from age_new.domain import (
     TaskPriority, TaskState, TabId, WorkflowId, WorkspaceId,
 )
 from age_new.domain.leases import LeaseStatus
+from age_new.domain.tasks import TaskAdmissionEvidence
 from age_new.persistence import SQLiteDatabase
 from age_new.task_assignment import (
     AgentUnavailable, TaskAlreadyOwned, TaskAssignmentDeadlineExpired,
@@ -155,6 +156,80 @@ class TaskAssignmentServiceTests(unittest.TestCase):
         task = self.create_ready_task("deadline-bounded-lease", deadline=deadline)
         result = self.assign(task, agent_id, suffix="deadline", ttl=30)
         self.assertEqual(result.lease.lease.expires_at, deadline)
+
+    def test_assignment_lease_is_capped_by_admission_reservation_after_lock_wait(self):
+        agent_id = self.create_agent("admission-expiry")
+        task = self.create_ready_task("admission-expiry-bounded-lease")
+        with self.database.transaction() as unit_of_work:
+            task_record = unit_of_work.get_task(task.contract.task_id)
+        reservation_expiry = self.now + timedelta(seconds=20)
+        evidence = TaskAdmissionEvidence(
+            task_id=task.contract.task_id,
+            workspace_id=self.workspace_id,
+            task_version=task_record.version,
+            policy_decision_ref="policy-decision:assignment-test",
+            resource_reservation_ref="resource-reservation:assignment-test",
+            evaluated_at=self.now - timedelta(seconds=1),
+            expires_at=reservation_expiry,
+        )
+
+        with self.advance_clock_after_transaction_lock(10):
+            result = self.service.assign(
+                task.contract.task_id,
+                agent_id,
+                AttemptId("attempt-admission-expiry"),
+                ExecutionSessionId("session-admission-expiry"),
+                lease_ttl_seconds=30,
+                admission_evidence=evidence,
+            )
+
+        self.assertEqual(
+            result.lease.lease.expires_at,
+            reservation_expiry - timedelta(seconds=1),
+        )
+        self.assertLess(
+            result.lease.lease.expires_at,
+            evidence.expires_at,
+        )
+
+    def test_assignment_rejects_reservation_without_post_lock_lease_window(self):
+        agent_id = self.create_agent("admission-expired")
+        task = self.create_ready_task("admission-expired-before-lease")
+        with self.database.transaction() as unit_of_work:
+            before = unit_of_work.get_task(task.contract.task_id)
+        evidence = TaskAdmissionEvidence(
+            task_id=task.contract.task_id,
+            workspace_id=self.workspace_id,
+            task_version=before.version,
+            policy_decision_ref="policy-decision:assignment-expired-test",
+            resource_reservation_ref="resource-reservation:assignment-expired-test",
+            evaluated_at=self.now - timedelta(seconds=1),
+            expires_at=self.now + timedelta(seconds=10),
+        )
+
+        with self.advance_clock_after_transaction_lock(9.5):
+            with self.assertRaisesRegex(TaskNotAdmissible, "bounded Task lease"):
+                self.service.assign(
+                    task.contract.task_id,
+                    agent_id,
+                    AttemptId("attempt-admission-expired"),
+                    ExecutionSessionId("session-admission-expired"),
+                    lease_ttl_seconds=30,
+                    admission_evidence=evidence,
+                )
+
+        with self.database.transaction() as unit_of_work:
+            after = unit_of_work.get_task(task.contract.task_id)
+            agent = unit_of_work.get_agent(agent_id)
+            lease = unit_of_work.get_active_task_lease(task.contract.task_id)
+            events = unit_of_work.events.list_for_task(
+                unit_of_work.connection, task.contract.task_id,
+            )
+        self.assertEqual(after.version, before.version)
+        self.assertEqual(after.task.state, TaskState.READY)
+        self.assertEqual(agent.agent.state, AgentState.DORMANT)
+        self.assertIsNone(lease)
+        self.assertFalse(any(event.event_type == "task.admission_accepted" for event in events))
 
     def test_identical_active_assignment_retry_returns_existing_lease(self):
         agent_id = self.create_agent()
