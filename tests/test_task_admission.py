@@ -271,6 +271,10 @@ class TaskAdmissionCoordinatorTests(unittest.TestCase):
         self.assertEqual(refreshed.ready, 2)
         self.assertEqual(refreshed.enqueued, 1)
         self.assertTrue(refreshed.capacity_reached)
+        repeated = coordinator.refresh_ready_tasks(self.workspace_id, self.workflow_id)
+        self.assertEqual(repeated.enqueued, 0)
+        self.assertEqual(repeated.duplicates, 1)
+        self.assertTrue(repeated.capacity_reached)
         with self.database.transaction() as unit:
             states = {
                 task_id: unit.get_task(task_id).task.state
