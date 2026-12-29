@@ -14,11 +14,13 @@ from age_new.fair_scheduler import (
     SchedulerQueueFull,
 )
 from age_new.persistence.database import SQLiteDatabase
+from age_new.persistence.task_repository import TaskRecord
 from age_new.persistence.supervisor_inbox import SupervisorAction, SupervisorDecision
 from age_new.task_assignment import (
     AgentUnavailable,
     TaskAssignmentResult,
     TaskAlreadyOwned,
+    TaskAssignmentDeadlineExpired,
     TaskAssignmentService,
     TaskNotAdmissible,
 )
@@ -37,7 +39,7 @@ class TaskAdmissionGate(Protocol):
     never replace this gate or per-operation Policy Runtime checks.
     """
 
-    def evaluate(self, task_record) -> TaskAdmissionEvidence | None:
+    def evaluate(self, task_record: TaskRecord) -> TaskAdmissionEvidence | None:
         """Return version-bound admission evidence, or None to defer the Task."""
 
 
@@ -225,7 +227,7 @@ class TaskAdmissionCoordinator:
                 TaskAdmissionStatus.DEFERRED, task_id,
                 reason=str(error),
             )
-        except (TaskNotAdmissible, TaskAlreadyOwned) as error:
+        except (TaskNotAdmissible, TaskAlreadyOwned, TaskAssignmentDeadlineExpired) as error:
             return TaskAdmissionResult(
                 TaskAdmissionStatus.STALE, task_id,
                 reason=str(error),
