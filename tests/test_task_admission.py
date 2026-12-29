@@ -1,0 +1,284 @@
+import tempfile
+import unittest
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+from age_new.agent_runtime import AgentRuntime
+from age_new.domain import (
+    AcceptanceCriterion,
+    ConversationId,
+    DomainEvent,
+    Task,
+    TaskAdmissionEvidence,
+    TaskContract,
+    TaskId,
+    TaskPriority,
+    TaskState,
+    TabId,
+    WorkflowId,
+    WorkspaceId,
+)
+from age_new.fair_scheduler import FairTaskScheduler
+from age_new.persistence import SQLiteDatabase
+from age_new.task_admission import (
+    TaskAdmissionCoordinator,
+    TaskAdmissionStatus,
+)
+from age_new.task_assignment import TaskAssignmentService
+
+
+class FakeClock:
+    def __init__(self):
+        self.now = 100.0
+
+    def __call__(self):
+        return self.now
+
+
+class FakeAdmissionGate:
+    def __init__(self, *, deny=False, mutate=None):
+        self.deny = deny
+        self.mutate = mutate
+        self.calls = []
+
+    def evaluate(self, task_record):
+        self.calls.append(task_record)
+        if self.deny:
+            return None
+        if self.mutate is not None:
+            self.mutate(task_record)
+        now = datetime.now(timezone.utc)
+        return TaskAdmissionEvidence(
+            task_id=task_record.task.contract.task_id,
+            workspace_id=task_record.task.contract.workspace_id,
+            task_version=task_record.version,
+            policy_decision_ref="policy-decision:test-allow",
+            resource_reservation_ref="resource-reservation:test-lease",
+            evaluated_at=now - timedelta(seconds=1),
+            expires_at=now + timedelta(minutes=1),
+        )
+
+
+class TaskAdmissionCoordinatorTests(unittest.TestCase):
+    def setUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.database = SQLiteDatabase(Path(self.temp_dir.name) / "admission.sqlite3")
+        self.database.initialize()
+        self.workspace_id = WorkspaceId("workspace-admission")
+        self.workflow_id = WorkflowId("workflow-admission")
+        self.clock = FakeClock()
+        self.scheduler = FairTaskScheduler(
+            max_queue_size=10,
+            aging_interval_seconds=10,
+            clock=self.clock,
+        )
+        self.assignment = TaskAssignmentService(
+            self.database,
+            clock=lambda: datetime.now(timezone.utc),
+        )
+        self.agent_runtime = AgentRuntime(self.database)
+        self.now = datetime.now(timezone.utc)
+
+    def tearDown(self):
+        self.temp_dir.cleanup()
+
+    def create_agent(self, suffix, capabilities=()):
+        return self.agent_runtime.ensure_primary_agent(
+            self.workspace_id,
+            TabId(f"tab-{suffix}"),
+            ConversationId(f"conversation-{suffix}"),
+            capability_refs=capabilities,
+        )
+
+    def create_ready_task(
+        self,
+        task_id,
+        *,
+        capabilities=("browser.read",),
+        priority=TaskPriority.NORMAL,
+    ):
+        task = Task(
+            TaskContract(
+                task_id=TaskId(task_id),
+                workspace_id=self.workspace_id,
+                goal=f"Execute {task_id}",
+                scope="Admission coordinator tests",
+                acceptance_criteria=(
+                    AcceptanceCriterion("required", "Complete", ("test-evidence",)),
+                ),
+                required_capabilities=capabilities,
+                priority=priority,
+            ),
+            workflow_id=self.workflow_id,
+            created_at=self.now,
+            updated_at=self.now,
+        )
+        with self.database.transaction() as unit:
+            unit.create_task(
+                task,
+                DomainEvent.now(
+                    event_type="task.created",
+                    sequence=1,
+                    payload={"state": task.state.value},
+                    workspace_id=self.workspace_id,
+                    task_id=task.contract.task_id,
+                ),
+            )
+            current = unit.get_task(task.contract.task_id)
+            planned = current.task.transition(TaskState.PLANNED, at=self.now)
+            unit.update_task(
+                planned,
+                DomainEvent.now(
+                    event_type="task.state_changed",
+                    sequence=unit.next_task_event_sequence(task.contract.task_id),
+                    payload={"state": planned.state.value},
+                    workspace_id=self.workspace_id,
+                    task_id=task.contract.task_id,
+                ),
+                expected_version=current.version,
+            )
+            current = unit.get_task(task.contract.task_id)
+            ready = current.task.transition(TaskState.READY, at=self.now)
+            unit.update_task(
+                ready,
+                DomainEvent.now(
+                    event_type="task.state_changed",
+                    sequence=unit.next_task_event_sequence(task.contract.task_id),
+                    payload={"state": ready.state.value},
+                    workspace_id=self.workspace_id,
+                    task_id=task.contract.task_id,
+                ),
+                expected_version=current.version,
+            )
+        with self.database.transaction() as unit:
+            return unit.get_task(task.contract.task_id)
+
+    def coordinator(self, gate):
+        return TaskAdmissionCoordinator(
+            self.database,
+            self.scheduler,
+            self.assignment,
+            gate,
+            lease_ttl_seconds=60,
+        )
+
+    def test_ready_task_is_admitted_by_policy_resource_gate_and_assigned_atomically(self):
+        self.create_agent("compatible", ("browser.read", "browser.click"))
+        record = self.create_ready_task(
+            "admit-success",
+            capabilities=("browser.read",),
+            priority=TaskPriority.HIGH,
+        )
+        gate = FakeAdmissionGate()
+        coordinator = self.coordinator(gate)
+
+        queued = coordinator.refresh_ready_tasks(self.workspace_id, self.workflow_id)
+        self.assertEqual((queued.ready, queued.enqueued, queued.duplicates), (1, 1, 0))
+        result = coordinator.admit_next()
+
+        self.assertEqual(result.status, TaskAdmissionStatus.ASSIGNED)
+        self.assertEqual(result.assignment.task.task.state, TaskState.ASSIGNED)
+        self.assertEqual(result.assignment.agent.agent.state.value, "active")
+        self.assertEqual(result.assignment.lease.lease.status.value, "active")
+        self.assertEqual(len(gate.calls), 1)
+        with self.database.transaction() as unit:
+            events = unit.events.list_for_task(unit.connection, record.task.contract.task_id)
+        admission_events = [event for event in events if event.event_type == "task.admission_accepted"]
+        self.assertEqual(len(admission_events), 1)
+        self.assertEqual(admission_events[0].payload["policy_decision_ref"], "policy-decision:test-allow")
+        self.assertEqual(admission_events[0].payload["resource_reservation_ref"], "resource-reservation:test-lease")
+
+    def test_gate_deferral_leaves_durable_task_ready_and_unassigned(self):
+        record = self.create_ready_task("admit-deferred")
+        gate = FakeAdmissionGate(deny=True)
+        coordinator = self.coordinator(gate)
+        coordinator.refresh_ready_tasks(self.workspace_id, self.workflow_id)
+
+        result = coordinator.admit_next()
+
+        self.assertEqual(result.status, TaskAdmissionStatus.DEFERRED)
+        with self.database.transaction() as unit:
+            stored = unit.get_task(record.task.contract.task_id)
+            lease = unit.get_active_task_lease(record.task.contract.task_id)
+        self.assertEqual(stored.task.state, TaskState.READY)
+        self.assertIsNone(stored.task.assigned_agent_id)
+        self.assertIsNone(lease)
+
+    def test_no_capability_compatible_agent_defers_without_mutating_task(self):
+        self.create_agent("insufficient", ("browser.read",))
+        record = self.create_ready_task(
+            "admit-no-agent", capabilities=("browser.read", "browser.click"),
+        )
+        coordinator = self.coordinator(FakeAdmissionGate())
+        coordinator.refresh_ready_tasks(self.workspace_id, self.workflow_id)
+
+        result = coordinator.admit_next()
+
+        self.assertEqual(result.status, TaskAdmissionStatus.DEFERRED)
+        with self.database.transaction() as unit:
+            stored = unit.get_task(record.task.contract.task_id)
+        self.assertEqual(stored.task.state, TaskState.READY)
+        self.assertIsNone(stored.task.assigned_agent_id)
+
+    def test_stale_gate_evidence_cannot_assign_a_changed_task(self):
+        self.create_agent("compatible", ("browser.read",))
+        record = self.create_ready_task("admit-stale")
+        def mutate(task_record):
+            with self.database.transaction() as unit:
+                current = unit.get_task(task_record.task.contract.task_id)
+                updated = current.task.with_verification(
+                    __import__("age_new.domain", fromlist=["CriterionVerification"]).CriterionVerification(
+                        "required",
+                        __import__("age_new.domain", fromlist=["VerificationStatus"]).VerificationStatus.PENDING,
+                    )
+                )
+                unit.update_task(
+                    updated,
+                    DomainEvent.now(
+                        event_type="task.state_changed",
+                        sequence=unit.next_task_event_sequence(task_record.task.contract.task_id),
+                        payload={"state": updated.state.value},
+                        workspace_id=self.workspace_id,
+                        task_id=task_record.task.contract.task_id,
+                    ),
+                    expected_version=current.version,
+                )
+        coordinator = self.coordinator(FakeAdmissionGate(mutate=mutate))
+        coordinator.refresh_ready_tasks(self.workspace_id, self.workflow_id)
+
+        result = coordinator.admit_next()
+
+        self.assertEqual(result.status, TaskAdmissionStatus.STALE)
+        with self.database.transaction() as unit:
+            stored = unit.get_task(record.task.contract.task_id)
+        self.assertEqual(stored.task.state, TaskState.READY)
+        self.assertIsNone(stored.task.assigned_agent_id)
+
+    def test_refresh_is_idempotent_and_queue_capacity_never_mutates_durable_tasks(self):
+        first = self.create_ready_task("queue-one")
+        second = self.create_ready_task("queue-two")
+        tiny_scheduler = FairTaskScheduler(
+            max_queue_size=1,
+            aging_interval_seconds=10,
+            clock=self.clock,
+        )
+        coordinator = TaskAdmissionCoordinator(
+            self.database,
+            tiny_scheduler,
+            self.assignment,
+            FakeAdmissionGate(),
+        )
+        refreshed = coordinator.refresh_ready_tasks(self.workspace_id, self.workflow_id)
+        self.assertEqual(refreshed.ready, 2)
+        self.assertEqual(refreshed.enqueued, 1)
+        self.assertTrue(refreshed.capacity_reached)
+        with self.database.transaction() as unit:
+            states = {
+                task_id: unit.get_task(task_id).task.state
+                for task_id in (first.task.contract.task_id, second.task.contract.task_id)
+            }
+        self.assertEqual(set(states.values()), {TaskState.READY})
+
+
+if __name__ == "__main__":
+    unittest.main()
