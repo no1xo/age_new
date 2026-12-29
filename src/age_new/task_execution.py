@@ -348,11 +348,13 @@ class TaskExecutionBinding:
             )
         if self._cancellation_token is not None:
             self._cancellation_token.raise_if_cancelled()
+            previous_cancellation_check = context.cancellation_check
+            cancellation_token = self._cancellation_token
             context = replace(
                 context,
                 cancellation_check=lambda: (
-                    self._cancellation_token.is_cancelled
-                    or context.cancellation_check()
+                    cancellation_token.is_cancelled
+                    or previous_cancellation_check()
                 ),
             )
         return self._service.execute_tool(
