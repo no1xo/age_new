@@ -1,0 +1,234 @@
+"""Bounded admission coordination over durable Tasks and fenced assignment."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from enum import StrEnum
+from typing import Protocol
+
+from age_new.domain.ids import TaskId, WorkflowId, WorkspaceId
+from age_new.domain.tasks import TaskAdmissionEvidence, TaskState
+from age_new.fair_scheduler import (
+    DuplicateScheduledTask,
+    FairTaskScheduler,
+    SchedulerQueueFull,
+)
+from age_new.persistence.database import SQLiteDatabase
+from age_new.persistence.supervisor_inbox import SupervisorAction, SupervisorDecision
+from age_new.task_assignment import (
+    AgentUnavailable,
+    TaskAssignmentResult,
+    TaskAssignmentService,
+    TaskNotAdmissible,
+)
+from age_new.task_graph import TaskGraphResolver
+
+
+class TaskAdmissionError(RuntimeError):
+    """Base admission coordination failure."""
+
+
+class TaskAdmissionGate(Protocol):
+    """Trusted host adapter for separate Policy Runtime and Resource Governor checks.
+
+    Implementations must return evidence only after both authority and resource
+    admission succeed. Agent capability declarations are suitability metadata and
+    never replace this gate or per-operation Policy Runtime checks.
+    """
+
+    def evaluate(self, task_record) -> TaskAdmissionEvidence | None:
+        """Return version-bound admission evidence, or None to defer the Task."""
+
+
+class TaskAdmissionStatus(StrEnum):
+    ASSIGNED = "assigned"
+    DEFERRED = "deferred"
+    STALE = "stale"
+
+
+@dataclass(frozen=True, slots=True)
+class TaskAdmissionQueueResult:
+    ready: int
+    enqueued: int
+    duplicates: int
+    capacity_reached: bool
+
+
+@dataclass(frozen=True, slots=True)
+class TaskAdmissionResult:
+    status: TaskAdmissionStatus
+    task_id: TaskId | None
+    assignment: TaskAssignmentResult | None = None
+    reason: str = ""
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.status, TaskAdmissionStatus):
+            raise TypeError("status must be TaskAdmissionStatus")
+        if self.task_id is not None and not isinstance(self.task_id, TaskId):
+            raise TypeError("task_id must be TaskId or None")
+        if self.status is TaskAdmissionStatus.ASSIGNED and self.assignment is None:
+            raise ValueError("assigned admission result requires an assignment")
+        if self.status is not TaskAdmissionStatus.ASSIGNED and self.assignment is not None:
+            raise ValueError("non-assigned admission result cannot contain an assignment")
+        if not isinstance(self.reason, str):
+            raise TypeError("reason must be a string")
+
+
+class TaskAdmissionCoordinator:
+    """Bridges Supervisor readiness, fair scheduling, admission gates, and assignment.
+
+    The scheduler is process-local and is rebuilt from durable Task records after
+    restart. This coordinator does not start workers, execute model turns, or bypass
+    Policy Runtime. Admission is explicit and bounded: callers invoke one scheduling
+    step after event delivery or a resource-capacity change.
+    """
+
+    def __init__(
+        self,
+        database: SQLiteDatabase,
+        scheduler: FairTaskScheduler,
+        assignment_service: TaskAssignmentService,
+        admission_gate: TaskAdmissionGate,
+        *,
+        graph_resolver: TaskGraphResolver | None = None,
+        lease_ttl_seconds: int | float = 60,
+        outbox_destinations: tuple[str, ...] = (),
+    ) -> None:
+        if not callable(getattr(database, "transaction", None)):
+            raise TypeError("database must provide transaction()")
+        if not isinstance(scheduler, FairTaskScheduler):
+            raise TypeError("scheduler must be FairTaskScheduler")
+        if not isinstance(assignment_service, TaskAssignmentService):
+            raise TypeError("assignment_service must be TaskAssignmentService")
+        if assignment_service.database is not database:
+            raise ValueError("admission coordinator and assignment service must share one database")
+        if not callable(getattr(admission_gate, "evaluate", None)):
+            raise TypeError("admission_gate must provide evaluate()")
+        if isinstance(outbox_destinations, str) or any(
+            not isinstance(item, str) or not item.strip()
+            for item in outbox_destinations
+        ):
+            raise ValueError("outbox_destinations must contain non-empty destination strings")
+        self.database = database
+        self.scheduler = scheduler
+        self.assignment_service = assignment_service
+        self.admission_gate = admission_gate
+        self.graph_resolver = graph_resolver or TaskGraphResolver()
+        self.lease_ttl_seconds = lease_ttl_seconds
+        self.outbox_destinations = tuple(outbox_destinations)
+
+    def refresh_ready_tasks(
+        self,
+        workspace_id: WorkspaceId,
+        workflow_id: WorkflowId | None,
+    ) -> TaskAdmissionQueueResult:
+        """Rebuild this workflow's schedulable set from authoritative durable state."""
+        with self.database.transaction() as unit_of_work:
+            records = unit_of_work.list_tasks_for_workflow(workspace_id, workflow_id)
+        graph = self.graph_resolver.resolve(
+            records, workspace_id=workspace_id, workflow_id=workflow_id,
+        )
+        by_id = {record.task.contract.task_id: record for record in records}
+        enqueued = 0
+        duplicates = 0
+        capacity_reached = False
+        for task_id in graph.ready_task_ids:
+            try:
+                self.scheduler.enqueue_task(by_id[task_id].task)
+                enqueued += 1
+            except DuplicateScheduledTask:
+                duplicates += 1
+            except SchedulerQueueFull:
+                capacity_reached = True
+                break
+        return TaskAdmissionQueueResult(
+            ready=len(graph.ready_task_ids),
+            enqueued=enqueued,
+            duplicates=duplicates,
+            capacity_reached=capacity_reached,
+        )
+
+    def enqueue_supervisor_decision(
+        self,
+        decision: SupervisorDecision,
+    ) -> TaskAdmissionQueueResult:
+        """Queue only the ready IDs explicitly emitted by a durable Supervisor decision."""
+        if not isinstance(decision, SupervisorDecision):
+            raise TypeError("decision must be SupervisorDecision")
+        if decision.action is not SupervisorAction.READY_FOR_ADMISSION:
+            return TaskAdmissionQueueResult(ready=0, enqueued=0, duplicates=0, capacity_reached=False)
+        with self.database.transaction() as unit_of_work:
+            records = tuple(
+                record
+                for task_id in decision.ready_task_ids
+                if (record := unit_of_work.get_task(task_id)) is not None
+                and record.task.state is TaskState.READY
+            )
+        enqueued = 0
+        duplicates = 0
+        capacity_reached = False
+        for record in records:
+            try:
+                self.scheduler.enqueue_task(record.task)
+                enqueued += 1
+            except DuplicateScheduledTask:
+                duplicates += 1
+            except SchedulerQueueFull:
+                capacity_reached = True
+                break
+        return TaskAdmissionQueueResult(
+            ready=len(records),
+            enqueued=enqueued,
+            duplicates=duplicates,
+            capacity_reached=capacity_reached,
+        )
+
+    def admit_next(self) -> TaskAdmissionResult | None:
+        """Evaluate and assign at most one scheduled Task; never starts its worker."""
+        scheduled = self.scheduler.dequeue()
+        if scheduled is None:
+            return None
+        task_id = TaskId(scheduled.task_id)
+        with self.database.transaction() as unit_of_work:
+            task_record = unit_of_work.get_task(task_id)
+        if task_record is None or task_record.task.state is not TaskState.READY:
+            return TaskAdmissionResult(
+                TaskAdmissionStatus.STALE, task_id,
+                reason="durable Task is missing or no longer READY",
+            )
+
+        evidence = self.admission_gate.evaluate(task_record)
+        if evidence is None:
+            return TaskAdmissionResult(
+                TaskAdmissionStatus.DEFERRED, task_id,
+                reason="Policy Runtime or Resource Governor deferred admission",
+            )
+        if not isinstance(evidence, TaskAdmissionEvidence):
+            raise TypeError("admission gate must return TaskAdmissionEvidence or None")
+        if (
+            evidence.task_id != task_id
+            or evidence.workspace_id != task_record.task.contract.workspace_id
+            or evidence.task_version != task_record.version
+        ):
+            raise TaskAdmissionError("admission gate returned evidence for a different or stale Task")
+
+        try:
+            assignment = self.assignment_service.assign_first_compatible_agent(
+                task_id,
+                admission_evidence=evidence,
+                lease_ttl_seconds=self.lease_ttl_seconds,
+                outbox_destinations=self.outbox_destinations,
+            )
+        except AgentUnavailable as error:
+            return TaskAdmissionResult(
+                TaskAdmissionStatus.DEFERRED, task_id,
+                reason=str(error),
+            )
+        except TaskNotAdmissible as error:
+            return TaskAdmissionResult(
+                TaskAdmissionStatus.STALE, task_id,
+                reason=str(error),
+            )
+        return TaskAdmissionResult(
+            TaskAdmissionStatus.ASSIGNED, task_id, assignment=assignment,
+        )
