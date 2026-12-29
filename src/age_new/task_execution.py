@@ -4,6 +4,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
+from threading import Lock
 from typing import Callable
 
 from age_new.context_compiler import ContextCompilationRequest, TokenCounter
@@ -67,6 +68,20 @@ class TaskExecutionService:
         self.tool_executor = tool_executor
         self.cancellation_registry = cancellation_registry or TaskCancellationRegistry()
         self.clock = clock
+        self._model_turn_lock = Lock()
+        self._active_model_turns: set[TaskId] = set()
+
+    def _claim_model_turn(self, task_id: TaskId) -> None:
+        with self._model_turn_lock:
+            if task_id in self._active_model_turns:
+                raise TaskExecutionNotAdmissible(
+                    "Task already has an active model turn"
+                )
+            self._active_model_turns.add(task_id)
+
+    def _release_model_turn(self, task_id: TaskId) -> None:
+        with self._model_turn_lock:
+            self._active_model_turns.discard(task_id)
 
     def _now(self) -> datetime:
         value = self.clock()
@@ -149,10 +164,15 @@ class TaskExecutionService:
             raise TypeError("request must be InferenceRequest")
         if not callable(context_resolver):
             raise TypeError("context_resolver must be callable")
-        token = self.cancellation_registry.register(
-            task_id, linked_token=request.cancellation_token,
-        )
+        # One Task may have only one active model/tool loop. Without this
+        # guard, concurrent calls share the registry token and the first caller
+        # to finish can unregister cancellation for the still-running caller.
+        self._claim_model_turn(task_id)
+        token = None
         try:
+            token = self.cancellation_registry.register(
+                task_id, linked_token=request.cancellation_token,
+            )
             token.raise_if_cancelled()
             bound_request = replace(request, cancellation_token=token)
             execution_binding = self.bind(
@@ -168,7 +188,9 @@ class TaskExecutionService:
                 execution_binding=execution_binding,
             )
         finally:
-            self.cancellation_registry.unregister(task_id, token)
+            if token is not None:
+                self.cancellation_registry.unregister(task_id, token)
+            self._release_model_turn(task_id)
 
     def bind(
         self,

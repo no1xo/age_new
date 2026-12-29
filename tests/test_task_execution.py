@@ -117,6 +117,20 @@ class TaskExecutionServiceTests(unittest.TestCase):
     def tearDown(self):
         self.temp_dir.cleanup()
 
+    def test_only_one_model_turn_can_be_active_per_task(self):
+        self.service._claim_model_turn(self.task_id)
+        try:
+            with self.assertRaisesRegex(
+                TaskExecutionNotAdmissible, "active model turn",
+            ):
+                self.service._claim_model_turn(self.task_id)
+        finally:
+            self.service._release_model_turn(self.task_id)
+
+        # A completed turn releases its claim so a later turn can proceed.
+        self.service._claim_model_turn(self.task_id)
+        self.service._release_model_turn(self.task_id)
+
     def test_start_is_fenced_and_idempotent(self):
         first = self.service.start(self.task_id, self.lease_id, self.fencing_token)
         second = self.service.start(self.task_id, self.lease_id, self.fencing_token)
