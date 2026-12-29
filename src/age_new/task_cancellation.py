@@ -1,47 +1,48 @@
 """In-memory cooperative cancellation for active Task execution attempts."""
 from __future__ import annotations
 
-import threading
-
+from age_new.cancellation import CancellationToken, InferenceCancelled
 from age_new.domain.ids import TaskId
 
 
-class TaskCancelled(RuntimeError):
+class TaskCancelled(InferenceCancelled):
     """A Task execution attempt was cooperatively cancelled."""
 
 
-class TaskCancellationToken:
-    """One-way cancellation signal for one Task execution owner."""
+class TaskCancellationToken(CancellationToken):
+    """One-way cancellation signal linked to the Task and optional caller token."""
 
-    def __init__(self) -> None:
-        self._event = threading.Event()
-        self._lock = threading.Lock()
-        self._reason = "task_cancelled"
+    def __init__(self, linked_token: CancellationToken | None = None) -> None:
+        super().__init__()
+        if linked_token is not None and not isinstance(linked_token, CancellationToken):
+            raise TypeError("linked_token must be CancellationToken or None")
+        if linked_token is self:
+            raise ValueError("a cancellation token cannot be linked to itself")
+        self._linked_token = linked_token
 
-    def cancel(self, reason: str = "task_cancelled") -> bool:
-        if not isinstance(reason, str) or not reason.strip():
-            raise ValueError("cancellation reason must be non-empty")
-        with self._lock:
-            if self._event.is_set():
-                return False
-            self._reason = reason
-            self._event.set()
-            return True
+    @property
+    def linked_token(self) -> CancellationToken | None:
+        return self._linked_token
 
     @property
     def is_cancelled(self) -> bool:
-        return self._event.is_set()
+        return super().is_cancelled or bool(
+            self._linked_token is not None and self._linked_token.is_cancelled
+        )
 
     @property
     def reason(self) -> str | None:
-        if not self._event.is_set():
-            return None
-        with self._lock:
-            return self._reason
+        if super().is_cancelled:
+            return super().reason
+        if self._linked_token is not None:
+            return self._linked_token.reason
+        return None
 
     def raise_if_cancelled(self) -> None:
-        if self._event.is_set():
-            raise TaskCancelled(self.reason or "task_cancelled")
+        if super().is_cancelled:
+            raise TaskCancelled(super().reason or "task_cancelled")
+        if self._linked_token is not None:
+            self._linked_token.raise_if_cancelled()
 
 
 class TaskCancellationRegistry:
@@ -52,17 +53,27 @@ class TaskCancellationRegistry:
     """
 
     def __init__(self) -> None:
+        import threading
         self._lock = threading.RLock()
         self._tokens: dict[TaskId, TaskCancellationToken] = {}
 
-    def register(self, task_id: TaskId) -> TaskCancellationToken:
+    def register(
+        self,
+        task_id: TaskId,
+        *,
+        linked_token: CancellationToken | None = None,
+    ) -> TaskCancellationToken:
         if not isinstance(task_id, TaskId):
             raise TypeError("task_id must be TaskId")
+        if linked_token is not None and not isinstance(linked_token, CancellationToken):
+            raise TypeError("linked_token must be CancellationToken or None")
         with self._lock:
             token = self._tokens.get(task_id)
             if token is None:
-                token = TaskCancellationToken()
+                token = TaskCancellationToken(linked_token)
                 self._tokens[task_id] = token
+            elif linked_token is not None and token.linked_token is not linked_token:
+                raise RuntimeError("Task already has an active execution with a different cancellation token")
             return token
 
     def cancel(self, task_id: TaskId, *, reason: str) -> bool:
