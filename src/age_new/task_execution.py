@@ -100,8 +100,8 @@ class TaskExecutionService:
             raise TypeError("task_id must be TaskId")
         if not isinstance(lease_id, LeaseId):
             raise TypeError("lease_id must be LeaseId")
-        now = self._now()
         with self.database.transaction() as unit:
+            now = self._now()
             current = unit.get_task(task_id)
             if current is None:
                 raise TaskExecutionNotAdmissible("Task does not exist")
