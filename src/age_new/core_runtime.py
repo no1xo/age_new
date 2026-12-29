@@ -149,6 +149,7 @@ def _compose_runtime_services(
         database,
         supervisor_transport,
         worker_id=f"core-runtime-{uuid4().hex}",
+        destinations=(TaskSupervisorTransport.DESTINATION,),
     )
     task_execution = None
     if tool_executor_factory is not None:
