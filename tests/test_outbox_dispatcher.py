@@ -18,6 +18,7 @@ from age_new.persistence import (
 class FakeTransport:
     def __init__(self, *, fail_first=False, accept_then_fail=False):
         self.event_ids = []
+        self.destinations = []
         self.fail_first = fail_first
         self.accept_then_fail = accept_then_fail
         self.calls = 0
@@ -25,6 +26,7 @@ class FakeTransport:
     def publish(self, destination, event):
         self.calls += 1
         self.event_ids.append(event.event_id)
+        self.destinations.append(destination)
         if self.fail_first and self.calls == 1:
             if self.accept_then_fail:
                 raise ConnectionError("acknowledgement lost after acceptance")
@@ -71,6 +73,30 @@ class OutboxDispatcherTests(unittest.TestCase):
         with self.database.transaction() as unit_of_work:
             self.assertEqual(unit_of_work.outbox.list_pending(unit_of_work.connection), ())
         self.assertEqual(dispatcher.dispatch_once().claimed, 0)
+
+    def test_dispatcher_claims_only_configured_destinations(self):
+        with self.database.transaction() as unit_of_work:
+            unit_of_work.enqueue_outbox(self.event.event_id, "task-supervisor")
+        transport = FakeTransport()
+        dispatcher = OutboxDispatcher(
+            self.database,
+            transport,
+            worker_id="supervisor-only",
+            lease_duration=timedelta(seconds=10),
+            base_retry_delay=timedelta(seconds=2),
+            max_retry_delay=timedelta(seconds=8),
+            clock=lambda: self.now,
+            destinations=("task-supervisor",),
+        )
+
+        result = dispatcher.dispatch_once()
+
+        self.assertEqual((result.claimed, result.delivered, result.deferred), (1, 1, 0))
+        self.assertEqual(transport.destinations, ["task-supervisor"])
+        with self.database.transaction() as unit_of_work:
+            pending = unit_of_work.outbox.list_pending(unit_of_work.connection)
+        self.assertEqual(len(pending), 1)
+        self.assertEqual(pending[0].destination, "projection-worker")
 
     def test_failed_publish_is_deferred_with_bounded_backoff(self):
         transport = FakeTransport(fail_first=True)
