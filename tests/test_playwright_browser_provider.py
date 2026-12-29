@@ -4,7 +4,7 @@ from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib.util import find_spec
 import time
-from threading import Thread
+from threading import Event, Thread
 from types import SimpleNamespace
 import unittest
 
@@ -17,7 +17,19 @@ from age_new.tool_registry import ToolRegistry
 
 
 class _FixtureHandler(BaseHTTPRequestHandler):
+    slow_navigation_started = Event()
+
     def do_GET(self):
+        if self.path == "/slow-navigation":
+            self.slow_navigation_started.set()
+            time.sleep(0.5)
+            body = b"<!doctype html><title>slow navigation fixture</title>"
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         if self.path == "/download":
             body = b"age-new-playwright-download-fixture"
             self.send_response(200)
@@ -469,6 +481,47 @@ class PlaywrightBrowserProviderTests(unittest.TestCase):
             )
         finally:
             restarted.close()
+
+
+    def test_navigation_timeout_after_remote_request_is_bounded_and_observationless(self):
+        from playwright.sync_api import TimeoutError as PlaywrightTimeoutError
+
+        self.provider.close()
+        self.provider = PlaywrightBrowserProvider(
+            allowed_origins=(self.origin,),
+            headless=True,
+            action_timeout_ms=100,
+        )
+        _FixtureHandler.slow_navigation_started.clear()
+        tab_id = TabId("playwright-timeout-tab")
+        execution_session_id = ExecutionSessionId("playwright-timeout-execution")
+        session_id = self.provider.open_session(tab_id, execution_session_id)
+        invocation = self._invocation(
+            session_id,
+            execution_session_id,
+            tool_name="browser_navigate_v1",
+            arguments={
+                "session_id": str(session_id),
+                "url": self.origin + "/slow-navigation",
+            },
+        )
+        guard_entries = []
+        with self.assertRaises(PlaywrightTimeoutError):
+            self.provider.execute(
+                invocation,
+                before_side_effect=lambda: None,
+                side_effect_guard=lambda: self._guard(
+                    lambda: None, guard_entries,
+                ),
+            )
+
+        self.assertTrue(
+            _FixtureHandler.slow_navigation_started.wait(timeout=2),
+            "the remote fixture must receive the navigation before timeout",
+        )
+        self.assertEqual(guard_entries, [True])
+        session = self.provider._sessions[str(session_id)]
+        self.assertIsNone(session.state.current_observation)
 
 
 

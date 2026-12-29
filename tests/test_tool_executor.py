@@ -25,6 +25,7 @@ from age_new.domain.ids import ModelId, OperationId, ResourceId
 from age_new.domain.resource_leases import ResourceAccessMode, ResourceKind
 from age_new.persistence import SQLiteDatabase
 from age_new.persistence.operation_journal import IdempotencyConflict, OperationStatus
+from age_new.persistence.recovery import RecoveryDisposition, RecoveryPlanner
 from age_new.policy_runtime import PolicyPrincipal, PolicyRules, PolicyRuntime
 from age_new.resource_lease_manager import ResourceLeaseManager, ResourceLeaseRequest
 from age_new.task_assignment import TaskAssignmentService
@@ -537,6 +538,49 @@ class ToolExecutorTests(unittest.TestCase):
             self.assertEqual(replay.exception.operation_id, raised.exception.operation_id)
             self.assertEqual(provider.calls, 1)
             self.assertEqual(provider.effects, 1)
+
+    def test_adapter_timeout_after_dispatch_is_unknown_and_never_replayed(self):
+        class TimedOutWriter(_WorkspaceWriter):
+            def execute(self, invocation, *, before_side_effect, side_effect_guard):
+                self.calls += 1
+                before_side_effect()
+                with side_effect_guard():
+                    self.effects += 1
+                    raise TimeoutError("provider response timed out after dispatch")
+
+        with tempfile.TemporaryDirectory() as temporary:
+            provider = TimedOutWriter()
+            executor, provider, context, database = self._runtime(
+                Path(temporary), provider,
+            )
+            proposal = ToolCallProposal(
+                "call-tool-timeout", "workspace_write_v1",
+                '{"path":"result.txt","content":"dispatch may have completed"}',
+            )
+            with self.assertRaises(ToolExecutionError) as raised:
+                executor.execute(
+                    proposal, context, idempotency_key="task-tool-call-timeout",
+                )
+            self.assertEqual(raised.exception.status, OperationStatus.OUTCOME_UNKNOWN)
+            self.assertEqual(raised.exception.error_code, "TimeoutError")
+            with database.transaction() as unit:
+                operation = unit.get_operation(raised.exception.operation_id)
+            self.assertEqual(operation.status, OperationStatus.OUTCOME_UNKNOWN)
+            self.assertEqual(provider.calls, 1)
+            self.assertEqual(provider.effects, 1)
+
+            plan = RecoveryPlanner().inspect(database, TaskId("task-tool-executor"))
+            self.assertEqual(plan.disposition, RecoveryDisposition.RECONCILIATION_REQUIRED)
+            self.assertEqual(plan.unresolved_operation_ids, (operation.operation_id,))
+
+            with self.assertRaises(ToolExecutionError) as replay:
+                executor.execute(
+                    proposal, context, idempotency_key="task-tool-call-timeout",
+                )
+            self.assertEqual(replay.exception.status, OperationStatus.OUTCOME_UNKNOWN)
+            self.assertEqual(replay.exception.operation_id, operation.operation_id)
+            self.assertEqual(provider.calls, 1, "a timed-out side effect must never be replayed")
+            self.assertEqual(provider.effects, 1, "a timed-out side effect must never be repeated")
 
     def test_provider_proven_not_dispatched_is_failed_not_outcome_unknown(self):
         class _NotDispatchedWriter(_WorkspaceWriter):
