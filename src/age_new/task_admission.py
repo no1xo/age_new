@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from enum import StrEnum
 import math
-from typing import Protocol
+from typing import Callable, Protocol
 
 from age_new.domain.events import DomainEvent
 from age_new.domain.ids import TaskId, WorkflowId, WorkspaceId
@@ -112,6 +112,7 @@ class TaskAdmissionCoordinator:
         graph_resolver: TaskGraphResolver | None = None,
         lease_ttl_seconds: int | float = 60,
         outbox_destinations: tuple[str, ...] = (),
+        clock: Callable[[], datetime] | None = None,
     ) -> None:
         if not callable(getattr(database, "transaction", None)):
             raise TypeError("database must provide transaction()")
@@ -144,6 +145,7 @@ class TaskAdmissionCoordinator:
         self.graph_resolver = graph_resolver or TaskGraphResolver()
         self.lease_ttl_seconds = lease_ttl_seconds
         self.outbox_destinations = tuple(outbox_destinations)
+        self.clock = clock or (lambda: datetime.now(timezone.utc))
 
     def refresh_ready_tasks(
         self,
@@ -314,9 +316,6 @@ class TaskAdmissionCoordinator:
         if not isinstance(expires_at, datetime) or expires_at.tzinfo is None or expires_at.utcoffset() is None:
             raise ValueError("expires_at must be a timezone-aware datetime")
         expires_at = expires_at.astimezone(timezone.utc)
-        now = datetime.now(timezone.utc)
-        if expires_at <= max(now, evidence.expires_at):
-            raise ValueError("renewed expiry must extend the current unexpired reservation")
         renew = getattr(self.admission_gate, "renew", None)
         if not callable(renew):
             raise TaskAdmissionError("configured admission gate does not support reservation renewal")
@@ -326,6 +325,11 @@ class TaskAdmissionCoordinator:
             events = unit_of_work.events.list_for_task(
                 unit_of_work.connection, evidence.task_id,
             )
+        # Sample after the read transaction has acquired and released the writer
+        # lock; lock contention must not let an already-expired reservation renew.
+        now = self.clock()
+        if expires_at <= max(now, evidence.expires_at):
+            raise ValueError("renewed expiry must extend the current unexpired reservation")
         if task_record is None or task_record.task.state not in {
             TaskState.ASSIGNED, TaskState.RUNNING,
         }:
