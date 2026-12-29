@@ -326,7 +326,7 @@ class TaskAdmissionCoordinator:
                 raise TaskAdmissionError("admission evidence was invalid and reservation release failed") from release_error
             raise TaskAdmissionError("admission gate returned evidence for a different or stale Task")
 
-        remaining_seconds = (evidence.expires_at - datetime.now(timezone.utc)).total_seconds()
+        remaining_seconds = (evidence.expires_at - datetime.now(timezone.utc)).total_seconds() - 1.0
         effective_ttl = min(float(self.lease_ttl_seconds), remaining_seconds)
         if effective_ttl < 1:
             self.admission_gate.release(evidence)
