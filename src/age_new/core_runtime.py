@@ -12,6 +12,7 @@ from age_new.agent_runtime import AgentRuntime
 from age_new.domain.ids import WorkspaceId
 from age_new.persistence import SQLiteDatabase, TombstoneJournal
 from age_new.task_assignment import TaskAssignmentService
+from age_new.task_cancellation import TaskCancellationRegistry
 from age_new.task_execution import TaskExecutionService
 from age_new.task_leases import TaskLeaseManager
 from age_new.task_supervisor import TaskSupervisor, TaskSupervisorTransport
@@ -71,6 +72,7 @@ class CoreRuntimeServices:
     task_supervisor: TaskSupervisor
     supervisor_transport: TaskSupervisorTransport
     task_lease_manager: TaskLeaseManager
+    task_cancellation_registry: TaskCancellationRegistry
     task_execution: TaskExecutionService | None
 
 
@@ -80,7 +82,8 @@ def _compose_runtime_services(
     tool_executor_factory: Callable[[SQLiteDatabase, TaskLeaseManager], ToolExecutor] | None = None,
 ) -> CoreRuntimeServices:
     """Wire canonical services; execution is enabled only by an explicit executor factory."""
-    supervisor = TaskSupervisor(database)
+    cancellation_registry = TaskCancellationRegistry()
+    supervisor = TaskSupervisor(database, cancellation_registry=cancellation_registry)
     task_lease_manager = TaskLeaseManager(database)
     task_execution = None
     if tool_executor_factory is not None:
@@ -91,6 +94,7 @@ def _compose_runtime_services(
             raise ValueError("ToolExecutor factory must reuse the Core Runtime TaskLeaseManager")
         task_execution = TaskExecutionService(
             database, task_lease_manager, tool_executor,
+            cancellation_registry=cancellation_registry,
         )
     return CoreRuntimeServices(
         agent_runtime=AgentRuntime(database),
@@ -98,6 +102,7 @@ def _compose_runtime_services(
         task_supervisor=supervisor,
         supervisor_transport=TaskSupervisorTransport(supervisor),
         task_lease_manager=task_lease_manager,
+        task_cancellation_registry=cancellation_registry,
         task_execution=task_execution,
     )
 
