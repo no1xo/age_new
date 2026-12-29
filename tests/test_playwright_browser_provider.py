@@ -398,5 +398,66 @@ class PlaywrightBrowserProviderTests(unittest.TestCase):
         self.assertFalse(snapshot.resolve_tool("browser_fill_v1").requires_approval)
 
 
+    def test_provider_restart_uses_new_resource_identity_and_rejects_stale_observation(self):
+        tab = TabId("playwright-restart-tab")
+        execution = ExecutionSessionId("playwright-restart-execution")
+        session_id = self.provider.open_session(tab, execution)
+        old_resource_id = self.provider.resource_id({"session_id": str(session_id)})
+        old_observation = self.provider.execute(
+            self._invocation(
+                session_id, execution, tool_name="browser_navigate_v1",
+                arguments={"session_id": str(session_id), "url": self.url},
+            ),
+            before_side_effect=lambda: None,
+            side_effect_guard=lambda: self._guard(lambda: None, []),
+        )
+
+        # A new provider instance represents a process restart. Even if a caller
+        # reuses the old opaque session ID, its new isolated context must receive
+        # a distinct durable resource identity and must not inherit observations.
+        restarted = PlaywrightBrowserProvider(
+            allowed_origins=(self.origin,), headless=True,
+        )
+        try:
+            restarted_session = restarted.open_session(tab, execution, session_id=session_id)
+            new_resource_id = restarted.resource_id({"session_id": str(restarted_session)})
+            self.assertEqual(restarted_session, session_id)
+            self.assertNotEqual(new_resource_id, old_resource_id)
+
+            stale_invocation = SimpleNamespace(
+                tool_name="browser_inspect_v1",
+                arguments={
+                    "session_id": str(restarted_session),
+                    "expected_revision": old_observation["revision"],
+                    "expected_snapshot_hash": old_observation["snapshot_hash"],
+                },
+                resource_id=str(new_resource_id),
+                execution_session_id=str(execution),
+                deadline_at=datetime.now(timezone.utc) + timedelta(seconds=15),
+                is_cancelled=lambda: False,
+                tab_id=old_observation["tab_id"],
+                origin=old_observation["origin"],
+                observation_id=old_observation["observation_id"],
+                observation_version=old_observation["revision"],
+                observed_at=datetime.fromisoformat(old_observation["observed_at"]),
+            )
+            with self.assertRaises(BrowserObservationMismatch):
+                restarted.execute(
+                    stale_invocation,
+                    before_side_effect=lambda: self.fail(
+                        "stale observation must be rejected before side-effect boundary"
+                    ),
+                    side_effect_guard=lambda: self.fail(
+                        "stale observation must not enter the side-effect guard"
+                    ),
+                )
+            self.assertIsNone(
+                restarted._sessions[str(restarted_session)].state.current_observation
+            )
+        finally:
+            restarted.close()
+
+
+
 if __name__ == "__main__":
     unittest.main()
