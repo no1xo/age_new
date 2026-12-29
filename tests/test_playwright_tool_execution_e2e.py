@@ -1,4 +1,5 @@
 """End-to-end Playwright actions through ToolExecutor, PolicyRuntime and durable journals."""
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from http.server import ThreadingHTTPServer
 from importlib.util import find_spec
@@ -442,6 +443,126 @@ class PlaywrightToolExecutionE2ETests(unittest.TestCase):
                 for result in (navigation, screenshot, downloaded, filled, clicked, submitted):
                     with artifact_storage.open_verified(result.artifact) as stream:
                         self.assertEqual(len(stream.read()), result.artifact.byte_size)
+
+                # Simulate a process restart while the Task lease and old
+                # durable resource lease remain live. The new provider may be
+                # given the same logical session ID, but it must get a new
+                # resource identity and a separately acquired lease.
+                provider.close()
+                restarted_provider = PlaywrightBrowserProvider(
+                    allowed_origins=(self.origin,), headless=True,
+                )
+                try:
+                    restarted_session_id = restarted_provider.open_session(
+                        tab_id, execution_id, session_id=session_id,
+                    )
+                    self.assertEqual(restarted_session_id, session_id)
+                    restarted_resource_id = restarted_provider.resource_id(
+                        {"session_id": str(restarted_session_id)}
+                    )
+                    self.assertNotEqual(restarted_resource_id, resource_id)
+                    restarted_resource = resource_manager.acquire(
+                        task_id,
+                        agent.agent.contract.agent_id,
+                        task_lease.attempt_id,
+                        task_lease.execution_session_id,
+                        task_lease.lease_id,
+                        task_lease.fencing_token,
+                        ResourceLeaseRequest(
+                            restarted_resource_id,
+                            ResourceKind.BROWSER_TAB,
+                            ResourceAccessMode.EXCLUSIVE,
+                        ),
+                        ttl_seconds=180,
+                    )
+                    self.assertNotEqual(
+                        restarted_resource.lease.lease_id, resource.lease.lease_id,
+                    )
+                    self.assertEqual(
+                        restarted_resource.lease.execution_session_id, execution_id,
+                    )
+                    self.assertEqual(
+                        restarted_resource.lease.fencing_token, 1,
+                    )
+                    resource_manager.validate(
+                        restarted_resource.lease.lease_id,
+                        restarted_resource.lease.fencing_token,
+                        task_lease.lease_id,
+                        task_lease.fencing_token,
+                    )
+                    # The prior provider's durable lease remains valid as a
+                    # historical resource record, but cannot authorize the new
+                    # provider because its derived ResourceId is different.
+                    with database.transaction() as unit:
+                        old_resource_record = unit.get_resource_lease(resource.lease.lease_id)
+                    self.assertEqual(old_resource_record.lease.status.value, "active")
+
+                    restarted_registry = ToolRegistry()
+                    restarted_provider.register_tools(restarted_registry)
+                    restarted_executor = ToolExecutor(
+                        restarted_registry.freeze(), policy, TaskLeaseManager(database),
+                        resource_manager, database, artifact_storage,
+                    )
+                    from dataclasses import replace
+                    stale_context = replace(
+                        base_context,
+                        resource_lease_id=restarted_resource.lease.lease_id,
+                        resource_fencing_token=restarted_resource.lease.fencing_token,
+                        tab_id=unknown_observation["tab_id"],
+                        origin=unknown_observation["origin"],
+                        observation_id=unknown_observation["observation_id"],
+                        observation_version=unknown_observation["revision"],
+                        observed_at=datetime.fromisoformat(unknown_observation["observed_at"]),
+                    )
+                    stale_fill = proposal(
+                        "playwright-restart-stale-fill",
+                        "browser_fill_v1",
+                        {
+                            "session_id": str(restarted_session_id),
+                            "expected_revision": unknown_observation["revision"],
+                            "expected_snapshot_hash": unknown_observation["snapshot_hash"],
+                            "target_ref": "slot-1",
+                            "value": "must-not-cross-side-effect-boundary",
+                        },
+                    )
+                    guard_entries = []
+                    original_execute = restarted_provider.execute
+
+                    def track_provider_execute(invocation, *, before_side_effect, side_effect_guard):
+                        @contextmanager
+                        def tracked_guard():
+                            guard_entries.append("entered")
+                            with side_effect_guard():
+                                yield
+                        return original_execute(
+                            invocation,
+                            before_side_effect=before_side_effect,
+                            side_effect_guard=tracked_guard,
+                        )
+
+                    restarted_provider.execute = track_provider_execute
+                    with self.assertRaises(ToolExecutionError) as stale_failure:
+                        restarted_executor.execute(
+                            stale_fill, stale_context,
+                            idempotency_key="playwright-restart-stale-fill",
+                        )
+                    self.assertEqual(stale_failure.exception.status.value, "outcome_unknown")
+                    self.assertEqual(guard_entries, [])
+                    self.assertIsNone(
+                        restarted_provider._sessions[str(restarted_session_id)].state.current_observation
+                    )
+                    with database.transaction() as unit:
+                        restarted_operation = next(
+                            item for item in unit.list_task_operations(task_id)
+                            if item.idempotency_key == "playwright-restart-stale-fill"
+                        )
+                        current_new_resource = unit.get_resource_lease(
+                            restarted_resource.lease.lease_id
+                        )
+                    self.assertEqual(restarted_operation.status.value, "outcome_unknown")
+                    self.assertEqual(current_new_resource.lease.status.value, "active")
+                finally:
+                    restarted_provider.close()
             finally:
                 provider.close()
 
