@@ -496,14 +496,15 @@ class CoreRuntimeTests(unittest.TestCase):
                 )
                 current = unit.get_task(task_id)
                 ready = current.task.transition(TaskState.READY, at=now)
+                ready_event = DomainEvent.now(
+                    event_type="task.state_changed",
+                    sequence=unit.next_task_event_sequence(task_id),
+                    payload={"state": ready.state.value},
+                    workspace_id=workspace_id, task_id=task_id,
+                )
                 unit.update_task(
                     ready,
-                    DomainEvent.now(
-                        event_type="task.state_changed",
-                        sequence=unit.next_task_event_sequence(task_id),
-                        payload={"state": ready.state.value},
-                        workspace_id=workspace_id, task_id=task_id,
-                    ),
+                    ready_event,
                     expected_version=current.version,
                     outbox_destinations=(TaskSupervisorTransport.DESTINATION,),
                 )
@@ -543,6 +544,9 @@ class CoreRuntimeTests(unittest.TestCase):
                 self.assertEqual(len(services.task_scheduler), 1)
                 dispatch = runtime.dispatch_once()
                 self.assertEqual((dispatch.claimed, dispatch.delivered), (1, 1))
+                with database.transaction() as unit:
+                    decision = unit.get_supervisor_decision(ready_event.event_id)
+                self.assertEqual(decision.action.value, "ready_for_admission")
                 self.assertEqual(len(services.task_scheduler), 1)
                 result = runtime.admit_once()
                 self.assertEqual(result.status.value, "assigned")
