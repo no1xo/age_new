@@ -6,13 +6,14 @@
 
 ## Current verified state
 
-- Main includes PR #315, merge commit 7d7349f13c91f71cc00e7f85518bf7649a45025d. Task assignment now caps a newly issued lease at the admission reservation expiry minus a one-second safety margin, computed after acquiring the SQLite writer lock; insufficient remaining window rejects with transaction rollback. PR #313's post-lock clock sampling remains the prerequisite that makes this bound reliable.
+- Main includes PR #319, merge commit cfc683a773e259cd64ccb7709c074bdb20714d7c. Admission renewal now rechecks the returned reservation expiry after the external gate call, inside the SQLite write transaction immediately before durable append; expired results are rejected and distinct same-scope reservations are cleaned up under the existing safety rules. PR #317 also moved the initial renewal-expiry check after writer-lock wait.
 - PR #313 GitHub-hosted CI run 52635675266 passed 18/18 jobs. Broad Context Graph stress steps were skipped by workflow conditions.
 - Post-merge main CI run 52636109477 completed successfully: 18/18 jobs, including unit/regression, macOS Intel and Windows Playwright process termination, Linux CUA desktop, Windows Raw Input, macOS IOHID, provider/MCP, Docker Compose, and Age Work bridge validation. Broad Context Graph stress steps were skipped by workflow conditions.
 - PR #313 fixed stale pre-lock time sampling; PR #315 extends the same transaction-boundary discipline to admission-reservation/Task-lease lifetime alignment.
 - PR #315 GitHub-hosted PR CI run 52637325547 passed 18/18 jobs; broad Context Graph stress steps were skipped by workflow conditions.
 - Post-merge main CI run 52637700936 passed 18/18 jobs, including unit/regression, macOS Intel and Windows Playwright process termination, Linux CUA desktop, Windows Raw Input, macOS IOHID, provider/MCP, Docker Compose, and Age Work bridge validation. Broad Context Graph stress steps were skipped by workflow conditions.
-- Admission safety work (#297–#306, #315) includes durable reservation renewal, coordinated Task-lease heartbeat, expiry prevalidation, concurrent renewal protection, Task/workspace-scoped cleanup, and assignment lease expiry capped by reservation lifetime.
+- PR #317 GitHub-hosted PR CI run 52638471452 passed 18/18 jobs. Its post-merge run 52639182655 was cancelled at 16/18; both remaining macOS jobs had no runner assignment or steps. PR #319 GitHub-hosted PR CI run 52639489304 passed 18/18 jobs. Post-merge main CI run 52639978511 is pending at 16/18, with macOS IOHID and macOS Intel Playwright process termination queued without runner assignment.
+- Admission safety work (#297–#306, #315, #317, #319) includes durable reservation renewal, coordinated Task-lease heartbeat, expiry prevalidation, concurrent renewal protection, Task/workspace-scoped cleanup, assignment lease expiry capped by reservation lifetime, and post-gate renewal-expiry validation.
 
 ## Architecture and safety invariants
 
