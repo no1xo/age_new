@@ -223,6 +223,8 @@ class TaskAdmissionCoordinator:
         """Queue only the ready IDs explicitly emitted by a durable Supervisor decision."""
         if not isinstance(decision, SupervisorDecision):
             raise TypeError("decision must be SupervisorDecision")
+        if decision.action is not SupervisorAction.ACTIVE_EXECUTION:
+            self.release_task_reservation(decision.task_id)
         if decision.action is not SupervisorAction.READY_FOR_ADMISSION:
             return TaskAdmissionQueueResult(ready=0, enqueued=0, duplicates=0, capacity_reached=False)
         with self.database.transaction() as unit_of_work:
@@ -250,6 +252,41 @@ class TaskAdmissionCoordinator:
             duplicates=duplicates,
             capacity_reached=capacity_reached,
         )
+
+    def release_task_reservation(self, task_id: TaskId) -> bool:
+        """Release the latest persisted admission reservation for a non-running Task.
+
+        Gate release must be idempotent because Outbox delivery is at-least-once.
+        The admission event is the durable source needed to recover this cleanup
+        after a CoreRuntime restart.
+        """
+        if not isinstance(task_id, TaskId):
+            raise TypeError("task_id must be TaskId")
+        with self.database.transaction() as unit_of_work:
+            events = unit_of_work.events.list_for_task(
+                unit_of_work.connection, task_id,
+            )
+        admission_event = next(
+            (
+                event for event in reversed(events)
+                if event.event_type == "task.admission_accepted"
+            ),
+            None,
+        )
+        if admission_event is None:
+            return False
+        payload = admission_event.payload
+        evidence = TaskAdmissionEvidence(
+            task_id=task_id,
+            workspace_id=admission_event.workspace_id,
+            task_version=payload["task_version"],
+            policy_decision_ref=payload["policy_decision_ref"],
+            resource_reservation_ref=payload["resource_reservation_ref"],
+            evaluated_at=datetime.fromisoformat(payload["evaluated_at"]),
+            expires_at=datetime.fromisoformat(payload["expires_at"]),
+        )
+        self.admission_gate.release(evidence)
+        return True
 
     def release_reservation(self, evidence: TaskAdmissionEvidence) -> None:
         """Release a successful Task's admission reservation after its lifecycle ends."""
