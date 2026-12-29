@@ -304,6 +304,49 @@ class TaskAdmissionCoordinatorTests(unittest.TestCase):
             for event in events
         ))
 
+    def test_reservation_renewal_rejects_expiry_consumed_by_gate_call(self):
+        self.create_agent("renew-gate-delay-compatible", ("browser.read",))
+        self.create_ready_task("admission-renewal-gate-delay")
+
+        clock_state = {"now": datetime.now(timezone.utc)}
+        renewed_results = []
+
+        class DelayedGate(FakeAdmissionGate):
+            def renew(self, evidence, *, expires_at):
+                renewed = super().renew(evidence, expires_at=expires_at)
+                renewed_results.append(renewed)
+                clock_state["now"] = expires_at + timedelta(seconds=1)
+                return renewed
+
+        gate = DelayedGate()
+        coordinator = self.coordinator(gate)
+        coordinator.refresh_ready_tasks(self.workspace_id, self.workflow_id)
+        admitted = coordinator.admit_next()
+        original_evidence = admitted.admission_evidence
+        requested_expiry = original_evidence.expires_at + timedelta(seconds=30)
+        clock_state["now"] = original_evidence.expires_at - timedelta(seconds=5)
+        coordinator.clock = lambda: clock_state["now"]
+
+        with self.assertRaisesRegex(
+            TaskAdmissionError,
+            "expired before durable recording",
+        ):
+            coordinator.renew_reservation(
+                original_evidence,
+                expires_at=requested_expiry,
+            )
+
+        self.assertEqual(len(renewed_results), 1)
+        self.assertEqual(gate.released, renewed_results)
+        with self.database.transaction() as unit_of_work:
+            events = unit_of_work.events.list_for_task(
+                unit_of_work.connection, admitted.task_id,
+            )
+        self.assertFalse(any(
+            event.event_type == "task.admission_renewed"
+            for event in events
+        ))
+
     def test_invalid_foreign_scope_evaluation_evidence_is_never_released(self):
         self.create_ready_task("admit-foreign-evaluation")
 
