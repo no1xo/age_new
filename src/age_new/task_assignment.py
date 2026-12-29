@@ -108,8 +108,6 @@ class TaskAssignmentService:
         if not isinstance(admission_evidence, TaskAdmissionEvidence):
             raise TypeError("admission_evidence must be TaskAdmissionEvidence")
         with self.database.transaction() as unit_of_work:
-            # Sample time only after BEGIN IMMEDIATE has acquired the writer lock.
-            now = self._now()
             task_record = unit_of_work.get_task(task_id)
             if task_record is None:
                 raise TaskNotAdmissible("Task does not exist")
@@ -181,6 +179,8 @@ class TaskAssignmentService:
             raise TypeError("outbox_destinations must be a sequence of destination strings")
 
         with self.database.transaction() as unit_of_work:
+            # Sample time only after BEGIN IMMEDIATE has acquired the writer lock.
+            now = self._now()
             task_record = unit_of_work.get_task(task_id)
             if task_record is None:
                 raise TaskNotAdmissible("Task does not exist")
