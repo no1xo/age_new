@@ -277,22 +277,8 @@ class CoreRuntimeTests(unittest.TestCase):
         from datetime import datetime, timezone
 
         from age_new.domain import (
-    AcceptanceCriterion,
-    ConversationId,
-    DomainEvent,
-    Task,
-    TaskAdmissionEvidence,
-    TaskContract,
-    TaskId,
-    TaskState,
-    TabId,
-    WorkflowId,
-    WorkspaceId,
-            AcceptanceCriterion, AttemptId, ConversationId, CriterionVerification,
-            ExecutionSessionId, Task, TaskContract, TaskId, TaskState, TabId,
-            VerificationStatus, WorkflowId, WorkspaceId,
+            AttemptId, CriterionVerification, ExecutionSessionId, VerificationStatus,
         )
-        from age_new.domain.events import DomainEvent
 
         with TemporaryDirectory() as temporary:
             database = SQLiteDatabase(Path(temporary) / "runtime-execution.sqlite3")
@@ -353,7 +339,6 @@ class CoreRuntimeTests(unittest.TestCase):
                         workspace_id=workspace_id, task_id=task_id,
                     ),
                     expected_version=current.version,
-                    outbox_destinations=(TaskSupervisorTransport.DESTINATION,),
                 )
             assignment = TaskAssignmentService(database).assign(
                 task_id, agent.agent.contract.agent_id,
@@ -508,6 +493,7 @@ class CoreRuntimeTests(unittest.TestCase):
                         workspace_id=workspace_id, task_id=task_id,
                     ),
                     expected_version=current.version,
+                    outbox_destinations=(TaskSupervisorTransport.DESTINATION,),
                 )
                 current = unit.get_task(task_id)
                 ready = current.task.transition(TaskState.READY, at=now)
