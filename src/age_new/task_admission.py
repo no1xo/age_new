@@ -417,6 +417,13 @@ class TaskAdmissionCoordinator:
                 )
                 if latest_evidence != evidence:
                     raise TaskAdmissionError("Task or admission reservation changed during renewal")
+                # The external gate may take long enough to consume the renewed
+                # reservation window. Recheck only after this transaction has
+                # acquired the writer lock and immediately before durable append.
+                if renewed.expires_at <= self.clock():
+                    raise TaskAdmissionError(
+                        "renewed admission reservation expired before durable recording"
+                    )
                 event = DomainEvent.now(
                     event_type="task.admission_renewed",
                     sequence=unit_of_work.next_task_event_sequence(evidence.task_id),
