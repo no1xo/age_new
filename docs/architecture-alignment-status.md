@@ -213,3 +213,12 @@ PR #306 PR CI run `52624716826` passed 18/18 jobs; squash merge commit `7b6a6407
 PR #309 adds a per-Task in-process single-flight guard to `TaskExecutionService.run_model_turn(...)`. This prevents overlapping model/tool loops for one Task through the same service instance from sharing a cancellation token whose registry entry could be removed by the first caller to finish while another caller remained active. The second call is rejected until the active turn releases its claim; the existing cancellation-registry idempotent registration behavior is preserved. A focused regression covers claim rejection and release.
 
 PR #309 GitHub-hosted CI run `52628540461` passed 18/18 jobs; squash merge commit `00f598b9f01d72e99ab89105f190f67654bf1367`. Post-merge main CI run `52629001026` passed 18/18 jobs, including unit/regression and macOS Intel Playwright process-termination validation. The broad Context Graph stress steps were skipped by workflow conditions. This is a process-local guard within one TaskExecutionService instance, not distributed fencing or cross-process single-flight. No architecture, provider, dependency, policy, or worker change was introduced.
+
+
+## 16. Task lease expiry bounded by Task contract deadline — 2026-12-30
+
+PR #311 caps TaskAssignmentService-issued leases and direct TaskLeaseManager acquisitions at the Task contract deadline. Heartbeat renewal is capped at the same deadline; an exhausted renewal window or a `required_until` value beyond the capped expiry is rejected before durable lease mutation. Regressions verify assignment/acquisition/heartbeat caps and no-mutation rejection. Test fixtures define immutable deadlines when constructing the Task.
+
+PR #311 GitHub-hosted CI run `52631178125` passed 18/18 jobs. Broad Context Graph stress steps were skipped by workflow conditions. Squash merge commit: `101f60444a73fb0521d39033bf22c5c93aea6ba4`. Post-merge main CI run `52633867392` is still running; its final result will be added after all jobs complete.
+
+The change is limited to lease lifetime and pre-persistence validation. It adds no worker, scheduler, provider, dependency, schema, policy, or normative architecture change. Existing production identity, admission-gate, host execution, remote reconciliation, distributed fencing, physical desktop, and deployment gates remain open.
