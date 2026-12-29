@@ -6,6 +6,7 @@ from unittest.mock import Mock
 
 from age_new.agent_runtime import AgentRuntime
 from age_new.core_runtime import CoreRuntime, CoreRuntimeConfig
+from age_new.domain.ids import WorkspaceId
 from age_new.persistence import OutboxDispatcher, SQLiteDatabase
 from age_new.fair_scheduler import FairTaskScheduler
 from age_new.task_assignment import TaskAssignmentService
