@@ -1,4 +1,4 @@
-""""Focused tests for the explicit Task execution lifecycle service."""
+"""Focused tests for the explicit Task execution lifecycle service."""
 import tempfile
 import unittest
 from datetime import datetime, timezone
