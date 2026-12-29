@@ -383,8 +383,22 @@ class TaskAdmissionCoordinator:
                     current_task is None
                     or current_task.task.state not in {TaskState.ASSIGNED, TaskState.RUNNING}
                     or latest is None
-                    or latest.payload.get("resource_reservation_ref") != evidence.resource_reservation_ref
                 ):
+                    raise TaskAdmissionError("Task or admission reservation changed during renewal")
+                latest_payload = latest.payload
+                latest_evidence = TaskAdmissionEvidence(
+                    task_id=evidence.task_id,
+                    workspace_id=latest.workspace_id,
+                    task_version=latest_payload["task_version"],
+                    policy_decision_ref=latest_payload["policy_decision_ref"],
+                    resource_reservation_ref=latest_payload["resource_reservation_ref"],
+                    evaluated_at=(
+                        datetime.fromisoformat(latest_payload["evaluated_at"])
+                        if "evaluated_at" in latest_payload else latest.timestamp
+                    ),
+                    expires_at=datetime.fromisoformat(latest_payload["expires_at"]),
+                )
+                if latest_evidence != evidence:
                     raise TaskAdmissionError("Task or admission reservation changed during renewal")
                 event = DomainEvent.now(
                     event_type="task.admission_renewed",
@@ -401,10 +415,14 @@ class TaskAdmissionCoordinator:
                 )
                 unit_of_work.append_event(event)
         except Exception as error:
-            try:
-                self.admission_gate.release(renewed)
-            except Exception as release_error:
-                raise TaskAdmissionError("renewal persistence failed and reservation cleanup failed") from release_error
+            # A renewal may update a reservation in place and retain its reference.
+            # Releasing that same reference after a failed compare-and-append could
+            # revoke the reservation recorded by the winning concurrent renewal.
+            if renewed.resource_reservation_ref != evidence.resource_reservation_ref:
+                try:
+                    self.admission_gate.release(renewed)
+                except Exception as release_error:
+                    raise TaskAdmissionError("renewal persistence failed and reservation cleanup failed") from release_error
             if isinstance(error, TaskAdmissionError):
                 raise
             raise TaskAdmissionError("renewed reservation could not be durably recorded") from error
