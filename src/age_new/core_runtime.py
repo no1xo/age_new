@@ -323,6 +323,13 @@ class CoreRuntime:
             raise RuntimeError("Task admission is not configured")
         admission.release_reservation(evidence)
 
+    def renew_admission_reservation(self, evidence: TaskAdmissionEvidence, *, expires_at):
+        """Explicitly renew an active admission reservation; caller also heartbeats Task lease."""
+        admission = self.services.task_admission
+        if admission is None:
+            raise RuntimeError("Task admission is not configured")
+        return admission.renew_reservation(evidence, expires_at=expires_at)
+
     def close(self) -> None:
         """Close the listener once; durable stores use per-transaction connections."""
         with self._state_lock:
