@@ -12,7 +12,10 @@ from age_new.agent_runtime import AgentRuntime
 from age_new.domain.ids import WorkspaceId
 from age_new.persistence import SQLiteDatabase, TombstoneJournal
 from age_new.task_assignment import TaskAssignmentService
+from age_new.task_execution import TaskExecutionService
+from age_new.task_leases import TaskLeaseManager
 from age_new.task_supervisor import TaskSupervisor, TaskSupervisorTransport
+from age_new.tool_executor import ToolExecutor
 
 
 @dataclass(frozen=True, slots=True)
@@ -67,16 +70,35 @@ class CoreRuntimeServices:
     task_assignment: TaskAssignmentService
     task_supervisor: TaskSupervisor
     supervisor_transport: TaskSupervisorTransport
+    task_lease_manager: TaskLeaseManager
+    task_execution: TaskExecutionService | None
 
 
-def _compose_runtime_services(database: SQLiteDatabase) -> CoreRuntimeServices:
-    """Wire existing Agent and Task services without starting background workers."""
+def _compose_runtime_services(
+    database: SQLiteDatabase,
+    *,
+    tool_executor_factory: Callable[[SQLiteDatabase, TaskLeaseManager], ToolExecutor] | None = None,
+) -> CoreRuntimeServices:
+    """Wire canonical services; execution is enabled only by an explicit executor factory."""
     supervisor = TaskSupervisor(database)
+    task_lease_manager = TaskLeaseManager(database)
+    task_execution = None
+    if tool_executor_factory is not None:
+        tool_executor = tool_executor_factory(database, task_lease_manager)
+        if getattr(tool_executor, "database", None) is not database:
+            raise ValueError("ToolExecutor factory must bind the Core Runtime database")
+        if getattr(tool_executor, "task_lease_manager", None) is not task_lease_manager:
+            raise ValueError("ToolExecutor factory must reuse the Core Runtime TaskLeaseManager")
+        task_execution = TaskExecutionService(
+            database, task_lease_manager, tool_executor,
+        )
     return CoreRuntimeServices(
         agent_runtime=AgentRuntime(database),
         task_assignment=TaskAssignmentService(database),
         task_supervisor=supervisor,
         supervisor_transport=TaskSupervisorTransport(supervisor),
+        task_lease_manager=task_lease_manager,
+        task_execution=task_execution,
     )
 
 
@@ -118,12 +140,16 @@ class CoreRuntime:
         journal_factory: Callable[..., TombstoneJournal] | None = None,
         recovery: Callable[[SQLiteDatabase], None] | None = None,
         server_factory: Callable[..., Any] | None = None,
+        tool_executor_factory: Callable[[SQLiteDatabase, TaskLeaseManager], ToolExecutor] | None = None,
     ) -> None:
         self.config = config
         self._database_factory = database_factory or SQLiteDatabase
         self._journal_factory = journal_factory or TombstoneJournal
         self._recovery = recovery or _recover_context_graph
         self._server_factory = server_factory or _create_browser_ingress_server
+        if tool_executor_factory is not None and not callable(tool_executor_factory):
+            raise TypeError("tool_executor_factory must be callable")
+        self._tool_executor_factory = tool_executor_factory
         self._server: Any | None = None
         self._services: CoreRuntimeServices | None = None
         self._state = "stopped"
@@ -163,7 +189,9 @@ class CoreRuntime:
             # A missing journal is never auto-created during ordinary service startup.
             database.initialize()
             self._recovery(database)
-            services = _compose_runtime_services(database)
+            services = _compose_runtime_services(
+                database, tool_executor_factory=self._tool_executor_factory,
+            )
             server = self._server_factory(
                 database,
                 extension_id=self.config.extension_id,
