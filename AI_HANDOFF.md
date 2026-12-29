@@ -10,6 +10,8 @@
 - PR #313 GitHub-hosted CI run 52635675266 passed 18/18 jobs. Broad Context Graph stress steps were skipped by workflow conditions.
 - Post-merge main CI run 52636109477 completed successfully: 18/18 jobs, including unit/regression, macOS Intel and Windows Playwright process termination, Linux CUA desktop, Windows Raw Input, macOS IOHID, provider/MCP, Docker Compose, and Age Work bridge validation. Broad Context Graph stress steps were skipped by workflow conditions.
 - PR #313 fixed stale pre-lock time sampling; PR #315 extends the same transaction-boundary discipline to admission-reservation/Task-lease lifetime alignment.
+- PR #315 GitHub-hosted PR CI run 52637325547 passed 18/18 jobs; broad Context Graph stress steps were skipped by workflow conditions.
+- Post-merge main CI run 52637700936 passed 18/18 jobs, including unit/regression, macOS Intel and Windows Playwright process termination, Linux CUA desktop, Windows Raw Input, macOS IOHID, provider/MCP, Docker Compose, and Age Work bridge validation. Broad Context Graph stress steps were skipped by workflow conditions.
 - Admission safety work (#297–#306, #315) includes durable reservation renewal, coordinated Task-lease heartbeat, expiry prevalidation, concurrent renewal protection, Task/workspace-scoped cleanup, and assignment lease expiry capped by reservation lifetime.
 
 ## Architecture and safety invariants
