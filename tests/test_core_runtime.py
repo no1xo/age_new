@@ -493,7 +493,6 @@ class CoreRuntimeTests(unittest.TestCase):
                         workspace_id=workspace_id, task_id=task_id,
                     ),
                     expected_version=current.version,
-                    outbox_destinations=(TaskSupervisorTransport.DESTINATION,),
                 )
                 current = unit.get_task(task_id)
                 ready = current.task.transition(TaskState.READY, at=now)
@@ -506,6 +505,7 @@ class CoreRuntimeTests(unittest.TestCase):
                         workspace_id=workspace_id, task_id=task_id,
                     ),
                     expected_version=current.version,
+                    outbox_destinations=(TaskSupervisorTransport.DESTINATION,),
                 )
 
             class TestAdmissionGate:
