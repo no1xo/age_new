@@ -1,8 +1,9 @@
 """Focused tests for the explicit Task execution lifecycle service."""
 import tempfile
+from contextlib import contextmanager
 from dataclasses import FrozenInstanceError
 import unittest
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from age_new.agent_runtime import AgentRuntime
@@ -58,6 +59,7 @@ class TaskExecutionServiceTests(unittest.TestCase):
                     AcceptanceCriterion("verified", "Independent verification passes", ("evidence-ref",)),
                 ),
                 permissions=("workspace.file.write",),
+                deadline=(self.now + timedelta(seconds=2) if self._testMethodName == "test_start_rechecks_deadline_after_writer_lock_wait" else None),
             ),
             workflow_id=WorkflowId("workflow-execution"),
         )
@@ -117,6 +119,22 @@ class TaskExecutionServiceTests(unittest.TestCase):
     def tearDown(self):
         self.temp_dir.cleanup()
 
+    @contextmanager
+    def advance_clock_after_transaction_lock(self, seconds):
+        original = self.database.transaction
+
+        @contextmanager
+        def delayed_transaction():
+            with original() as unit_of_work:
+                self.now += timedelta(seconds=seconds)
+                yield unit_of_work
+
+        self.database.transaction = delayed_transaction
+        try:
+            yield
+        finally:
+            self.database.transaction = original
+
     def test_only_one_model_turn_can_be_active_per_task(self):
         self.service._claim_model_turn(self.task_id)
         try:
@@ -130,6 +148,14 @@ class TaskExecutionServiceTests(unittest.TestCase):
         # A completed turn releases its claim so a later turn can proceed.
         self.service._claim_model_turn(self.task_id)
         self.service._release_model_turn(self.task_id)
+
+    def test_start_rechecks_deadline_after_writer_lock_wait(self):
+        with self.advance_clock_after_transaction_lock(3):
+            with self.assertRaisesRegex(ValueError, "Task deadline has expired"):
+                self.service.start(self.task_id, self.lease_id, self.fencing_token)
+        with self.database.transaction() as unit:
+            current = unit.get_task(self.task_id)
+        self.assertEqual(current.task.state, TaskState.ASSIGNED)
 
     def test_start_is_fenced_and_idempotent(self):
         first = self.service.start(self.task_id, self.lease_id, self.fencing_token)
