@@ -42,6 +42,7 @@ from .tasks import (
     CriterionVerification,
     Task,
     TaskContract,
+    TaskPriority,
     TaskState,
     VerificationStatus,
 )
@@ -102,6 +103,7 @@ __all__ = [
     "TabId",
     "Task",
     "TaskContract",
+    "TaskPriority",
     "TaskId",
     "TaskState",
     "VerificationStatus",
