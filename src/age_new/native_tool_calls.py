@@ -5,7 +5,7 @@ from dataclasses import dataclass, replace
 from hashlib import sha256
 import json
 import re
-from typing import Callable
+from typing import Callable, TYPE_CHECKING
 from uuid import uuid4
 
 from age_new.context_compiler import (
@@ -28,12 +28,12 @@ from age_new.tool_executor import (
     ToolExecutionContext, ToolExecutionError, ToolExecutionResult, ToolExecutor,
 )
 
+if TYPE_CHECKING:
+    from age_new.task_execution import TaskExecutionBinding
+
 
 class NativeToolCallLimitExceeded(RuntimeError):
     """The bounded native tool-call loop reached its round or call ceiling."""
-
-
-ToolExecutionCallback = Callable[[ToolCallProposal, ToolExecutionContext, str], ToolExecutionResult]
 
 
 @dataclass(frozen=True, slots=True)
@@ -86,18 +86,17 @@ class NativeToolCallCoordinator:
         context_resolver: Callable[[object], ToolExecutionContext],
         *,
         request_ref_factory: Callable[[str, int], str] | None = None,
-        tool_execution: ToolExecutionCallback | None = None,
+        execution_binding: TaskExecutionBinding | None = None,
     ) -> NativeToolCallRunResult:
         """Run a bounded dispatch/execute/follow-up loop until a final model response."""
         if not isinstance(dispatcher, InferenceDispatcher):
             raise TypeError("dispatcher must be InferenceDispatcher")
-        if tool_execution is not None and not callable(tool_execution):
-            raise TypeError("tool_execution must be callable")
+        self._validate_execution_binding(execution_binding)
         current = request
         completed_rounds: list[ToolCallRound] = []
         for round_index in range(self.max_rounds + 1):
             response, completed_round = self.dispatch_and_execute(
-                dispatcher, current, context_resolver, tool_execution=tool_execution,
+                dispatcher, current, context_resolver, execution_binding=execution_binding,
             )
             if completed_round is None:
                 return NativeToolCallRunResult(
@@ -126,16 +125,15 @@ class NativeToolCallCoordinator:
         request: InferenceRequest,
         context_resolver: Callable[[object], ToolExecutionContext],
         *,
-        tool_execution: ToolExecutionCallback | None = None,
+        execution_binding: TaskExecutionBinding | None = None,
     ) -> tuple[InferenceResponse, ToolCallRound | None]:
         """Dispatch through the canonical model/provider path, then execute its proposals."""
         if not isinstance(dispatcher, InferenceDispatcher):
             raise TypeError("dispatcher must be InferenceDispatcher")
-        if tool_execution is not None and not callable(tool_execution):
-            raise TypeError("tool_execution must be callable")
+        self._validate_execution_binding(execution_binding)
         response = dispatcher.dispatch(request)
         return response, self.execute_response(
-            request, response, context_resolver, tool_execution=tool_execution,
+            request, response, context_resolver, execution_binding=execution_binding,
         )
 
     def execute_response(
@@ -144,7 +142,7 @@ class NativeToolCallCoordinator:
         response: InferenceResponse,
         context_resolver: Callable[[object], ToolExecutionContext],
         *,
-        tool_execution: ToolExecutionCallback | None = None,
+        execution_binding: TaskExecutionBinding | None = None,
     ) -> ToolCallRound | None:
         """Execute only proposals from the exact inference request and registry snapshot."""
         if not isinstance(request, InferenceRequest):
@@ -153,8 +151,7 @@ class NativeToolCallCoordinator:
             raise TypeError("response must be InferenceResponse")
         if not callable(context_resolver):
             raise TypeError("context_resolver must be callable")
-        if tool_execution is not None and not callable(tool_execution):
-            raise TypeError("tool_execution must be callable")
+        self._validate_execution_binding(execution_binding)
         if response.request_ref != request.request_ref or response.model_id != request.model_id:
             raise ValueError("tool-call response does not match its inference request")
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", response.provider_request_ref):
@@ -192,8 +189,8 @@ class NativeToolCallCoordinator:
             idempotency_key = "native-tool:" + sha256(key_material).hexdigest()
             try:
                 result: ToolExecutionResult = (
-                    tool_execution(proposal, context, idempotency_key)
-                    if tool_execution is not None
+                    execution_binding.execute_tool(proposal, context, idempotency_key)
+                    if execution_binding is not None
                     else self.executor.execute(
                         proposal, context, idempotency_key=idempotency_key,
                     )
@@ -230,6 +227,18 @@ class NativeToolCallCoordinator:
             provider_request_ref=response.provider_request_ref,
             base_context_sha256=inference_context_sha256(request.context, request.images),
         )
+
+    def _validate_execution_binding(self, execution_binding) -> None:
+        if execution_binding is None:
+            return
+        # Local import avoids a module cycle: TaskExecutionService owns this binding,
+        # while TaskExecutionService delegates model rounds back to this coordinator.
+        from age_new.task_execution import TaskExecutionBinding
+
+        if not isinstance(execution_binding, TaskExecutionBinding):
+            raise TypeError("execution_binding must be TaskExecutionBinding")
+        if execution_binding.tool_executor is not self.executor:
+            raise ValueError("execution binding and coordinator must share one ToolExecutor")
 
     def prepare_followup_request(
         self,
