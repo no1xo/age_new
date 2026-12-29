@@ -448,6 +448,27 @@ class CoreRuntimeTests(unittest.TestCase):
 
                 started = execution.start(task_id, lease.lease_id, lease.fencing_token)
                 self.assertEqual(started.task.state, TaskState.RUNNING)
+                before_invalid_heartbeat = runtime.services.task_lease_manager.validate(
+                    lease.lease_id, lease.fencing_token,
+                )
+                with self.assertRaisesRegex(ValueError, "expire before required_until"):
+                    runtime.heartbeat_task_and_renew_admission(
+                        lease.lease_id, lease.fencing_token,
+                        admission.admission_evidence,
+                        task_lease_ttl_seconds=90,
+                        admission_expires_at=datetime.now(timezone.utc) + timedelta(days=2),
+                    )
+                after_invalid_heartbeat = runtime.services.task_lease_manager.validate(
+                    lease.lease_id, lease.fencing_token,
+                )
+                self.assertEqual(
+                    after_invalid_heartbeat.lease.version,
+                    before_invalid_heartbeat.lease.version,
+                )
+                self.assertEqual(
+                    after_invalid_heartbeat.lease.expires_at,
+                    before_invalid_heartbeat.lease.expires_at,
+                )
                 with self.assertRaises(Exception):
                     runtime.heartbeat_task_and_renew_admission(
                         lease.lease_id, lease.fencing_token + 1,
