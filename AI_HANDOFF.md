@@ -6,11 +6,11 @@
 
 ## Current verified state
 
-- Main includes PR #306, merge commit 7b6a6407c29e1cd01510c87261583fa43e40c9a5. The admission coordinator no longer passes foreign Task/workspace evidence to the host gate's release callback. Its regression confirms the Task remains READY and receives no lease.
-- PR #306 GitHub-hosted CI run 52624716826 passed 18/18 jobs.
-- Post-merge main CI run 52626737134 passed 18/18 jobs, including unit/regression, macOS IOHID, Windows Raw Input, macOS Intel and Windows Playwright process termination, Playwright browser, Linux CUA desktop, MCP/provider, Docker Compose, and Age Work bridge validation.
-- PR #307 synchronized docs/PROVIDER_EXECUTION_ROADMAP.md and docs/architecture-alignment-status.md with PR #306 evidence. It is documentation-only and merged as 5d45308b7886966c5ed96db392406049cdf48018.
-- The latest admission safety work (#297–#306) includes durable reservation renewal, coordinated Task-lease heartbeat, expiry prevalidation, concurrent renewal protection, and Task/workspace-scoped compensating cleanup.
+- Main includes PR #309, merge commit 00f598b9f01d72e99ab89105f190f67654bf1367. TaskExecutionService now rejects overlapping model/tool loops for the same Task within one service instance, preventing an earlier caller from unregistering cancellation while another turn remains active.
+- PR #309 GitHub-hosted CI run 52628540461 passed 18/18 jobs.
+- Post-merge main CI run 52629001026 passed 18/18 jobs, including unit/regression, macOS IOHID, Windows Raw Input, macOS Intel and Windows Playwright process termination, Playwright browser, Linux CUA desktop, MCP/provider, Docker Compose, and Age Work bridge validation. Broad Context Graph stress steps were skipped by workflow conditions.
+- PR #308 added this root AI handoff. PR #309 is the latest runtime correction; the documentation evidence sync for #309 is tracked separately.
+- The recent admission safety work (#297–#306) includes durable reservation renewal, coordinated Task-lease heartbeat, expiry prevalidation, concurrent renewal protection, and Task/workspace-scoped compensating cleanup.
 
 ## Architecture and safety invariants
 
@@ -31,6 +31,7 @@
 - Playwright and CUA adapters have bounded provider/ToolExecutor E2E coverage, operation journaling, failure containment, and no-replay handling.
 - Age Work task-bound handoff has cross-repository loopback E2E coverage.
 - CoreRuntime composes the shared durable stores, Agent/Task services, Supervisor/outbox, optional admission gate, and optional TaskExecutionService when the host supplies the required factories.
+- TaskExecutionService enforces one active model/tool turn per Task within a service instance; this is process-local coordination, not distributed single-flight or fencing.
 - Task admission rehydrates READY Tasks and supports explicit one-step admission; the host still owns execution invocation and lease/reservation renewal scheduling.
 
 ## Remaining roadmap gates
