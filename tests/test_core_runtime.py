@@ -9,6 +9,7 @@ from age_new.persistence import SQLiteDatabase
 from age_new.task_assignment import TaskAssignmentService
 from age_new.task_leases import TaskLeaseManager
 from age_new.task_supervisor import TaskSupervisor, TaskSupervisorTransport
+from age_new.task_cancellation import TaskCancellationRegistry
 
 
 class CoreRuntimeTests(unittest.TestCase):
@@ -123,6 +124,8 @@ class CoreRuntimeTests(unittest.TestCase):
             self.assertIs(services.supervisor_transport.supervisor, services.task_supervisor)
             self.assertIsInstance(services.task_lease_manager, TaskLeaseManager)
             self.assertIs(services.task_lease_manager.database, database)
+            self.assertIsInstance(services.task_cancellation_registry, TaskCancellationRegistry)
+            self.assertIs(services.task_supervisor.cancellation_registry, services.task_cancellation_registry)
             self.assertIsNone(services.task_execution)
             self.assertIs(observed["runtime_services"], services)
             runtime.close()
