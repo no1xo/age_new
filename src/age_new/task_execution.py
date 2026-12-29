@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Callable
 
@@ -142,8 +143,6 @@ class TaskExecutionService:
             raise TypeError("request must be InferenceRequest")
         if not callable(context_resolver):
             raise TypeError("context_resolver must be callable")
-        self._validate_running_task(task_id, lease_id, fencing_token)
-
         execution_binding = self.bind(task_id, lease_id, fencing_token)
         return coordinator.run(
             dispatcher,
@@ -162,7 +161,6 @@ class TaskExecutionService:
         fencing_token: int,
     ) -> "TaskExecutionBinding":
         """Create a non-generic tool boundary bound to one active Task lease."""
-        self._validate_running_task(task_id, lease_id, fencing_token)
         return TaskExecutionBinding(self, task_id, lease_id, fencing_token)
 
     def _validate_running_task(
@@ -287,25 +285,21 @@ class TaskExecutionService:
             )
 
 
+@dataclass(frozen=True, slots=True)
 class TaskExecutionBinding:
-    """Narrow model-tool delegation bound to one Task lease and ToolExecutor."""
+    """Immutable model-tool delegation bound to one Task lease and ToolExecutor."""
 
-    __slots__ = ("_service", "task_id", "lease_id", "fencing_token")
+    _service: TaskExecutionService = field(repr=False, compare=False)
+    task_id: TaskId
+    lease_id: LeaseId
+    fencing_token: int
 
-    def __init__(
-        self,
-        service: TaskExecutionService,
-        task_id: TaskId,
-        lease_id: LeaseId,
-        fencing_token: int,
-    ) -> None:
-        if not isinstance(service, TaskExecutionService):
+    def __post_init__(self) -> None:
+        if not isinstance(self._service, TaskExecutionService):
             raise TypeError("service must be TaskExecutionService")
-        service._validate_running_task(task_id, lease_id, fencing_token)
-        self._service = service
-        self.task_id = task_id
-        self.lease_id = lease_id
-        self.fencing_token = fencing_token
+        self._service._validate_running_task(
+            self.task_id, self.lease_id, self.fencing_token,
+        )
 
     @property
     def tool_executor(self) -> ToolExecutor:
@@ -317,6 +311,8 @@ class TaskExecutionBinding:
         context: ToolExecutionContext,
         idempotency_key: str,
     ) -> ToolExecutionResult:
+        if not isinstance(context, ToolExecutionContext):
+            raise TypeError("context must be ToolExecutionContext")
         if (
             context.task_lease_id != self.lease_id
             or context.task_fencing_token != self.fencing_token

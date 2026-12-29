@@ -1,5 +1,6 @@
 """Focused tests for the explicit Task execution lifecycle service."""
 import tempfile
+from dataclasses import FrozenInstanceError
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
@@ -141,6 +142,8 @@ class TaskExecutionServiceTests(unittest.TestCase):
         )
         with self.assertRaisesRegex(TaskExecutionNotAdmissible, "bound Task lease"):
             binding.execute_tool(proposal, wrong_context, "wrong-lease-idempotency")
+        with self.assertRaises(FrozenInstanceError):
+            binding.lease_id = LeaseId.new()
         self.assertEqual(self.tool_executor.calls, [])
 
     def test_completion_requires_independent_mandatory_verification(self):
