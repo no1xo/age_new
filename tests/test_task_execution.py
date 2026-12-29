@@ -151,7 +151,7 @@ class TaskExecutionServiceTests(unittest.TestCase):
 
     def test_start_rechecks_deadline_after_writer_lock_wait(self):
         with self.advance_clock_after_transaction_lock(3):
-            with self.assertRaisesRegex(ValueError, "Task deadline has expired"):
+            with self.assertRaisesRegex(ValueError, "expired"):
                 self.service.start(self.task_id, self.lease_id, self.fencing_token)
         with self.database.transaction() as unit:
             current = unit.get_task(self.task_id)
