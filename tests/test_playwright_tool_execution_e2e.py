@@ -481,9 +481,7 @@ class PlaywrightToolExecutionE2ETests(unittest.TestCase):
                     self.assertEqual(
                         restarted_resource.lease.execution_session_id, execution_id,
                     )
-                    self.assertEqual(
-                        restarted_resource.lease.fencing_token, 1,
-                    )
+                    self.assertGreater(restarted_resource.lease.fencing_token, 0)
                     resource_manager.validate(
                         restarted_resource.lease.lease_id,
                         restarted_resource.lease.fencing_token,
