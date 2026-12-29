@@ -8,7 +8,7 @@
 
 - Main includes PR #313, merge commit 51d9431a9a2ccac62126bca3cef1cbc876bb499f. Task assignment, Task/resource lease lifecycle operations, and Task execution now sample the clock after acquiring the SQLite writer lock, preventing stale pre-lock timestamps from authorizing work after deadlines or lease expiry.
 - PR #313 GitHub-hosted CI run 52635675266 passed 18/18 jobs. Broad Context Graph stress steps were skipped by workflow conditions.
-- Post-merge main CI run 52636109477 is in progress; do not treat post-merge validation as complete until all required jobs finish successfully.
+- Post-merge main CI run 52636109477 completed successfully: 18/18 jobs, including unit/regression, macOS Intel and Windows Playwright process termination, Linux CUA desktop, Windows Raw Input, macOS IOHID, provider/MCP, Docker Compose, and Age Work bridge validation. Broad Context Graph stress steps were skipped by workflow conditions.
 - PR #311 previously bounded Task lease expiry by the Task contract deadline; PR #313 is the latest runtime correction.
 - The recent admission safety work (#297–#306) includes durable reservation renewal, coordinated Task-lease heartbeat, expiry prevalidation, concurrent renewal protection, and Task/workspace-scoped compensating cleanup.
 
