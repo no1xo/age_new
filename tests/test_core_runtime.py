@@ -7,6 +7,7 @@ from age_new.agent_runtime import AgentRuntime
 from age_new.core_runtime import CoreRuntime, CoreRuntimeConfig
 from age_new.persistence import SQLiteDatabase
 from age_new.task_assignment import TaskAssignmentService
+from age_new.task_leases import TaskLeaseManager
 from age_new.task_supervisor import TaskSupervisor, TaskSupervisorTransport
 
 
@@ -120,10 +121,74 @@ class CoreRuntimeTests(unittest.TestCase):
             self.assertIs(services.task_assignment.database, database)
             self.assertIs(services.task_supervisor.database, database)
             self.assertIs(services.supervisor_transport.supervisor, services.task_supervisor)
+            self.assertIsInstance(services.task_lease_manager, TaskLeaseManager)
+            self.assertIs(services.task_lease_manager.database, database)
+            self.assertIsNone(services.task_execution)
             self.assertIs(observed["runtime_services"], services)
             runtime.close()
             with self.assertRaisesRegex(RuntimeError, "unavailable"):
                 _ = runtime.services
+
+    def test_runtime_composes_explicit_task_execution_with_shared_executor_dependencies(self):
+        with TemporaryDirectory() as temporary:
+            database = SQLiteDatabase(Path(temporary) / "runtime.sqlite3")
+            server = Mock()
+            captured = {}
+
+            class Executor:
+                def __init__(self, db, task_leases):
+                    self.database = db
+                    self.task_lease_manager = task_leases
+                    self.execute = Mock(return_value="executed")
+
+            def executor_factory(db, task_leases):
+                captured["database"] = db
+                captured["task_leases"] = task_leases
+                return Executor(db, task_leases)
+
+            runtime = CoreRuntime(
+                self.config,
+                journal_factory=lambda path: object(),
+                database_factory=lambda path, **kwargs: database,
+                recovery=lambda value: None,
+                server_factory=lambda value, **kwargs: server,
+                tool_executor_factory=executor_factory,
+            )
+            runtime.start()
+            services = runtime.services
+            self.assertIs(captured["database"], database)
+            self.assertIs(captured["task_leases"], services.task_lease_manager)
+            self.assertIsNotNone(services.task_execution)
+            self.assertIs(services.task_execution.database, database)
+            self.assertIs(services.task_execution.task_lease_manager, services.task_lease_manager)
+            runtime.close()
+            with self.assertRaisesRegex(RuntimeError, "unavailable"):
+                _ = runtime.services
+
+    def test_invalid_tool_executor_composition_prevents_listener_construction(self):
+        with TemporaryDirectory() as temporary:
+            database = SQLiteDatabase(Path(temporary) / "runtime.sqlite3")
+            server_factory = Mock()
+
+            class WrongExecutor:
+                database = object()
+                task_lease_manager = object()
+
+                def execute(self, *args, **kwargs):
+                    return None
+
+            runtime = CoreRuntime(
+                self.config,
+                journal_factory=lambda path: object(),
+                database_factory=lambda path, **kwargs: database,
+                recovery=lambda value: None,
+                server_factory=server_factory,
+                tool_executor_factory=lambda db, leases: WrongExecutor(),
+            )
+            with self.assertRaisesRegex(ValueError, "Core Runtime database"):
+                runtime.start()
+            self.assertEqual(runtime.health(), {"status": "failed"})
+            server_factory.assert_not_called()
 
     def test_runtime_composition_failure_prevents_listener_construction(self):
         class DatabaseWithoutTransactions:
