@@ -249,6 +249,36 @@ class TaskAdmissionCoordinatorTests(unittest.TestCase):
         self.assertTrue(coordinator.release_task_reservation(admitted.task_id))
         self.assertEqual(gate.released, [renewed])
 
+    def test_invalid_foreign_scope_evaluation_evidence_is_never_released(self):
+        self.create_ready_task("admit-foreign-evaluation")
+
+        class ForeignScopeGate(FakeAdmissionGate):
+            def evaluate(self, task_record):
+                now = datetime.now(timezone.utc)
+                return TaskAdmissionEvidence(
+                    task_id=TaskId("foreign-task"),
+                    workspace_id=WorkspaceId("foreign-workspace"),
+                    task_version=task_record.version,
+                    policy_decision_ref="policy:foreign",
+                    resource_reservation_ref="resource:foreign",
+                    evaluated_at=now,
+                    expires_at=now + timedelta(minutes=1),
+                )
+
+        gate = ForeignScopeGate()
+        coordinator = self.coordinator(gate)
+        coordinator.refresh_ready_tasks(self.workspace_id, self.workflow_id)
+
+        with self.assertRaisesRegex(TaskAdmissionError, "different or stale Task"):
+            coordinator.admit_next()
+
+        self.assertEqual(gate.released, [])
+        with self.database.transaction() as unit:
+            stored = unit.get_task(TaskId("admit-foreign-evaluation"))
+            lease = unit.get_active_task_lease(TaskId("admit-foreign-evaluation"))
+        self.assertEqual(stored.task.state, TaskState.READY)
+        self.assertIsNone(lease)
+
     def test_invalid_foreign_scope_renewal_evidence_is_never_released(self):
         self.create_agent("renew-foreign-compatible", ("browser.read",))
         self.create_ready_task("admit-foreign-renewal")
