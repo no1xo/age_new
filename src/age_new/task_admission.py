@@ -119,6 +119,13 @@ class TaskAdmissionCoordinator:
             getattr(admission_gate, "release", None)
         ):
             raise TypeError("admission_gate must provide evaluate() and release()")
+        if (
+            isinstance(lease_ttl_seconds, bool)
+            or not isinstance(lease_ttl_seconds, (int, float))
+            or not math.isfinite(lease_ttl_seconds)
+            or lease_ttl_seconds <= 0
+        ):
+            raise ValueError("lease_ttl_seconds must be finite and positive")
         if isinstance(outbox_destinations, str) or any(
             not isinstance(item, str) or not item.strip()
             for item in outbox_destinations
