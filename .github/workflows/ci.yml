@@ -22,6 +22,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
+          cache: pip
+          cache-dependency-path: pyproject.toml
       - name: Run isolated backup/restore recovery drill
         env:
           PYTHONPATH: src
@@ -79,6 +81,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
+          cache: pip
+          cache-dependency-path: pyproject.toml
       - name: Install Age New
         run: python -m pip install -e .
       - name: Validate Windows Raw Input protocol and helper lifecycle
@@ -109,6 +113,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
+          cache: pip
+          cache-dependency-path: pyproject.toml
       - name: Install Age New
         run: python -m pip install -e .
       - name: Validate macOS IOHID protocol and permission boundaries
@@ -147,6 +153,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
+          cache: pip
+          cache-dependency-path: pyproject.toml
       - name: Install the optional official OpenAI SDK extra
         run: python -m pip install -e ".[openai,structured-output]"
       - name: Exercise the installed SDK against a local HTTP fixture
@@ -162,6 +170,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
+          cache: pip
+          cache-dependency-path: pyproject.toml
       - name: Install the optional JSON Schema validation extra
         run: python -m pip install -e ".[structured-output]"
       - name: Validate structured output adapters and contracts
@@ -177,6 +187,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
+          cache: pip
+          cache-dependency-path: pyproject.toml
       - name: Install Age New tool validation extra
         run: python -m pip install -e ".[tools]"
       - name: Validate tool registry, durable executor, model history and provider adapters
@@ -192,6 +204,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
+          cache: pip
+          cache-dependency-path: pyproject.toml
       - name: Install Age New
         run: python -m pip install -e .
       - name: Validate capability-aware inference routing
@@ -207,6 +221,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
+          cache: pip
+          cache-dependency-path: pyproject.toml
       - name: Install Age New MCP extra
         run: python -m pip install -e ".[mcp]"
       - name: Validate official MCP client lifecycle and bounded tool discovery
@@ -222,6 +238,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
+          cache: pip
+          cache-dependency-path: pyproject.toml
       - name: Install Age New MCP and tool validation extras
         run: python -m pip install -e ".[mcp,tools]"
       - name: Validate MCP tool bindings and ToolExecutor provider contract
@@ -237,6 +255,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
+          cache: pip
+          cache-dependency-path: pyproject.toml
       - name: Install Age New MCP and tool validation extras
         run: python -m pip install -e ".[mcp,tools]"
       - name: Validate MCP allowlist, secret isolation and registry-bound providers
@@ -252,6 +272,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
+          cache: pip
+          cache-dependency-path: pyproject.toml
       - name: Install Age New
         run: python -m pip install -e .
       - name: Validate bounded model inventory discovery
@@ -267,6 +289,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
+          cache: pip
+          cache-dependency-path: pyproject.toml
       - name: Install Age New
         run: python -m pip install -e .
       - name: Validate artifact-backed vision inputs and provider payloads
@@ -288,6 +312,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
+          cache: pip
+          cache-dependency-path: pyproject.toml
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
@@ -305,6 +331,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
+          cache: pip
+          cache-dependency-path: pyproject.toml
       - name: Install the pinned Playwright adapter and schema validation extras
         run: python -m pip install -e ".[browser,tools]"
       - name: Install Chromium and required system libraries
@@ -330,6 +358,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
+          cache: pip
+          cache-dependency-path: pyproject.toml
       - name: Install the pinned Playwright adapter and process inspection dependency
         run: python -m pip install -e ".[browser,tools]"
       - name: Install Chromium
@@ -377,6 +407,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
+          cache: pip
+          cache-dependency-path: pyproject.toml
       - name: Install Age New MCP and tool extras
         run: python -m pip install -e ".[cua,tools]"
       - name: Validate bounded Cua Driver MCP and the real Linux desktop action
