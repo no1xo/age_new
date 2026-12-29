@@ -16,6 +16,7 @@ from age_new.persistence import OperationIntent, OperationStatus, OutboxDispatch
 from age_new.task_assignment import TaskAssignmentService
 from age_new.task_execution import (
     TaskExecutionNotAdmissible, TaskExecutionService,
+    TaskExecutionUnreconciledOperations,
 )
 from age_new.task_leases import TaskLeaseManager
 from age_new.policy_runtime import PolicyPrincipal
