@@ -138,6 +138,8 @@ class TaskAdmissionCoordinator:
             for item in outbox_destinations
         ):
             raise ValueError("outbox_destinations must contain non-empty destination strings")
+        if clock is not None and not callable(clock):
+            raise TypeError("clock must be callable")
         self.database = database
         self.scheduler = scheduler
         self.assignment_service = assignment_service
@@ -491,7 +493,7 @@ class TaskAdmissionCoordinator:
                     raise TaskAdmissionError("admission evidence was invalid and reservation release failed") from release_error
             raise TaskAdmissionError("admission gate returned evidence for a different or stale Task")
 
-        remaining_seconds = (evidence.expires_at - datetime.now(timezone.utc)).total_seconds() - 1.0
+        remaining_seconds = (evidence.expires_at - self.clock()).total_seconds() - 1.0
         effective_ttl = min(float(self.lease_ttl_seconds), remaining_seconds)
         if effective_ttl < 1:
             self.admission_gate.release(evidence)
