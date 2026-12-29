@@ -260,5 +260,131 @@ class CoreRuntimeTests(unittest.TestCase):
         server.server_close.assert_called_once()
 
 
+    def test_core_runtime_composed_execution_service_runs_fenced_task_to_verified_terminal(self):
+        from datetime import datetime, timezone
+
+        from age_new.domain import (
+            AcceptanceCriterion, AttemptId, ConversationId, CriterionVerification,
+            ExecutionSessionId, Task, TaskContract, TaskId, TaskState, TabId,
+            VerificationStatus, WorkflowId, WorkspaceId,
+        )
+        from age_new.domain.events import DomainEvent
+
+        with TemporaryDirectory() as temporary:
+            database = SQLiteDatabase(Path(temporary) / "runtime-execution.sqlite3")
+            database.initialize()
+            workspace_id = WorkspaceId("workspace-core-runtime-e2e")
+            task_id = TaskId("task-core-runtime-e2e")
+            agent = AgentRuntime(database).ensure_primary_agent(
+                workspace_id, TabId("tab-core-runtime-e2e"),
+                ConversationId("conversation-core-runtime-e2e"),
+            )
+            now = datetime.now(timezone.utc)
+            task = Task(
+                TaskContract(
+                    task_id=task_id,
+                    workspace_id=workspace_id,
+                    goal="Complete one bounded task through CoreRuntime composition",
+                    scope="Synthetic local test; no external side effects",
+                    acceptance_criteria=(
+                        AcceptanceCriterion(
+                            "verified", "Independent verification passes", ("test-evidence",),
+                        ),
+                    ),
+                    permissions=(),
+                ),
+                workflow_id=WorkflowId("workflow-core-runtime-e2e"),
+                created_at=now,
+                updated_at=now,
+            )
+            with database.transaction() as unit:
+                unit.create_task(
+                    task,
+                    DomainEvent.now(
+                        event_type="task.created", sequence=1,
+                        payload={"state": task.state.value},
+                        workspace_id=workspace_id, task_id=task_id,
+                    ),
+                )
+                current = unit.get_task(task_id)
+                planned = current.task.transition(TaskState.PLANNED, at=datetime.now(timezone.utc))
+                unit.update_task(
+                    planned,
+                    DomainEvent.now(
+                        event_type="task.state_changed",
+                        sequence=unit.next_task_event_sequence(task_id),
+                        payload={"state": planned.state.value},
+                        workspace_id=workspace_id, task_id=task_id,
+                    ),
+                    expected_version=current.version,
+                )
+                current = unit.get_task(task_id)
+                ready = current.task.transition(TaskState.READY, at=datetime.now(timezone.utc))
+                unit.update_task(
+                    ready,
+                    DomainEvent.now(
+                        event_type="task.state_changed",
+                        sequence=unit.next_task_event_sequence(task_id),
+                        payload={"state": ready.state.value},
+                        workspace_id=workspace_id, task_id=task_id,
+                    ),
+                    expected_version=current.version,
+                )
+            assignment = TaskAssignmentService(database).assign(
+                task_id, agent.agent.contract.agent_id,
+                AttemptId("attempt-core-runtime-e2e"),
+                ExecutionSessionId("session-core-runtime-e2e"),
+                lease_ttl_seconds=180,
+            )
+            lease = assignment.lease.lease
+
+            class TestExecutor:
+                def __init__(self, db, leases):
+                    self.database = db
+                    self.task_lease_manager = leases
+
+                def execute(self, *args, **kwargs):
+                    raise AssertionError("No tool side effect is expected in this lifecycle test")
+
+            server = Mock()
+            runtime = CoreRuntime(
+                self.config,
+                journal_factory=lambda path: object(),
+                database_factory=lambda path, **kwargs: database,
+                recovery=lambda value: None,
+                server_factory=lambda value, **kwargs: server,
+                tool_executor_factory=lambda db, leases: TestExecutor(db, leases),
+            )
+            runtime.start()
+            try:
+                services = runtime.services
+                execution = services.task_execution
+                self.assertIsNotNone(execution)
+                self.assertIs(execution.database, database)
+                self.assertIs(execution.task_lease_manager, services.task_lease_manager)
+                self.assertIs(execution.tool_executor.database, database)
+                self.assertIs(execution.tool_executor.task_lease_manager, services.task_lease_manager)
+
+                started = execution.start(task_id, lease.lease_id, lease.fencing_token)
+                self.assertEqual(started.task.state, TaskState.RUNNING)
+                verification = CriterionVerification(
+                    "verified", VerificationStatus.PASSED,
+                    ("test-evidence",), "independent-core-runtime-verifier",
+                    datetime.now(timezone.utc),
+                )
+                completed = execution.complete(
+                    task_id, lease.lease_id, lease.fencing_token, (verification,),
+                )
+                self.assertEqual(completed.task.state, TaskState.SUCCEEDED)
+                self.assertTrue(completed.task.side_effects_reconciled)
+                with database.transaction() as unit:
+                    durable = unit.get_task(task_id)
+                    durable_lease = unit.get_task_lease(lease.lease_id)
+                self.assertEqual(durable.task.state, TaskState.SUCCEEDED)
+                self.assertEqual(durable_lease.lease.status.value, "revoked")
+            finally:
+                runtime.close()
+
+
 if __name__ == "__main__":
     unittest.main()
