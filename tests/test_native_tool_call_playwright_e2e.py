@@ -6,11 +6,13 @@ import json
 import tempfile
 from threading import Thread
 import unittest
+from unittest.mock import Mock
 from pathlib import Path
 
 from tests.test_playwright_browser_provider import _FixtureHandler
 
 from age_new.agent_runtime import AgentRuntime
+from age_new.core_runtime import CoreRuntime, CoreRuntimeConfig
 from age_new.artifacts import LocalFilesystemArtifactStorage
 from age_new.context_compiler import (
     ContextBudget, ContextCompilationRequest, ContextCompiler, ContextLayer,
@@ -33,6 +35,7 @@ from age_new.model_registry import (
 )
 from age_new.native_tool_calls import NativeToolCallCoordinator
 from age_new.persistence import OutboxDispatcher, RecoveryDisposition, RecoveryPlanner, SQLiteDatabase
+from age_new.persistence.tombstone_journal import TombstoneJournal
 from age_new.policy_runtime import PolicyDenied, PolicyPrincipal, PolicyRules, PolicyRuntime
 from age_new.playwright_browser_provider import PlaywrightBrowserProvider
 from age_new.resource_lease_manager import ResourceLeaseManager, ResourceLeaseRequest
@@ -72,7 +75,16 @@ class NativeToolCallPlaywrightE2ETests(unittest.TestCase):
         now = datetime.now(timezone.utc)
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            database = SQLiteDatabase(root / "native-playwright.sqlite3")
+            database_directory = root / "database"
+            journal_directory = root / "journal"
+            database_directory.mkdir()
+            journal_directory.mkdir()
+            journal = TombstoneJournal(journal_directory / "tombstones.jsonl")
+            journal.initialize()
+            database = SQLiteDatabase(
+                database_directory / "native-playwright.sqlite3",
+                tombstone_journal=journal,
+            )
             database.initialize()
             workspace_id = WorkspaceId("workspace-native-playwright")
             task_id = TaskId("task-native-playwright")
@@ -148,25 +160,7 @@ class NativeToolCallPlaywrightE2ETests(unittest.TestCase):
                 ),
                 ttl_seconds=180,
             )
-            with database.transaction() as unit:
-                current = unit.get_task(task_id)
-                running = current.task.transition(TaskState.RUNNING, at=datetime.now(timezone.utc))
-                unit.update_task(
-                    running,
-                    DomainEvent.now(
-                        event_type="task.state_changed",
-                        sequence=unit.next_task_event_sequence(task_id),
-                        payload={"state": running.state.value},
-                        workspace_id=workspace_id, task_id=task_id,
-                        agent_id=agent.agent.contract.agent_id,
-                        execution_session_id=execution_id,
-                    ),
-                    expected_version=current.version,
-                    lease_id=task_lease.lease_id,
-                    fencing_token=task_lease.fencing_token,
-                    lease_now=datetime.now(timezone.utc),
-                )
-
+            runtime = None
             try:
                 registry = ToolRegistry()
                 browser.register_tools(registry)
@@ -191,15 +185,58 @@ class NativeToolCallPlaywrightE2ETests(unittest.TestCase):
                     resource_lease_id=resource.lease.lease_id,
                     resource_fencing_token=resource.lease.fencing_token,
                 )
-                task_lease_manager = TaskLeaseManager(database)
-                executor = ToolExecutor(
-                    snapshot, policy, task_lease_manager, resource_manager,
-                    database,
-                    LocalFilesystemArtifactStorage(root / "artifacts", max_bytes=2_000_000),
+                executor_holder = {}
+                runtime_services_seen = []
+
+                def build_tool_executor(runtime_database, runtime_task_lease_manager):
+                    executor = ToolExecutor(
+                        snapshot, policy, runtime_task_lease_manager, resource_manager,
+                        runtime_database,
+                        LocalFilesystemArtifactStorage(
+                            root / "artifacts", max_bytes=2_000_000,
+                        ),
+                    )
+                    executor_holder["executor"] = executor
+                    return executor
+
+                def build_ingress_server(_database, **kwargs):
+                    runtime_services_seen.append(kwargs["runtime_services"])
+                    return Mock()
+
+                runtime = CoreRuntime(
+                    CoreRuntimeConfig(
+                        database_path=database.path,
+                        tombstone_journal_path=journal.path,
+                        extension_id="a" * 32,
+                        pairing_token="b" * 48,
+                        workspace_id=str(workspace_id),
+                        browser_bridge_port=0,
+                    ),
+                    database_factory=lambda _path, tombstone_journal: database,
+                    journal_factory=lambda _path: journal,
+                    recovery=lambda _database: None,
+                    server_factory=build_ingress_server,
+                    tool_executor_factory=build_tool_executor,
                 )
-                task_execution = TaskExecutionService(
-                    database, task_lease_manager, executor,
+                runtime.start()
+                services = runtime.services
+                task_execution = services.task_execution
+                self.assertIsNotNone(task_execution)
+                self.assertIs(task_execution.database, database)
+                self.assertIs(task_execution.task_lease_manager, services.task_lease_manager)
+                self.assertIs(task_execution.tool_executor, executor_holder["executor"])
+                self.assertIs(executor_holder["executor"].database, database)
+                self.assertIs(
+                    executor_holder["executor"].task_lease_manager,
+                    services.task_lease_manager,
                 )
+                self.assertIs(runtime_services_seen[0], services)
+                task_execution.start(
+                    task_id, task_lease.lease_id, task_lease.fencing_token,
+                )
+                with database.transaction() as unit:
+                    self.assertEqual(unit.get_task(task_id).task.state, TaskState.RUNNING)
+                executor = executor_holder["executor"]
 
                 model_id = ModelId("native-playwright-model")
                 descriptor = ModelDescriptor(
@@ -381,6 +418,8 @@ class NativeToolCallPlaywrightE2ETests(unittest.TestCase):
                 self.assertEqual(final_task_lease.lease.status.value, "revoked")
                 self.assertEqual(final_resource.lease.status.value, "revoked")
             finally:
+                if runtime is not None:
+                    runtime.close()
                 browser.close()
 
 
