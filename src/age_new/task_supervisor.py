@@ -2,8 +2,8 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Callable
 from datetime import datetime, timezone
+from typing import Callable
 
 from age_new.domain.agents import AgentState, AgentTransitionCause
 from age_new.domain.events import DomainEvent
