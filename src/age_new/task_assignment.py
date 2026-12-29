@@ -202,6 +202,7 @@ class TaskAssignmentService:
                         "task_version": admission_evidence.task_version,
                         "policy_decision_ref": admission_evidence.policy_decision_ref,
                         "resource_reservation_ref": admission_evidence.resource_reservation_ref,
+                        "evaluated_at": admission_evidence.evaluated_at.isoformat(),
                         "expires_at": admission_evidence.expires_at.isoformat(),
                     },
                     workspace_id=task.contract.workspace_id,
