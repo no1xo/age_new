@@ -231,9 +231,21 @@ class TaskLeaseManager:
         fencing_token: int,
         *,
         ttl_seconds: int | float = 60,
+        required_until: datetime | None = None,
     ) -> TaskLeaseRecord:
         ttl = self._ttl(ttl_seconds)
+        if required_until is not None:
+            if (
+                not isinstance(required_until, datetime)
+                or required_until.tzinfo is None
+                or required_until.utcoffset() is None
+            ):
+                raise ValueError("required_until must be a timezone-aware datetime")
+            required_until = required_until.astimezone(timezone.utc)
         now = self._now()
+        renewed_expires_at = now + ttl
+        if required_until is not None and renewed_expires_at < required_until:
+            raise ValueError("renewed Task lease would expire before required_until")
         with self.database.transaction() as unit_of_work:
             current = unit_of_work.get_task_lease(lease_id)
             if current is None:
@@ -254,7 +266,7 @@ class TaskLeaseManager:
                 if "expired" in str(error):
                     raise TaskLeaseExpired(str(error)) from error
                 raise StaleTaskLease(str(error)) from error
-            renewed = current.lease.heartbeat(at=now, expires_at=now + ttl)
+            renewed = current.lease.heartbeat(at=now, expires_at=renewed_expires_at)
             return unit_of_work.update_task_lease(
                 renewed, expected_version=current.version,
             )
