@@ -9,10 +9,10 @@ from age_new.agent_runtime import AgentRuntime
 from age_new.domain.ids import LeaseId
 from age_new.domain import (
     AcceptanceCriterion, ConversationId, CriterionVerification, DomainEvent,
-    ExecutionSessionId, AttemptId, Task, TaskContract, TaskId, TaskState,
-    TabId, VerificationStatus, WorkflowId, WorkspaceId,
+    ExecutionSessionId, AttemptId, OperationId, Task, TaskContract, TaskId,
+    TaskState, TabId, VerificationStatus, WorkflowId, WorkspaceId,
 )
-from age_new.persistence import OutboxDispatcher, SQLiteDatabase
+from age_new.persistence import OperationIntent, OperationStatus, OutboxDispatcher, SQLiteDatabase
 from age_new.task_assignment import TaskAssignmentService
 from age_new.task_execution import (
     TaskExecutionNotAdmissible, TaskExecutionService,
@@ -153,6 +153,74 @@ class TaskExecutionServiceTests(unittest.TestCase):
         with self.database.transaction() as unit:
             current = unit.get_task(self.task_id)
         self.assertEqual(current.task.state, TaskState.RUNNING)
+
+    def test_completion_blocks_prepared_and_unknown_side_effects(self):
+        self.service.start(self.task_id, self.lease_id, self.fencing_token)
+        intent = OperationIntent(
+            operation_id=OperationId("operation-unresolved-task-completion"),
+            task_id=self.task_id,
+            attempt_id=AttemptId("attempt-execution"),
+            idempotency_key="unresolved-task-completion-v1",
+            operation_type="workspace.write",
+            request_hash="a" * 64,
+            created_at=self.now,
+        )
+        with self.database.transaction() as unit:
+            prepared_event = DomainEvent.now(
+                event_type="operation.prepared",
+                sequence=unit.next_task_event_sequence(self.task_id),
+                payload={"operation_id": str(intent.operation_id)},
+                workspace_id=self.workspace_id,
+                task_id=self.task_id,
+                agent_id=self.agent.agent.contract.agent_id,
+                execution_session_id=ExecutionSessionId("session-execution"),
+            )
+            unit.prepare_operation(
+                intent, prepared_event,
+                lease_id=self.lease_id,
+                fencing_token=self.fencing_token,
+                lease_now=self.now,
+            )
+        verification = CriterionVerification(
+            "verified",
+            VerificationStatus.PASSED,
+            ("artifact:sha256:abc",),
+            "independent-verifier",
+            self.now,
+        )
+        with self.assertRaisesRegex(TaskExecutionUnreconciledOperations, "require reconciliation"):
+            self.service.complete(
+                self.task_id, self.lease_id, self.fencing_token, (verification,),
+            )
+
+        with self.database.transaction() as unit:
+            unknown_event = DomainEvent.now(
+                event_type="operation.outcome_unknown",
+                sequence=unit.next_task_event_sequence(self.task_id),
+                payload={"operation_id": str(intent.operation_id)},
+                workspace_id=self.workspace_id,
+                task_id=self.task_id,
+                agent_id=self.agent.agent.contract.agent_id,
+                execution_session_id=ExecutionSessionId("session-execution"),
+            )
+            unit.complete_operation(
+                intent.operation_id,
+                OperationStatus.OUTCOME_UNKNOWN,
+                unknown_event,
+                error_code="acknowledgement_lost",
+                lease_id=self.lease_id,
+                fencing_token=self.fencing_token,
+                lease_now=self.now,
+            )
+        with self.assertRaisesRegex(TaskExecutionUnreconciledOperations, "require reconciliation"):
+            self.service.complete(
+                self.task_id, self.lease_id, self.fencing_token, (verification,),
+            )
+        with self.database.transaction() as unit:
+            current = unit.get_task(self.task_id)
+            operation = unit.get_operation(intent.operation_id)
+        self.assertEqual(current.task.state, TaskState.RUNNING)
+        self.assertEqual(operation.status, OperationStatus.OUTCOME_UNKNOWN)
 
     def test_completion_commits_terminal_state_and_supervisor_outbox(self):
         self.service.start(self.task_id, self.lease_id, self.fencing_token)

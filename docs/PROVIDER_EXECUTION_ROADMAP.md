@@ -346,3 +346,7 @@ PR #273 adds an explicit execution callback to `NativeToolCallCoordinator` while
 #### TaskExecutionService model-call boundary hardening (PR #274)
 
 PR #273's first implementation accepted a generic callable for model-proposed tool execution. PR #274 removes that extension point: `NativeToolCallCoordinator` now accepts only a `TaskExecutionBinding` created by `TaskExecutionService`, verifies it is bound to the exact same `ToolExecutor`, and delegates each call through that binding. The binding is scoped to one RUNNING Task, lease ID and fencing token, and rejects a context from any other lease before delegation. Without a binding, the coordinator retains its original direct-`ToolExecutor` path. This closes the generic callback bypass surface without adding another authorization or side-effect executor.
+
+#### Task completion unresolved-operation guard regression (PR #275)
+
+PR #275 adds a focused TaskExecutionService regression proving that even a complete set of independent passed verifications cannot transition a Task to SUCCEEDED while any durable operation remains PREPARED or OUTCOME_UNKNOWN. The test advances one operation from PREPARED to OUTCOME_UNKNOWN and confirms both states block completion while the Task remains RUNNING. Terminal FAILED/CANCELLED/SUCCEEDED operation outcomes remain distinct from unresolved side effects; reconciliation is still required before Task success.
