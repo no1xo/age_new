@@ -33,8 +33,14 @@ class CoreRuntimeTests(unittest.TestCase):
             "AGE_NEW_BROWSER_BRIDGE_TOKEN": "secret-token",
             "AGE_NEW_WORKSPACE_ID": "workspace",
             "AGE_NEW_BROWSER_BRIDGE_PORT": "18766",
+            "AGE_NEW_TASK_QUEUE_MAX_SIZE": "42",
+            "AGE_NEW_TASK_QUEUE_AGING_INTERVAL_SECONDS": "12.5",
+            "AGE_NEW_TASK_LEASE_TTL_SECONDS": "120",
         })
         self.assertEqual(config.browser_bridge_port, 18766)
+        self.assertEqual(config.task_queue_max_size, 42)
+        self.assertEqual(config.task_queue_aging_interval_seconds, 12.5)
+        self.assertEqual(config.task_lease_ttl_seconds, 120)
         self.assertNotIn("secret-token", repr(config))
 
     def test_configuration_rejects_invalid_port(self):
@@ -50,6 +56,22 @@ class CoreRuntimeTests(unittest.TestCase):
             CoreRuntimeConfig.from_environment(values)
         values["AGE_NEW_BROWSER_BRIDGE_PORT"] = "65536"
         with self.assertRaisesRegex(SystemExit, "between 0 and 65535"):
+            CoreRuntimeConfig.from_environment(values)
+
+    def test_configuration_rejects_unbounded_task_scheduler_settings(self):
+        values = {
+            "AGE_NEW_DB_PATH": "/tmp/db.sqlite3",
+            "AGE_NEW_TOMBSTONE_JOURNAL_PATH": "/tmp/journal/tombstones.jsonl",
+            "AGE_NEW_EXTENSION_ID": "a" * 32,
+            "AGE_NEW_BROWSER_BRIDGE_TOKEN": "secret-token",
+            "AGE_NEW_WORKSPACE_ID": "workspace",
+            "AGE_NEW_TASK_QUEUE_MAX_SIZE": "0",
+        }
+        with self.assertRaisesRegex(SystemExit, "task_queue_max_size"):
+            CoreRuntimeConfig.from_environment(values)
+        values["AGE_NEW_TASK_QUEUE_MAX_SIZE"] = "10"
+        values["AGE_NEW_TASK_QUEUE_AGING_INTERVAL_SECONDS"] = "nan"
+        with self.assertRaisesRegex(SystemExit, "aging_interval"):
             CoreRuntimeConfig.from_environment(values)
 
     def test_startup_orders_journal_database_recovery_and_listener(self):
