@@ -1,5 +1,6 @@
 import tempfile
 import unittest
+from contextlib import contextmanager
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -55,13 +56,35 @@ class TaskLeaseManagerTests(unittest.TestCase):
         elif self._testMethodName in {
             "test_heartbeat_caps_renewal_at_task_deadline",
             "test_heartbeat_rejects_required_expiry_after_task_deadline_without_mutation",
+            "test_heartbeat_rejects_deadline_elapsed_while_waiting_for_writer_lock",
         }:
             deadline = self.clock.now + timedelta(seconds=12)
+        elif self._testMethodName in {
+            "test_acquire_rejects_deadline_elapsed_while_waiting_for_writer_lock",
+            "test_validate_rejects_deadline_elapsed_while_waiting_for_writer_lock",
+        }:
+            deadline = self.clock.now + timedelta(seconds=2)
         self._create_assigned_task(deadline=deadline)
         self.agent_runtime.activate_for_task(self.agent.agent.contract.agent_id, self.task_id)
 
     def tearDown(self):
         self.temp_dir.cleanup()
+
+    @contextmanager
+    def advance_clock_after_transaction_lock(self, seconds):
+        original = self.database.transaction
+
+        @contextmanager
+        def delayed_transaction():
+            with original() as unit_of_work:
+                self.clock.advance(seconds)
+                yield unit_of_work
+
+        self.database.transaction = delayed_transaction
+        try:
+            yield
+        finally:
+            self.database.transaction = original
 
     def _create_assigned_task(self, *, deadline=None, assigned_agent_id=None):
         task = Task(
@@ -110,6 +133,37 @@ class TaskLeaseManagerTests(unittest.TestCase):
             self.task_id, self.agent.agent.contract.agent_id,
             self.attempt_id, self.session_id, ttl_seconds=ttl_seconds,
         )
+
+    def test_acquire_rejects_deadline_elapsed_while_waiting_for_writer_lock(self):
+        with self.advance_clock_after_transaction_lock(3):
+            with self.assertRaises(TaskDeadlineExceeded):
+                self.acquire(ttl_seconds=30)
+        with self.database.transaction() as unit_of_work:
+            leases = unit_of_work.connection.execute(
+                "SELECT COUNT(*) AS count FROM task_leases WHERE task_id = ?",
+                (str(self.task_id),),
+            ).fetchone()["count"]
+        self.assertEqual(leases, 0)
+
+    def test_validate_rejects_deadline_elapsed_while_waiting_for_writer_lock(self):
+        lease = self.acquire(ttl_seconds=30).lease
+        with self.advance_clock_after_transaction_lock(3):
+            with self.assertRaises(TaskDeadlineExceeded):
+                self.manager.validate(lease.lease_id, lease.fencing_token)
+
+    def test_heartbeat_rejects_deadline_elapsed_while_waiting_for_writer_lock(self):
+        lease = self.acquire(ttl_seconds=30).lease
+        with self.database.transaction() as unit_of_work:
+            before = unit_of_work.get_task_lease(lease.lease_id)
+        with self.advance_clock_after_transaction_lock(13):
+            with self.assertRaises(TaskDeadlineExceeded):
+                self.manager.heartbeat(
+                    lease.lease_id, lease.fencing_token, ttl_seconds=30,
+                )
+        with self.database.transaction() as unit_of_work:
+            after = unit_of_work.get_task_lease(lease.lease_id)
+        self.assertEqual(after.version, before.version)
+        self.assertEqual(after.lease.expires_at, before.lease.expires_at)
 
     def test_acquire_enforces_single_active_lease_and_fencing_token(self):
         first = self.acquire()

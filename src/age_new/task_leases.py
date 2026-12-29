@@ -112,8 +112,8 @@ class TaskLeaseManager:
         outbox_destinations: tuple[str, ...] = (),
     ) -> TaskLeaseRecord:
         ttl = self._ttl(ttl_seconds)
-        now = self._now()
         with self.database.transaction() as unit_of_work:
+            now = self._now()
             task_record = unit_of_work.get_task(task_id)
             if task_record is None:
                 raise TaskLeaseOwnershipError("Task does not exist")
@@ -196,9 +196,9 @@ class TaskLeaseManager:
             for item in outbox_destinations
         ):
             raise ValueError("outbox_destinations must contain non-empty strings")
-        now = self._now()
         expired_records = []
         with self.database.transaction() as unit_of_work:
+            now = self._now()
             due = unit_of_work.list_due_task_leases(now=now, limit=limit)
             for current in due:
                 task_record = unit_of_work.get_task(current.lease.task_id)
@@ -245,11 +245,11 @@ class TaskLeaseManager:
             ):
                 raise ValueError("required_until must be a timezone-aware datetime")
             required_until = required_until.astimezone(timezone.utc)
-        now = self._now()
-        renewed_expires_at = now + ttl
-        if required_until is not None and renewed_expires_at < required_until:
-            raise ValueError("renewed Task lease would expire before required_until")
         with self.database.transaction() as unit_of_work:
+            now = self._now()
+            renewed_expires_at = now + ttl
+            if required_until is not None and renewed_expires_at < required_until:
+                raise ValueError("renewed Task lease would expire before required_until")
             current = unit_of_work.get_task_lease(lease_id)
             if current is None:
                 raise StaleTaskLease("Task lease does not exist")
@@ -288,8 +288,8 @@ class TaskLeaseManager:
         lease_id: LeaseId,
         fencing_token: int,
     ) -> TaskLeaseRecord:
-        now = self._now()
         with self.database.transaction() as unit_of_work:
+            now = self._now()
             current = unit_of_work.get_task_lease(lease_id)
             if current is None:
                 raise StaleTaskLease("Task lease does not exist")
@@ -313,8 +313,8 @@ class TaskLeaseManager:
         *,
         outbox_destinations: tuple[str, ...] = (),
     ) -> TaskLeaseRecord:
-        now = self._now()
         with self.database.transaction() as unit_of_work:
+            now = self._now()
             current = unit_of_work.get_task_lease(lease_id)
             if current is None:
                 raise StaleTaskLease("Task lease does not exist")
