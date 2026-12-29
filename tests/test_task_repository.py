@@ -12,6 +12,7 @@ from age_new.domain import (
     Task,
     TaskContract,
     TaskId,
+    TaskPriority,
     TaskState,
     VerificationStatus,
     WorkspaceId,
@@ -41,6 +42,8 @@ class DurableTaskRepositoryTests(unittest.TestCase):
             permissions=("repository:write",),
             deadline=datetime(2027, 1, 1, tzinfo=timezone.utc),
             resource_budget={"runtime_seconds": 60},
+            required_capabilities=("browser.read", "browser.click"),
+            priority=TaskPriority.CRITICAL,
         )
         return Task(contract=contract)
 
@@ -76,6 +79,28 @@ class DurableTaskRepositoryTests(unittest.TestCase):
             pending = unit_of_work.outbox.list_pending(unit_of_work.connection)
         self.assertEqual(len(events), 1)
         self.assertEqual(len(pending), 1)
+
+
+    def test_legacy_contract_json_defaults_new_admission_fields(self):
+        task = self.make_task()
+        with self.database.transaction() as unit_of_work:
+            unit_of_work.create_task(task, self.make_event(task, "task.created"))
+            row = unit_of_work.connection.execute(
+                "SELECT contract_json FROM tasks WHERE task_id = ?",
+                (str(task.contract.task_id),),
+            ).fetchone()
+            import json
+            payload = json.loads(row["contract_json"])
+            payload.pop("required_capabilities")
+            payload.pop("priority")
+            unit_of_work.connection.execute(
+                "UPDATE tasks SET contract_json = ? WHERE task_id = ?",
+                (json.dumps(payload), str(task.contract.task_id)),
+            )
+        restored = self.read_task(task.contract.task_id).task.contract
+        self.assertEqual(restored.required_capabilities, ())
+        self.assertEqual(restored.priority, TaskPriority.NORMAL)
+
 
     def test_task_update_event_and_outbox_share_one_transaction(self):
         task = self.make_task()
