@@ -363,10 +363,21 @@ class TaskAdmissionCoordinator:
             or renewed.expires_at <= evidence.expires_at
             or renewed.evaluated_at < evidence.evaluated_at
         ):
-            try:
-                self.admission_gate.release(renewed)
-            except Exception as release_error:
-                raise TaskAdmissionError("invalid renewed evidence and reservation cleanup failed") from release_error
+            # Cleanup is safe only for a distinct reservation returned for the same
+            # Task/workspace. Never release a foreign scope or an in-place reservation
+            # that may still be the durable reservation represented by `evidence`.
+            same_scope = (
+                renewed.task_id == evidence.task_id
+                and renewed.workspace_id == evidence.workspace_id
+            )
+            is_distinct_reservation = (
+                renewed.resource_reservation_ref != evidence.resource_reservation_ref
+            )
+            if same_scope and is_distinct_reservation:
+                try:
+                    self.admission_gate.release(renewed)
+                except Exception as release_error:
+                    raise TaskAdmissionError("invalid renewed evidence and reservation cleanup failed") from release_error
             raise TaskAdmissionError("admission gate returned invalid or non-extending renewal evidence")
 
         try:
