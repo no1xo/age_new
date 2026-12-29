@@ -8,7 +8,7 @@
 
 - Main includes PR #311, merge commit 101f60444a73fb0521d39033bf22c5c93aea6ba4. Task assignment, direct lease acquisition, and heartbeat renewal now cap lease expiry at the Task contract deadline; impossible coordinated renewal bounds are rejected before durable lease mutation.
 - PR #311 GitHub-hosted CI run 52631178125 passed 18/18 jobs. Broad Context Graph stress steps were skipped by workflow conditions.
-- Post-merge main CI run 52633867392 is in progress; do not treat post-merge validation as complete until all required jobs finish successfully.
+- Post-merge main CI run 52633867392 passed 18/18 jobs, including unit/regression, macOS Intel and Windows Playwright process termination, Linux CUA desktop, Windows Raw Input, macOS IOHID, Docker Compose, provider, MCP, and Age Work bridge validation. The broad Context Graph stress steps were skipped by workflow conditions.
 - PR #309 added the prior Task model-turn single-flight guard; PR #311 is the latest runtime correction.
 - The recent admission safety work (#297–#306) includes durable reservation renewal, coordinated Task-lease heartbeat, expiry prevalidation, concurrent renewal protection, and Task/workspace-scoped compensating cleanup.
 
