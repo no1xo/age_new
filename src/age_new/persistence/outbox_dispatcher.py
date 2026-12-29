@@ -35,6 +35,7 @@ class OutboxDispatcher:
         base_retry_delay: timedelta = timedelta(seconds=1),
         max_retry_delay: timedelta = timedelta(minutes=5),
         clock: Callable[[], datetime] | None = None,
+        destinations: tuple[str, ...] | None = None,
     ) -> None:
         if not isinstance(worker_id, str) or not worker_id.strip():
             raise ValueError("worker_id must be non-empty")
@@ -47,9 +48,18 @@ class OutboxDispatcher:
             or max_retry_delay < base_retry_delay
         ):
             raise ValueError("retry delays must be positive and max >= base")
+        if destinations is not None:
+            if isinstance(destinations, str) or any(
+                not isinstance(item, str) or not item.strip()
+                for item in destinations
+            ):
+                raise ValueError("destinations must contain non-empty strings")
+            if len(destinations) != len(set(destinations)):
+                raise ValueError("destinations must be unique")
         self.database = database
         self.transport = transport
         self.worker_id = worker_id
+        self.destinations = tuple(destinations) if destinations is not None else None
         self.lease_duration = lease_duration
         self.base_retry_delay = base_retry_delay
         self.max_retry_delay = max_retry_delay
@@ -72,6 +82,7 @@ class OutboxDispatcher:
                 lease_duration=self.lease_duration,
                 limit=limit,
                 now=claim_time,
+                destinations=self.destinations,
             )
 
         delivered = 0
