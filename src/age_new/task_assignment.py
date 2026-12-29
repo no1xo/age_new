@@ -191,6 +191,8 @@ class TaskAssignmentService:
             agent = agent_record.agent
             if agent.contract.workspace_id != task.contract.workspace_id:
                 raise AgentUnavailable("Agent and Task must share workspace scope")
+            if not set(task.contract.required_capabilities).issubset(agent.contract.capability_refs):
+                raise AgentUnavailable("Agent declarations do not cover the Task required capabilities")
             if agent.state is not AgentState.DORMANT:
                 raise AgentUnavailable("Agent must be DORMANT before assignment")
             active_agent_tasks = unit_of_work.connection.execute(

@@ -9,7 +9,7 @@ from age_new.agent_runtime import AgentRuntime
 from age_new.domain import (
     AcceptanceCriterion, AgentState, ConversationId, DomainEvent,
     ExecutionSessionId, AttemptId, Task, TaskContract, TaskId,
-    TaskState, TabId, WorkflowId, WorkspaceId,
+    TaskPriority, TaskState, TabId, WorkflowId, WorkspaceId,
 )
 from age_new.domain.leases import LeaseStatus
 from age_new.persistence import SQLiteDatabase
@@ -35,15 +35,16 @@ class TaskAssignmentServiceTests(unittest.TestCase):
     def tearDown(self):
         self.temp_dir.cleanup()
 
-    def create_agent(self, suffix="1", *, workspace_id=None):
+    def create_agent(self, suffix="1", *, workspace_id=None, capability_refs=()):
         record = self.agent_runtime.ensure_primary_agent(
             workspace_id or self.workspace_id,
             TabId(f"tab-{suffix}"),
             ConversationId(f"conversation-{suffix}"),
+            capability_refs=capability_refs,
         )
         return record.agent.contract.agent_id
 
-    def make_task(self, task_id, *, dependencies=(), deadline=None):
+    def make_task(self, task_id, *, dependencies=(), deadline=None, required_capabilities=(), priority=TaskPriority.NORMAL):
         return Task(
             TaskContract(
                 task_id=TaskId(task_id),
@@ -54,6 +55,8 @@ class TaskAssignmentServiceTests(unittest.TestCase):
                     AcceptanceCriterion("required", "Task completes", ("test",)),
                 ),
                 deadline=deadline,
+                required_capabilities=required_capabilities,
+                priority=priority,
             ),
             workflow_id=self.workflow_id,
             dependencies=tuple(TaskId(item) for item in dependencies),
@@ -88,9 +91,10 @@ class TaskAssignmentServiceTests(unittest.TestCase):
             )
         return updated
 
-    def create_ready_task(self, task_id, *, dependencies=(), deadline=None):
+    def create_ready_task(self, task_id, *, dependencies=(), deadline=None, required_capabilities=(), priority=TaskPriority.NORMAL):
         task = self.create_task(self.make_task(
             task_id, dependencies=dependencies, deadline=deadline,
+            required_capabilities=required_capabilities, priority=priority,
         ))
         task = self.transition(task, TaskState.PLANNED)
         return self.transition(task, TaskState.READY)
@@ -198,6 +202,29 @@ class TaskAssignmentServiceTests(unittest.TestCase):
         self.assign(owner_task, agent_id)
         with self.assertRaises(AgentUnavailable):
             self.assign(task, agent_id)
+
+
+    def test_assignment_requires_agent_capability_declarations_to_cover_task(self):
+        task = self.create_ready_task(
+            "capability-match",
+            required_capabilities=("browser.read", "browser.click"),
+            priority=TaskPriority.HIGH,
+        )
+        insufficient = self.create_agent(
+            "insufficient", capability_refs=("browser.read",),
+        )
+        with self.assertRaisesRegex(AgentUnavailable, "required capabilities"):
+            self.assign(task, insufficient)
+        compatible = self.create_agent(
+            "compatible",
+            capability_refs=("browser.read", "browser.click", "context.read"),
+        )
+        result = self.assign(task, compatible, suffix="capability-match")
+        self.assertEqual(result.task.task.state, TaskState.ASSIGNED)
+        self.assertEqual(result.agent.agent.contract.capability_refs, (
+            "browser.read", "browser.click", "context.read",
+        ))
+
 
     def test_assignment_cannot_duplicate_task_ownership(self):
         agent_id = self.create_agent()

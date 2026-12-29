@@ -11,6 +11,8 @@ import math
 import threading
 from typing import Callable
 
+from age_new.domain.tasks import Task
+
 
 class PriorityClass(IntEnum):
     CRITICAL = 0
@@ -105,6 +107,16 @@ class FairTaskScheduler:
             self._next_sequence += 1
             self._items[task_id] = item
             return item
+
+    def enqueue_task(self, task: Task) -> ScheduledTask:
+        """Enqueue a durable Task using its persisted priority and workspace scope."""
+        if not isinstance(task, Task):
+            raise TypeError("task must be Task")
+        return self.enqueue(
+            str(task.contract.task_id),
+            str(task.contract.workspace_id),
+            PriorityClass[task.contract.priority.name],
+        )
 
     def _effective_priority(self, item: ScheduledTask, now: float) -> PriorityClass:
         age = max(0.0, now - item.enqueued_at)

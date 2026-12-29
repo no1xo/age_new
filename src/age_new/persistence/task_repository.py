@@ -21,6 +21,7 @@ from age_new.domain.tasks import (
     CriterionVerification,
     Task,
     TaskContract,
+    TaskPriority,
     TaskState,
     VerificationStatus,
 )
@@ -66,6 +67,8 @@ class TaskRepository:
             "permissions": list(contract.permissions),
             "deadline": contract.deadline.isoformat() if contract.deadline else None,
             "resource_budget": dict(contract.resource_budget),
+            "required_capabilities": list(contract.required_capabilities),
+            "priority": contract.priority.value,
         }
         return json.dumps(payload, ensure_ascii=False, allow_nan=False, sort_keys=True)
 
@@ -254,6 +257,8 @@ class TaskRepository:
                 else None
             ),
             resource_budget=contract_data["resource_budget"],
+            required_capabilities=tuple(contract_data.get("required_capabilities", ())),
+            priority=TaskPriority(contract_data.get("priority", TaskPriority.NORMAL.value)),
         )
         verifications = tuple(
             CriterionVerification(
