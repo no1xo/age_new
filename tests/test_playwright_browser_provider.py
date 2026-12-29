@@ -415,6 +415,9 @@ class PlaywrightBrowserProviderTests(unittest.TestCase):
         # A new provider instance represents a process restart. Even if a caller
         # reuses the old opaque session ID, its new isolated context must receive
         # a distinct durable resource identity and must not inherit observations.
+        # Playwright's synchronous API permits only one active runtime per
+        # thread; close the old provider before constructing its replacement.
+        self.provider.close()
         restarted = PlaywrightBrowserProvider(
             allowed_origins=(self.origin,), headless=True,
         )
