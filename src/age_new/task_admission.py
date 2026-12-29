@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timezone
-import math
 from enum import StrEnum
+import math
 from typing import Protocol
 
 from age_new.domain.ids import TaskId, WorkflowId, WorkspaceId
@@ -42,7 +42,7 @@ class TaskAdmissionGate(Protocol):
     """
 
     def evaluate(self, task_record: TaskRecord) -> TaskAdmissionEvidence | None:
-        """Reserve policy/resource admission and return version-bound evidence."""
+        """Reserve both gates and return evidence; None must retain no reservation."""
 
     def release(self, evidence: TaskAdmissionEvidence) -> None:
         """Idempotently release a reservation on deferral or non-running Task state."""
