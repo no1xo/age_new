@@ -30,14 +30,16 @@ from age_new.model_registry import (
     ModelDescriptor, ModelModality, ModelRegistry, ProviderRegistry, ToolCallProposal,
 )
 from age_new.native_tool_calls import NativeToolCallCoordinator
-from age_new.persistence import SQLiteDatabase
+from age_new.persistence import OutboxDispatcher, SQLiteDatabase
 from age_new.persistence.operation_journal import OperationStatus
 from age_new.persistence.recovery import RecoveryDisposition, RecoveryPlanner
 from age_new.policy_runtime import PolicyPrincipal, PolicyRules, PolicyRuntime
 from age_new.resource_lease_manager import ResourceLeaseManager, ResourceLeaseRequest
 from age_new.task_assignment import TaskAssignmentService
 from age_new.task_leases import TaskLeaseManager
-from age_new.task_supervisor import TaskSupervisor
+from age_new.task_supervisor import TaskSupervisor, TaskSupervisorTransport
+from age_new.task_cancellation import TaskCancellationRegistry
+from age_new.task_execution import TaskExecutionService
 from age_new.context_compiler import (
     ContextBudget, ContextCompilationRequest, ContextCompiler, ContextLayer,
     ContextSegment, TokenCount,
@@ -715,25 +717,7 @@ class CuaDriverToolExecutionE2ETests(unittest.TestCase):
                 resource_id = provider.resource_id({"session_id": session_id})
                 self.assertIs(provider.resource_kind, ResourceKind.DESKTOP)
 
-                with database.transaction() as unit:
-                    current = unit.get_task(task_id)
-                    running = current.task.transition(TaskState.RUNNING, at=datetime.now(timezone.utc))
-                    unit.update_task(
-                        running,
-                        DomainEvent.now(
-                            event_type="task.state_changed",
-                            sequence=unit.next_task_event_sequence(task_id),
-                            payload={"state": running.state.value},
-                            workspace_id=workspace_id, task_id=task_id,
-                            agent_id=agent.agent.contract.agent_id,
-                            execution_session_id=execution_id,
-                        ),
-                        expected_version=current.version,
-                        lease_id=task_lease.lease_id,
-                        fencing_token=task_lease.fencing_token,
-                        lease_now=datetime.now(timezone.utc),
-                    )
-
+                cancellation_registry = TaskCancellationRegistry()
                 registry = ToolRegistry()
                 provider.register_tools(registry)
                 snapshot = registry.freeze()
@@ -768,6 +752,16 @@ class CuaDriverToolExecutionE2ETests(unittest.TestCase):
                     resource_manager, database,
                     LocalFilesystemArtifactStorage(root / "artifacts", max_bytes=1_000_000),
                 )
+                task_execution = TaskExecutionService(
+                    database,
+                    TaskLeaseManager(database),
+                    executor,
+                    cancellation_registry=cancellation_registry,
+                )
+                started = task_execution.start(
+                    task_id, task_lease.lease_id, task_lease.fencing_token,
+                )
+                self.assertEqual(started.task.state, TaskState.RUNNING)
 
                 def acquire_resource(mode):
                     record = resource_manager.acquire(
@@ -941,8 +935,15 @@ class CuaDriverToolExecutionE2ETests(unittest.TestCase):
                     executor, compiler, max_calls_per_response=1,
                     max_rounds=2, max_total_calls=2,
                 )
-                run = coordinator.run(
-                    dispatcher, request, compilation_request, counter,
+                run = task_execution.run_model_turn(
+                    task_id,
+                    task_lease.lease_id,
+                    task_lease.fencing_token,
+                    coordinator,
+                    dispatcher,
+                    request,
+                    compilation_request,
+                    counter,
                     context_resolver,
                     request_ref_factory=lambda _previous, index: f"cua-native-model-followup-{index}",
                 )
@@ -992,43 +993,34 @@ class CuaDriverToolExecutionE2ETests(unittest.TestCase):
                     "independent-cua-e2e-verifier",
                     datetime.now(timezone.utc),
                 )
-                finished_at = datetime.now(timezone.utc)
-                with database.transaction() as unit:
-                    current = unit.get_task(task_id)
-                    verified = current.task.with_verification(verification)
-                    verified = verified.reconcile_side_effects()
-                    succeeded = verified.transition(TaskState.SUCCEEDED, at=finished_at)
-                    terminal_event = DomainEvent.now(
-                        event_type="task.state_changed",
-                        sequence=unit.next_task_event_sequence(task_id),
-                        payload={
-                            "state": succeeded.state.value,
-                            "verification_status": succeeded.verification_status.value,
-                            "side_effects_reconciled": succeeded.side_effects_reconciled,
-                        },
-                        workspace_id=workspace_id,
-                        task_id=task_id,
-                        agent_id=agent.agent.contract.agent_id,
-                        execution_session_id=execution_id,
-                    )
-                    unit.update_task(
-                        succeeded,
-                        terminal_event,
-                        expected_version=current.version,
-                        lease_id=task_lease.lease_id,
-                        fencing_token=task_lease.fencing_token,
-                        lease_now=finished_at,
-                    )
+                completed = task_execution.complete(
+                    task_id, task_lease.lease_id, task_lease.fencing_token,
+                    (verification,),
+                )
+                self.assertEqual(completed.task.state, TaskState.SUCCEEDED)
+                self.assertTrue(completed.task.side_effects_reconciled)
                 released = TaskLeaseManager(database).release(
                     task_lease.lease_id, task_lease.fencing_token,
                 )
                 self.assertEqual(released.lease.status.value, "revoked")
-                supervisor = TaskSupervisor(database)
+                supervisor = TaskSupervisor(
+                    database, cancellation_registry=cancellation_registry,
+                )
+                transport = TaskSupervisorTransport(supervisor)
+                outbox = OutboxDispatcher(
+                    database, transport, worker_id="cua-native-model-e2e",
+                )
+                delivery = outbox.dispatch_once()
+                self.assertGreaterEqual(delivery.delivered, 1)
+                with database.transaction() as unit:
+                    terminal_event = next(
+                        event for event in unit.events.list_for_task(unit.connection, task_id)
+                        if event.event_type == "task.state_changed"
+                        and event.payload.get("state") == TaskState.SUCCEEDED.value
+                    )
                 terminal = supervisor.handle_event(terminal_event.event_id)
-                duplicate = supervisor.handle_event(terminal_event.event_id)
                 self.assertEqual(terminal.decision.action.value, "terminal")
-                self.assertFalse(terminal.duplicate)
-                self.assertTrue(duplicate.duplicate)
+                self.assertTrue(terminal.duplicate)
 
                 with database.transaction() as unit:
                     final_task = unit.get_task(task_id)
