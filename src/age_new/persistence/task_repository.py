@@ -223,6 +223,27 @@ class TaskRepository:
             if (record := self.get(connection, TaskId(row["task_id"]))) is not None
         )
 
+    def list_for_workspace(
+        self,
+        connection: sqlite3.Connection,
+        workspace_id: WorkspaceId,
+    ) -> tuple[TaskRecord, ...]:
+        if not isinstance(workspace_id, WorkspaceId):
+            raise TypeError("workspace_id must be WorkspaceId")
+        rows = connection.execute(
+            """
+            SELECT task_id FROM tasks
+            WHERE workspace_id = ?
+            ORDER BY created_at, task_id
+            """,
+            (str(workspace_id),),
+        ).fetchall()
+        return tuple(
+            record
+            for row in rows
+            if (record := self.get(connection, TaskId(row["task_id"]))) is not None
+        )
+
     def get(
         self, connection: sqlite3.Connection, task_id: TaskId
     ) -> TaskRecord | None:

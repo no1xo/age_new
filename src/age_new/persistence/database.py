@@ -992,6 +992,12 @@ class SQLiteUnitOfWork:
             self.connection, workspace_id, workflow_id,
         )
 
+    def list_tasks_for_workspace(
+        self,
+        workspace_id: WorkspaceId,
+    ) -> tuple[TaskRecord, ...]:
+        return self._tasks.list_for_workspace(self.connection, workspace_id)
+
     def save_checkpoint(
         self,
         checkpoint: Checkpoint,

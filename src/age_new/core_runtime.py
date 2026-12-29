@@ -3,14 +3,20 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+import math
 import os
 from pathlib import Path
 import threading
+import time
 from typing import Any, Callable
+from uuid import uuid4
 
 from age_new.agent_runtime import AgentRuntime
 from age_new.domain.ids import WorkspaceId
-from age_new.persistence import SQLiteDatabase, TombstoneJournal
+from age_new.domain.tasks import TaskAdmissionEvidence
+from age_new.fair_scheduler import FairTaskScheduler
+from age_new.persistence import OutboxDispatcher, SQLiteDatabase, TombstoneJournal
+from age_new.task_admission import TaskAdmissionCoordinator, TaskAdmissionGate
 from age_new.task_assignment import TaskAssignmentService
 from age_new.task_cancellation import TaskCancellationRegistry
 from age_new.task_execution import TaskExecutionService
@@ -29,6 +35,22 @@ class CoreRuntimeConfig:
     pairing_token: str = field(repr=False)
     workspace_id: str
     browser_bridge_port: int = 8766
+    task_queue_max_size: int = 1000
+    task_queue_aging_interval_seconds: float = 30.0
+    task_lease_ttl_seconds: int = 60
+
+    def __post_init__(self) -> None:
+        if isinstance(self.task_queue_max_size, bool) or not isinstance(self.task_queue_max_size, int) or self.task_queue_max_size < 1:
+            raise ValueError("task_queue_max_size must be a positive integer")
+        if (
+            isinstance(self.task_queue_aging_interval_seconds, bool)
+            or not isinstance(self.task_queue_aging_interval_seconds, (int, float))
+            or not math.isfinite(self.task_queue_aging_interval_seconds)
+            or self.task_queue_aging_interval_seconds <= 0
+        ):
+            raise ValueError("task_queue_aging_interval_seconds must be finite and positive")
+        if isinstance(self.task_lease_ttl_seconds, bool) or not isinstance(self.task_lease_ttl_seconds, int) or not 1 <= self.task_lease_ttl_seconds <= 3600:
+            raise ValueError("task_lease_ttl_seconds must be an integer between 1 and 3600")
 
     @classmethod
     def from_environment(
@@ -51,16 +73,28 @@ class CoreRuntimeConfig:
             port = int(values.get("AGE_NEW_BROWSER_BRIDGE_PORT", "8766"))
         except ValueError as error:
             raise SystemExit("AGE_NEW_BROWSER_BRIDGE_PORT must be an integer") from error
+        try:
+            queue_max_size = int(values.get("AGE_NEW_TASK_QUEUE_MAX_SIZE", "1000"))
+            queue_aging_interval = float(values.get("AGE_NEW_TASK_QUEUE_AGING_INTERVAL_SECONDS", "30"))
+            task_lease_ttl = int(values.get("AGE_NEW_TASK_LEASE_TTL_SECONDS", "60"))
+        except ValueError as error:
+            raise SystemExit("Task queue limits and Task lease TTL must be numeric") from error
         if not 0 <= port <= 65535:
             raise SystemExit("AGE_NEW_BROWSER_BRIDGE_PORT must be between 0 and 65535")
-        return cls(
-            database_path=Path(required["AGE_NEW_DB_PATH"]),
-            tombstone_journal_path=Path(required["AGE_NEW_TOMBSTONE_JOURNAL_PATH"]),
-            extension_id=required["AGE_NEW_EXTENSION_ID"],
-            pairing_token=required["AGE_NEW_BROWSER_BRIDGE_TOKEN"],
-            workspace_id=required["AGE_NEW_WORKSPACE_ID"],
-            browser_bridge_port=port,
-        )
+        try:
+            return cls(
+                database_path=Path(required["AGE_NEW_DB_PATH"]),
+                tombstone_journal_path=Path(required["AGE_NEW_TOMBSTONE_JOURNAL_PATH"]),
+                extension_id=required["AGE_NEW_EXTENSION_ID"],
+                pairing_token=required["AGE_NEW_BROWSER_BRIDGE_TOKEN"],
+                workspace_id=required["AGE_NEW_WORKSPACE_ID"],
+                browser_bridge_port=port,
+                task_queue_max_size=queue_max_size,
+                task_queue_aging_interval_seconds=queue_aging_interval,
+                task_lease_ttl_seconds=task_lease_ttl,
+            )
+        except ValueError as error:
+            raise SystemExit(f"Invalid Core Runtime configuration: {error}") from error
 
 
 @dataclass(frozen=True, slots=True)
@@ -74,17 +108,52 @@ class CoreRuntimeServices:
     task_lease_manager: TaskLeaseManager
     task_cancellation_registry: TaskCancellationRegistry
     task_execution: TaskExecutionService | None
+    task_scheduler: FairTaskScheduler
+    task_admission: TaskAdmissionCoordinator | None
+    outbox_dispatcher: OutboxDispatcher
 
 
 def _compose_runtime_services(
     database: SQLiteDatabase,
     *,
+    task_queue_max_size: int,
+    task_queue_aging_interval_seconds: float,
+    task_lease_ttl_seconds: int,
+    task_admission_gate: TaskAdmissionGate | None = None,
     tool_executor_factory: Callable[[SQLiteDatabase, TaskLeaseManager], ToolExecutor] | None = None,
 ) -> CoreRuntimeServices:
-    """Wire canonical services; execution is enabled only by an explicit executor factory."""
+    """Wire canonical services; admission and execution require explicit host adapters."""
     cancellation_registry = TaskCancellationRegistry()
     supervisor = TaskSupervisor(database, cancellation_registry=cancellation_registry)
     task_lease_manager = TaskLeaseManager(database)
+    task_assignment = TaskAssignmentService(database)
+    scheduler = FairTaskScheduler(
+        max_queue_size=task_queue_max_size,
+        aging_interval_seconds=task_queue_aging_interval_seconds,
+        clock=time.monotonic,
+    )
+    task_admission = None
+    if task_admission_gate is not None:
+        task_admission = TaskAdmissionCoordinator(
+            database,
+            scheduler,
+            task_assignment,
+            task_admission_gate,
+            lease_ttl_seconds=task_lease_ttl_seconds,
+        )
+    supervisor_transport = TaskSupervisorTransport(
+        supervisor,
+        decision_handler=(
+            task_admission.enqueue_supervisor_decision
+            if task_admission is not None else None
+        ),
+    )
+    outbox_dispatcher = OutboxDispatcher(
+        database,
+        supervisor_transport,
+        worker_id=f"core-runtime-{uuid4().hex}",
+        destinations=(TaskSupervisorTransport.DESTINATION,),
+    )
     task_execution = None
     if tool_executor_factory is not None:
         tool_executor = tool_executor_factory(database, task_lease_manager)
@@ -98,12 +167,15 @@ def _compose_runtime_services(
         )
     return CoreRuntimeServices(
         agent_runtime=AgentRuntime(database),
-        task_assignment=TaskAssignmentService(database),
+        task_assignment=task_assignment,
         task_supervisor=supervisor,
-        supervisor_transport=TaskSupervisorTransport(supervisor),
+        supervisor_transport=supervisor_transport,
         task_lease_manager=task_lease_manager,
         task_cancellation_registry=cancellation_registry,
         task_execution=task_execution,
+        task_scheduler=scheduler,
+        task_admission=task_admission,
+        outbox_dispatcher=outbox_dispatcher,
     )
 
 
@@ -146,6 +218,7 @@ class CoreRuntime:
         recovery: Callable[[SQLiteDatabase], None] | None = None,
         server_factory: Callable[..., Any] | None = None,
         tool_executor_factory: Callable[[SQLiteDatabase, TaskLeaseManager], ToolExecutor] | None = None,
+        task_admission_gate: TaskAdmissionGate | None = None,
     ) -> None:
         self.config = config
         self._database_factory = database_factory or SQLiteDatabase
@@ -154,7 +227,13 @@ class CoreRuntime:
         self._server_factory = server_factory or _create_browser_ingress_server
         if tool_executor_factory is not None and not callable(tool_executor_factory):
             raise TypeError("tool_executor_factory must be callable")
+        if task_admission_gate is not None and (
+            not callable(getattr(task_admission_gate, "evaluate", None))
+            or not callable(getattr(task_admission_gate, "release", None))
+        ):
+            raise TypeError("task_admission_gate must provide evaluate() and release()")
         self._tool_executor_factory = tool_executor_factory
+        self._task_admission_gate = task_admission_gate
         self._server: Any | None = None
         self._services: CoreRuntimeServices | None = None
         self._state = "stopped"
@@ -195,8 +274,17 @@ class CoreRuntime:
             database.initialize()
             self._recovery(database)
             services = _compose_runtime_services(
-                database, tool_executor_factory=self._tool_executor_factory,
+                database,
+                task_queue_max_size=self.config.task_queue_max_size,
+                task_queue_aging_interval_seconds=self.config.task_queue_aging_interval_seconds,
+                task_lease_ttl_seconds=self.config.task_lease_ttl_seconds,
+                task_admission_gate=self._task_admission_gate,
+                tool_executor_factory=self._tool_executor_factory,
             )
+            if services.task_admission is not None:
+                services.task_admission.refresh_workspace_ready_tasks(
+                    WorkspaceId(self.config.workspace_id),
+                )
             server = self._server_factory(
                 database,
                 extension_id=self.config.extension_id,
@@ -216,6 +304,24 @@ class CoreRuntime:
                 self._services = None
                 self._state = "failed"
             raise
+
+    def dispatch_once(self, *, limit: int = 100):
+        """Deliver one bounded batch of durable Outbox events."""
+        return self.services.outbox_dispatcher.dispatch_once(limit=limit)
+
+    def admit_once(self):
+        """Admit at most one READY Task when an explicit trusted gate is configured."""
+        admission = self.services.task_admission
+        if admission is None:
+            raise RuntimeError("Task admission requires an explicitly configured Policy/Resource gate")
+        return admission.admit_next()
+
+    def release_admission_reservation(self, evidence: TaskAdmissionEvidence) -> None:
+        """Release a successful admission reservation after Task lifecycle completion."""
+        admission = self.services.task_admission
+        if admission is None:
+            raise RuntimeError("Task admission is not configured")
+        admission.release_reservation(evidence)
 
     def close(self) -> None:
         """Close the listener once; durable stores use per-transaction connections."""

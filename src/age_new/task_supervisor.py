@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from typing import Callable
 
 from age_new.domain.agents import AgentState, AgentTransitionCause
 from age_new.domain.events import DomainEvent
@@ -283,14 +284,24 @@ class TaskSupervisorTransport:
 
     DESTINATION = "task-supervisor"
 
-    def __init__(self, supervisor: TaskSupervisor) -> None:
+    def __init__(
+        self,
+        supervisor: TaskSupervisor,
+        *,
+        decision_handler: Callable[[SupervisorDecision], object] | None = None,
+    ) -> None:
         if not isinstance(supervisor, TaskSupervisor):
             raise TypeError("supervisor must be TaskSupervisor")
+        if decision_handler is not None and not callable(decision_handler):
+            raise TypeError("decision_handler must be callable or None")
         self.supervisor = supervisor
+        self.decision_handler = decision_handler
 
     def publish(self, destination: str, event: DomainEvent) -> None:
         if destination != self.DESTINATION:
             raise ValueError("TaskSupervisorTransport only handles the task-supervisor destination")
         if not isinstance(event, DomainEvent):
             raise TypeError("event must be DomainEvent")
-        self.supervisor.handle_event(event.event_id)
+        result = self.supervisor.handle_event(event.event_id)
+        if self.decision_handler is not None:
+            self.decision_handler(result.decision)

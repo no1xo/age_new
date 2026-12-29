@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timezone
-import math
 from enum import StrEnum
+import math
 from typing import Protocol
 
 from age_new.domain.ids import TaskId, WorkflowId, WorkspaceId
@@ -42,10 +42,10 @@ class TaskAdmissionGate(Protocol):
     """
 
     def evaluate(self, task_record: TaskRecord) -> TaskAdmissionEvidence | None:
-        """Reserve policy/resource admission and return version-bound evidence."""
+        """Reserve both gates and return evidence; None must retain no reservation."""
 
     def release(self, evidence: TaskAdmissionEvidence) -> None:
-        """Release a reservation when assignment cannot be committed or Task ends."""
+        """Idempotently release a reservation on deferral or non-running Task state."""
 
 
 class TaskAdmissionStatus(StrEnum):
@@ -170,6 +170,51 @@ class TaskAdmissionCoordinator:
             capacity_reached=capacity_reached,
         )
 
+    def refresh_workspace_ready_tasks(
+        self,
+        workspace_id: WorkspaceId,
+    ) -> TaskAdmissionQueueResult:
+        """Rehydrate all workflow queues for a workspace after process restart."""
+        if not isinstance(workspace_id, WorkspaceId):
+            raise TypeError("workspace_id must be WorkspaceId")
+        with self.database.transaction() as unit_of_work:
+            records = unit_of_work.list_tasks_for_workspace(workspace_id)
+        workflows = {}
+        for record in records:
+            workflows.setdefault(record.task.workflow_id, []).append(record)
+
+        ready = 0
+        enqueued = 0
+        duplicates = 0
+        capacity_reached = False
+        for workflow_id, workflow_records in workflows.items():
+            graph = self.graph_resolver.resolve(
+                tuple(workflow_records),
+                workspace_id=workspace_id,
+                workflow_id=workflow_id,
+            )
+            by_id = {
+                record.task.contract.task_id: record
+                for record in workflow_records
+            }
+            ready += len(graph.ready_task_ids)
+            for task_id in graph.ready_task_ids:
+                if capacity_reached:
+                    continue
+                try:
+                    self.scheduler.enqueue_task(by_id[task_id].task)
+                    enqueued += 1
+                except DuplicateScheduledTask:
+                    duplicates += 1
+                except SchedulerQueueFull:
+                    capacity_reached = True
+        return TaskAdmissionQueueResult(
+            ready=ready,
+            enqueued=enqueued,
+            duplicates=duplicates,
+            capacity_reached=capacity_reached,
+        )
+
     def enqueue_supervisor_decision(
         self,
         decision: SupervisorDecision,
@@ -177,6 +222,8 @@ class TaskAdmissionCoordinator:
         """Queue only the ready IDs explicitly emitted by a durable Supervisor decision."""
         if not isinstance(decision, SupervisorDecision):
             raise TypeError("decision must be SupervisorDecision")
+        if decision.action is not SupervisorAction.ACTIVE_EXECUTION:
+            self.release_task_reservation(decision.task_id)
         if decision.action is not SupervisorAction.READY_FOR_ADMISSION:
             return TaskAdmissionQueueResult(ready=0, enqueued=0, duplicates=0, capacity_reached=False)
         with self.database.transaction() as unit_of_work:
@@ -204,6 +251,44 @@ class TaskAdmissionCoordinator:
             duplicates=duplicates,
             capacity_reached=capacity_reached,
         )
+
+    def release_task_reservation(self, task_id: TaskId) -> bool:
+        """Release the latest persisted admission reservation for a non-running Task.
+
+        Gate release must be idempotent because Outbox delivery is at-least-once.
+        The admission event is the durable source needed to recover this cleanup
+        after a CoreRuntime restart.
+        """
+        if not isinstance(task_id, TaskId):
+            raise TypeError("task_id must be TaskId")
+        with self.database.transaction() as unit_of_work:
+            events = unit_of_work.events.list_for_task(
+                unit_of_work.connection, task_id,
+            )
+        admission_event = next(
+            (
+                event for event in reversed(events)
+                if event.event_type == "task.admission_accepted"
+            ),
+            None,
+        )
+        if admission_event is None:
+            return False
+        payload = admission_event.payload
+        evidence = TaskAdmissionEvidence(
+            task_id=task_id,
+            workspace_id=admission_event.workspace_id,
+            task_version=payload["task_version"],
+            policy_decision_ref=payload["policy_decision_ref"],
+            resource_reservation_ref=payload["resource_reservation_ref"],
+            evaluated_at=(
+                datetime.fromisoformat(payload["evaluated_at"])
+                if "evaluated_at" in payload else admission_event.timestamp
+            ),
+            expires_at=datetime.fromisoformat(payload["expires_at"]),
+        )
+        self.admission_gate.release(evidence)
+        return True
 
     def release_reservation(self, evidence: TaskAdmissionEvidence) -> None:
         """Release a successful Task's admission reservation after its lifecycle ends."""
@@ -244,7 +329,7 @@ class TaskAdmissionCoordinator:
                 raise TaskAdmissionError("admission evidence was invalid and reservation release failed") from release_error
             raise TaskAdmissionError("admission gate returned evidence for a different or stale Task")
 
-        remaining_seconds = (evidence.expires_at - datetime.now(timezone.utc)).total_seconds()
+        remaining_seconds = (evidence.expires_at - datetime.now(timezone.utc)).total_seconds() - 1.0
         effective_ttl = min(float(self.lease_ttl_seconds), remaining_seconds)
         if effective_ttl < 1:
             self.admission_gate.release(evidence)

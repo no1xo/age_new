@@ -299,6 +299,7 @@ class OutboxRepository:
         lease_duration: timedelta,
         limit: int = 100,
         now: datetime | None = None,
+        destinations: tuple[str, ...] | None = None,
     ) -> tuple[OutboxRecord, ...]:
         self._require_transaction(connection)
         if not isinstance(worker_id, str) or not worker_id.strip():
@@ -307,19 +308,37 @@ class OutboxRepository:
             raise ValueError("lease_duration must be a positive timedelta")
         if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
             raise ValueError("limit must be a positive integer")
+        if destinations is not None:
+            if isinstance(destinations, str):
+                raise TypeError("destinations must be a tuple of destination strings or None")
+            destinations = tuple(destinations)
+            if any(not isinstance(item, str) or not item.strip() for item in destinations):
+                raise ValueError("destinations must contain non-empty strings")
+            if len(destinations) != len(set(destinations)):
+                raise ValueError("destinations must be unique")
+            if not destinations:
+                return ()
         current_time = self._aware(now or datetime.now(timezone.utc), "now")
         current_iso = current_time.isoformat()
         lease_until = (current_time + lease_duration).isoformat()
+        destination_filter = ""
+        query_params: list[object] = [current_iso, current_iso]
+        if destinations is not None:
+            placeholders = ", ".join("?" for _ in destinations)
+            destination_filter = f" AND destination IN ({placeholders})"
+            query_params.extend(destinations)
+        query_params.append(limit)
         candidates = connection.execute(
-            """
+            f"""
             SELECT event_id, destination FROM outbox
             WHERE status = 'pending'
               AND (next_attempt_at IS NULL OR next_attempt_at <= ?)
               AND (lease_until IS NULL OR lease_until <= ?)
+              {destination_filter}
             ORDER BY created_at ASC, event_id ASC, destination ASC
             LIMIT ?
             """,
-            (current_iso, current_iso, limit),
+            tuple(query_params),
         ).fetchall()
 
         claimed = []
