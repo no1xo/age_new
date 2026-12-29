@@ -1,5 +1,7 @@
 import unittest
 
+from age_new.domain import AcceptanceCriterion, Task, TaskContract, TaskId, TaskPriority, WorkspaceId
+
 from age_new.fair_scheduler import (
     DuplicateScheduledTask,
     FairTaskScheduler,
@@ -20,6 +22,17 @@ class FakeClock:
 
 
 class FairTaskSchedulerTests(unittest.TestCase):
+    @staticmethod
+    def make_task(task_id, workspace_id, priority):
+        return Task(TaskContract(
+            TaskId(task_id),
+            WorkspaceId(workspace_id),
+            f"Run {task_id}",
+            "Fair scheduler contract mapping",
+            (AcceptanceCriterion("required", "Complete", ("test",)),),
+            priority=priority,
+        ))
+
     def setUp(self):
         self.clock = FakeClock()
         self.scheduler = FairTaskScheduler(
@@ -27,6 +40,15 @@ class FairTaskSchedulerTests(unittest.TestCase):
             aging_interval_seconds=10,
             clock=self.clock,
         )
+
+    def test_durable_task_priority_and_workspace_feed_scheduler(self):
+        normal = self.make_task("normal-task", "workspace-a", TaskPriority.NORMAL)
+        critical = self.make_task("critical-task", "workspace-b", TaskPriority.CRITICAL)
+        self.scheduler.enqueue_task(normal)
+        self.scheduler.enqueue_task(critical)
+        selected = self.scheduler.dequeue()
+        self.assertEqual(selected.task_id, "critical-task")
+        self.assertEqual(selected.workspace_id, "workspace-b")
 
     def test_priority_classes_order_ready_work(self):
         self.scheduler.enqueue("normal", "w1", PriorityClass.NORMAL)
