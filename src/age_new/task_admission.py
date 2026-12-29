@@ -199,6 +199,8 @@ class TaskAdmissionCoordinator:
             }
             ready += len(graph.ready_task_ids)
             for task_id in graph.ready_task_ids:
+                if capacity_reached:
+                    continue
                 try:
                     self.scheduler.enqueue_task(by_id[task_id].task)
                     enqueued += 1
@@ -206,9 +208,6 @@ class TaskAdmissionCoordinator:
                     duplicates += 1
                 except SchedulerQueueFull:
                     capacity_reached = True
-                    break
-            if capacity_reached:
-                break
         return TaskAdmissionQueueResult(
             ready=ready,
             enqueued=enqueued,
