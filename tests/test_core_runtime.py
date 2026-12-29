@@ -351,6 +351,7 @@ class CoreRuntimeTests(unittest.TestCase):
                         workspace_id=workspace_id, task_id=task_id,
                     ),
                     expected_version=current.version,
+                    outbox_destinations=(TaskSupervisorTransport.DESTINATION,),
                 )
             assignment = TaskAssignmentService(database).assign(
                 task_id, agent.agent.contract.agent_id,
@@ -551,6 +552,9 @@ class CoreRuntimeTests(unittest.TestCase):
             try:
                 services = runtime.services
                 self.assertIsNotNone(services.task_admission)
+                self.assertEqual(len(services.task_scheduler), 1)
+                dispatch = runtime.dispatch_once()
+                self.assertEqual((dispatch.claimed, dispatch.delivered), (1, 1))
                 self.assertEqual(len(services.task_scheduler), 1)
                 result = runtime.admit_once()
                 self.assertEqual(result.status.value, "assigned")
