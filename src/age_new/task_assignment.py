@@ -406,7 +406,10 @@ class TaskAssignmentService:
                 status=LeaseStatus.ACTIVE,
                 issued_at=now,
                 heartbeat_at=now,
-                expires_at=now + ttl,
+                expires_at=min(
+                    now + ttl,
+                    task.contract.deadline or now + ttl,
+                ),
             )
             lease_record = unit_of_work.create_task_lease(lease)
             lease_event = DomainEvent.now(
