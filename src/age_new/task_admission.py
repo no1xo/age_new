@@ -170,6 +170,52 @@ class TaskAdmissionCoordinator:
             capacity_reached=capacity_reached,
         )
 
+    def refresh_workspace_ready_tasks(
+        self,
+        workspace_id: WorkspaceId,
+    ) -> TaskAdmissionQueueResult:
+        """Rehydrate all workflow queues for a workspace after process restart."""
+        if not isinstance(workspace_id, WorkspaceId):
+            raise TypeError("workspace_id must be WorkspaceId")
+        with self.database.transaction() as unit_of_work:
+            records = unit_of_work.list_tasks_for_workspace(workspace_id)
+        workflows = {}
+        for record in records:
+            workflows.setdefault(record.task.workflow_id, []).append(record)
+
+        ready = 0
+        enqueued = 0
+        duplicates = 0
+        capacity_reached = False
+        for workflow_id, workflow_records in workflows.items():
+            graph = self.graph_resolver.resolve(
+                tuple(workflow_records),
+                workspace_id=workspace_id,
+                workflow_id=workflow_id,
+            )
+            by_id = {
+                record.task.contract.task_id: record
+                for record in workflow_records
+            }
+            ready += len(graph.ready_task_ids)
+            for task_id in graph.ready_task_ids:
+                try:
+                    self.scheduler.enqueue_task(by_id[task_id].task)
+                    enqueued += 1
+                except DuplicateScheduledTask:
+                    duplicates += 1
+                except SchedulerQueueFull:
+                    capacity_reached = True
+                    break
+            if capacity_reached:
+                break
+        return TaskAdmissionQueueResult(
+            ready=ready,
+            enqueued=enqueued,
+            duplicates=duplicates,
+            capacity_reached=capacity_reached,
+        )
+
     def enqueue_supervisor_decision(
         self,
         decision: SupervisorDecision,
