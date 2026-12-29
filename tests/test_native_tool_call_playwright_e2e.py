@@ -355,13 +355,13 @@ class NativeToolCallPlaywrightE2ETests(unittest.TestCase):
                 # Supervisor consumes the durable terminal event and reconciles
                 # the ACTIVE Agent to DORMANT; duplicate delivery is idempotent.
                 supervisor = TaskSupervisor(database)
+                terminal = supervisor.handle_event(succeeded_event.event_id)
                 transport = TaskSupervisorTransport(supervisor)
                 dispatcher = OutboxDispatcher(
                     database, transport, worker_id="native-playwright-e2e",
                 )
                 delivery = dispatcher.dispatch_once()
                 self.assertGreaterEqual(delivery.delivered, 1)
-                terminal = supervisor.handle_event(succeeded_event.event_id)
                 duplicate = supervisor.handle_event(succeeded_event.event_id)
                 self.assertEqual(terminal.decision.action.value, "terminal")
                 self.assertFalse(terminal.duplicate)
