@@ -269,6 +269,32 @@ class TaskAdmissionCoordinatorTests(unittest.TestCase):
         self.assertIsNone(stored.task.assigned_agent_id)
         self.assertEqual(len(coordinator.admission_gate.released), 1)
 
+    def test_reservation_release_reads_legacy_admission_event_without_evaluated_at(self):
+        record = self.create_ready_task("legacy-admission-event")
+        expires_at = datetime.now(timezone.utc) + timedelta(minutes=1)
+        with self.database.transaction() as unit:
+            event = DomainEvent.now(
+                event_type="task.admission_accepted",
+                sequence=unit.next_task_event_sequence(record.task.contract.task_id),
+                payload={
+                    "task_version": record.version,
+                    "policy_decision_ref": "policy:legacy",
+                    "resource_reservation_ref": "resource:legacy",
+                    "expires_at": expires_at.isoformat(),
+                },
+                workspace_id=self.workspace_id,
+                task_id=record.task.contract.task_id,
+            )
+            unit.append_event(event)
+        gate = FakeAdmissionGate()
+        coordinator = self.coordinator(gate)
+
+        released = coordinator.release_task_reservation(record.task.contract.task_id)
+
+        self.assertTrue(released)
+        self.assertEqual(len(gate.released), 1)
+        self.assertEqual(gate.released[0].evaluated_at, event.timestamp)
+
     def test_workspace_refresh_rebuilds_multiple_workflows_with_bounded_capacity(self):
         self.create_ready_task("multi-workflow-one")
         self.create_ready_task(
