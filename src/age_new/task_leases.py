@@ -313,8 +313,8 @@ class TaskLeaseManager:
         *,
         outbox_destinations: tuple[str, ...] = (),
     ) -> TaskLeaseRecord:
-        now = self._now()
         with self.database.transaction() as unit_of_work:
+            now = self._now()
             current = unit_of_work.get_task_lease(lease_id)
             if current is None:
                 raise StaleTaskLease("Task lease does not exist")
