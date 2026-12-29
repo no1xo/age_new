@@ -189,12 +189,18 @@ class TaskAdmissionCoordinatorTests(unittest.TestCase):
         self.assertEqual(len(gate.calls), 1)
         self.assertIsInstance(result.admission_evidence, TaskAdmissionEvidence)
         self.assertEqual(gate.released, [])
+        self.assertLessEqual(
+            result.assignment.lease.lease.expires_at,
+            result.admission_evidence.expires_at,
+        )
         with self.database.transaction() as unit:
             events = unit.events.list_for_task(unit.connection, record.task.contract.task_id)
         admission_events = [event for event in events if event.event_type == "task.admission_accepted"]
         self.assertEqual(len(admission_events), 1)
         self.assertEqual(admission_events[0].payload["policy_decision_ref"], "policy-decision:test-allow")
         self.assertEqual(admission_events[0].payload["resource_reservation_ref"], "resource-reservation:test-lease")
+        coordinator.release_reservation(result.admission_evidence)
+        self.assertEqual(gate.released, [result.admission_evidence])
 
     def test_gate_deferral_leaves_durable_task_ready_and_unassigned(self):
         record = self.create_ready_task("admit-deferred")
