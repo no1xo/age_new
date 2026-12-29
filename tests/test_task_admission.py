@@ -42,6 +42,10 @@ class FakeAdmissionGate:
         self.deny = deny
         self.mutate = mutate
         self.calls = []
+        self.released = []
+
+    def release(self, evidence):
+        self.released.append(evidence)
 
     def evaluate(self, task_record):
         self.calls.append(task_record)
@@ -183,6 +187,8 @@ class TaskAdmissionCoordinatorTests(unittest.TestCase):
         self.assertEqual(result.assignment.agent.agent.state.value, "active")
         self.assertEqual(result.assignment.lease.lease.status.value, "active")
         self.assertEqual(len(gate.calls), 1)
+        self.assertIsInstance(result.admission_evidence, TaskAdmissionEvidence)
+        self.assertEqual(gate.released, [])
         with self.database.transaction() as unit:
             events = unit.events.list_for_task(unit.connection, record.task.contract.task_id)
         admission_events = [event for event in events if event.event_type == "task.admission_accepted"]
@@ -205,6 +211,7 @@ class TaskAdmissionCoordinatorTests(unittest.TestCase):
         self.assertEqual(stored.task.state, TaskState.READY)
         self.assertIsNone(stored.task.assigned_agent_id)
         self.assertIsNone(lease)
+        self.assertEqual(gate.released, [])
 
     def test_no_capability_compatible_agent_defers_without_mutating_task(self):
         self.create_agent("insufficient", ("browser.read",))
@@ -221,6 +228,7 @@ class TaskAdmissionCoordinatorTests(unittest.TestCase):
             stored = unit.get_task(record.task.contract.task_id)
         self.assertEqual(stored.task.state, TaskState.READY)
         self.assertIsNone(stored.task.assigned_agent_id)
+        self.assertEqual(len(coordinator.admission_gate.released), 1)
 
     def test_stale_gate_evidence_cannot_assign_a_changed_task(self):
         self.create_agent("compatible", ("browser.read",))
@@ -252,6 +260,7 @@ class TaskAdmissionCoordinatorTests(unittest.TestCase):
             stored = unit.get_task(record.task.contract.task_id)
         self.assertEqual(stored.task.state, TaskState.READY)
         self.assertIsNone(stored.task.assigned_agent_id)
+        self.assertEqual(len(coordinator.admission_gate.released), 1)
 
     def test_refresh_is_idempotent_and_queue_capacity_never_mutates_durable_tasks(self):
         first = self.create_ready_task("queue-one")
