@@ -71,11 +71,14 @@ class CoreRuntimeConfig:
             )
         try:
             port = int(values.get("AGE_NEW_BROWSER_BRIDGE_PORT", "8766"))
+        except ValueError as error:
+            raise SystemExit("AGE_NEW_BROWSER_BRIDGE_PORT must be an integer") from error
+        try:
             queue_max_size = int(values.get("AGE_NEW_TASK_QUEUE_MAX_SIZE", "1000"))
             queue_aging_interval = float(values.get("AGE_NEW_TASK_QUEUE_AGING_INTERVAL_SECONDS", "30"))
             task_lease_ttl = int(values.get("AGE_NEW_TASK_LEASE_TTL_SECONDS", "60"))
         except ValueError as error:
-            raise SystemExit("Browser port, task queue limits and task lease TTL must be numeric") from error
+            raise SystemExit("Task queue limits and Task lease TTL must be numeric") from error
         if not 0 <= port <= 65535:
             raise SystemExit("AGE_NEW_BROWSER_BRIDGE_PORT must be between 0 and 65535")
         try:
