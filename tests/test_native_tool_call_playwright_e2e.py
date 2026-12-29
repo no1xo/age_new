@@ -319,7 +319,7 @@ class NativeToolCallPlaywrightE2ETests(unittest.TestCase):
                     tools=snapshot.definitions,
                 )
                 coordinator = NativeToolCallCoordinator(
-                    executor, ContextCompiler(), max_calls_per_response=1,
+                    task_execution.tool_executor, ContextCompiler(), max_calls_per_response=1,
                     max_rounds=2, max_total_calls=2,
                 )
                 run = task_execution.run_model_turn(
