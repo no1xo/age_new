@@ -19,6 +19,7 @@ from age_new.task_execution import (
     TaskExecutionUnreconciledOperations,
 )
 from age_new.task_leases import TaskLeaseManager
+from age_new.task_cancellation import TaskCancelled, TaskCancellationRegistry
 from age_new.policy_runtime import PolicyPrincipal
 from age_new.tool_executor import ToolExecutionContext
 from age_new.model_registry import ToolCallProposal
@@ -104,10 +105,12 @@ class TaskExecutionServiceTests(unittest.TestCase):
         # clock must not precede that validity boundary.
         self.now = assignment.lease.lease.issued_at
         self.tool_executor = _ToolExecutor()
+        self.cancellation_registry = TaskCancellationRegistry()
         self.service = TaskExecutionService(
             self.database,
             TaskLeaseManager(self.database),
             self.tool_executor,
+            cancellation_registry=self.cancellation_registry,
             clock=lambda: self.now,
         )
 
@@ -146,6 +149,35 @@ class TaskExecutionServiceTests(unittest.TestCase):
         with self.assertRaises(FrozenInstanceError):
             binding.lease_id = LeaseId.new()
         self.assertEqual(self.tool_executor.calls, [])
+
+    def test_task_cancellation_binding_stops_tool_before_executor_invocation(self):
+        self.service.start(self.task_id, self.lease_id, self.fencing_token)
+        token = self.cancellation_registry.register(self.task_id)
+        binding = self.service.bind(
+            self.task_id, self.lease_id, self.fencing_token,
+            cancellation_token=token,
+        )
+        context = ToolExecutionContext(
+            principal=PolicyPrincipal(
+                principal_id="cancelled-task-principal",
+                workspace_id=str(self.workspace_id),
+                capabilities=frozenset({"workspace.file.write"}),
+                resource_scopes=frozenset(),
+            ),
+            task_lease_id=self.lease_id,
+            task_fencing_token=self.fencing_token,
+        )
+        proposal = ToolCallProposal(
+            "cancelled-task-call", "workspace_file_write_v1",
+            '{"path":"x","content":"y"}',
+        )
+        self.assertTrue(self.cancellation_registry.cancel(
+            self.task_id, reason="task_state_cancelled",
+        ))
+        with self.assertRaisesRegex(TaskCancelled, "task_state_cancelled"):
+            binding.execute_tool(proposal, context, "cancelled-task-idempotency")
+        self.assertEqual(self.tool_executor.calls, [])
+        self.assertTrue(self.cancellation_registry.unregister(self.task_id, token))
 
     def test_completion_requires_independent_mandatory_verification(self):
         self.service.start(self.task_id, self.lease_id, self.fencing_token)
