@@ -1,5 +1,7 @@
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -24,6 +26,7 @@ from age_new.fair_scheduler import FairTaskScheduler
 from age_new.persistence import SQLiteDatabase
 from age_new.task_admission import (
     TaskAdmissionCoordinator,
+    TaskAdmissionError,
     TaskAdmissionStatus,
 )
 from age_new.task_assignment import TaskAssignmentService
@@ -245,6 +248,58 @@ class TaskAdmissionCoordinatorTests(unittest.TestCase):
 
         self.assertTrue(coordinator.release_task_reservation(admitted.task_id))
         self.assertEqual(gate.released, [renewed])
+
+    def test_concurrent_in_place_renewals_use_full_evidence_compare_and_append(self):
+        self.create_agent("renew-race-compatible", ("browser.read",))
+        initial_coordinator = self.coordinator(FakeAdmissionGate())
+        initial_coordinator.refresh_ready_tasks(self.workspace_id, self.workflow_id)
+        admitted = initial_coordinator.admit_next()
+        original = admitted.admission_evidence
+        barrier = Barrier(2)
+
+        class ConcurrentInPlaceRenewalGate(FakeAdmissionGate):
+            def renew(self, evidence, *, expires_at):
+                barrier.wait(timeout=5)
+                return TaskAdmissionEvidence(
+                    task_id=evidence.task_id,
+                    workspace_id=evidence.workspace_id,
+                    task_version=evidence.task_version,
+                    policy_decision_ref=evidence.policy_decision_ref,
+                    resource_reservation_ref=evidence.resource_reservation_ref,
+                    evaluated_at=datetime.now(timezone.utc),
+                    expires_at=expires_at,
+                )
+
+        gate = ConcurrentInPlaceRenewalGate()
+        coordinator = self.coordinator(gate)
+        renewed_expiry = original.expires_at + timedelta(minutes=2)
+
+        def renew_once():
+            try:
+                return coordinator.renew_reservation(original, expires_at=renewed_expiry)
+            except TaskAdmissionError as error:
+                return error
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            outcomes = list(executor.map(lambda _: renew_once(), range(2)))
+
+        successes = [item for item in outcomes if isinstance(item, TaskAdmissionEvidence)]
+        failures = [item for item in outcomes if isinstance(item, TaskAdmissionError)]
+        self.assertEqual(len(successes), 1)
+        self.assertEqual(len(failures), 1)
+        self.assertIn("changed during renewal", str(failures[0]))
+        # The gate retained the same reservation reference; loser cleanup must not
+        # release the shared reservation established by the winning renewal.
+        self.assertEqual(gate.released, [])
+
+        with self.database.transaction() as unit:
+            events = unit.events.list_for_task(unit.connection, admitted.task_id)
+        renewal_events = [event for event in events if event.event_type == "task.admission_renewed"]
+        self.assertEqual(len(renewal_events), 1)
+        self.assertEqual(
+            renewal_events[0].payload["expires_at"],
+            successes[0].expires_at.isoformat(),
+        )
 
     def test_gate_deferral_leaves_durable_task_ready_and_unassigned(self):
         record = self.create_ready_task("admit-deferred")
