@@ -251,6 +251,7 @@ class TaskAdmissionCoordinatorTests(unittest.TestCase):
 
     def test_concurrent_in_place_renewals_use_full_evidence_compare_and_append(self):
         self.create_agent("renew-race-compatible", ("browser.read",))
+        self.create_ready_task("admit-renew-race")
         initial_coordinator = self.coordinator(FakeAdmissionGate())
         initial_coordinator.refresh_ready_tasks(self.workspace_id, self.workflow_id)
         admitted = initial_coordinator.admit_next()
