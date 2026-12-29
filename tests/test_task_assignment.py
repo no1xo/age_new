@@ -1,5 +1,6 @@
 import tempfile
 import unittest
+from contextlib import contextmanager
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
 from datetime import datetime, timedelta, timezone
@@ -34,6 +35,22 @@ class TaskAssignmentServiceTests(unittest.TestCase):
 
     def tearDown(self):
         self.temp_dir.cleanup()
+
+    @contextmanager
+    def advance_clock_after_transaction_lock(self, seconds):
+        original = self.database.transaction
+
+        @contextmanager
+        def delayed_transaction():
+            with original() as unit_of_work:
+                self.now += timedelta(seconds=seconds)
+                yield unit_of_work
+
+        self.database.transaction = delayed_transaction
+        try:
+            yield
+        finally:
+            self.database.transaction = original
 
     def create_agent(self, suffix="1", *, workspace_id=None, capability_refs=()):
         record = self.agent_runtime.ensure_primary_agent(
@@ -254,6 +271,23 @@ class TaskAssignmentServiceTests(unittest.TestCase):
         self.assign(first, agent_id)
         with self.assertRaises(AgentUnavailable):
             self.assign(second, agent_id)
+
+    def test_assignment_rechecks_deadline_after_waiting_for_writer_lock(self):
+        agent_id = self.create_agent("deadline-lock-wait")
+        task = self.create_ready_task(
+            "deadline-lock-wait", deadline=self.now + timedelta(seconds=2),
+        )
+        with self.advance_clock_after_transaction_lock(3):
+            with self.assertRaises(TaskAssignmentDeadlineExpired):
+                self.assign(task, agent_id, suffix="deadline-lock-wait")
+        with self.database.transaction() as unit_of_work:
+            stored = unit_of_work.get_task(task.contract.task_id)
+            active_leases = unit_of_work.connection.execute(
+                "SELECT COUNT(*) AS count FROM task_leases WHERE task_id = ? AND status = 'active'",
+                (str(task.contract.task_id),),
+            ).fetchone()["count"]
+        self.assertEqual(stored.task.state, TaskState.READY)
+        self.assertEqual(active_leases, 0)
 
     def test_expired_task_deadline_is_rejected_without_mutation(self):
         agent_id = self.create_agent()
