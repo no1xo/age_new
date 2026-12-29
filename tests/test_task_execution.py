@@ -1,0 +1,167 @@
+"""Focused tests for the explicit Task execution lifecycle service."""
+import tempfile
+import unittest
+from datetime import datetime, timezone
+from pathlib import Path
+
+from age_new.agent_runtime import AgentRuntime
+from age_new.domain import (
+    AcceptanceCriterion, ConversationId, CriterionVerification, DomainEvent,
+    ExecutionSessionId, AttemptId, Task, TaskContract, TaskId, TaskState,
+    TabId, VerificationStatus, WorkflowId, WorkspaceId,
+)
+from age_new.persistence import OutboxDispatcher, SQLiteDatabase
+from age_new.task_assignment import TaskAssignmentService
+from age_new.task_execution import (
+    TaskExecutionNotAdmissible, TaskExecutionService,
+)
+from age_new.task_leases import TaskLeaseManager
+from age_new.task_supervisor import TaskSupervisor, TaskSupervisorTransport
+
+
+class _ToolExecutor:
+    def __init__(self):
+        self.calls = []
+
+    def execute(self, proposal, context, *, idempotency_key):
+        self.calls.append((proposal, context, idempotency_key))
+        return "executed"
+
+
+class TaskExecutionServiceTests(unittest.TestCase):
+    def setUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.database = SQLiteDatabase(Path(self.temp_dir.name) / "execution.sqlite3")
+        self.database.initialize()
+        self.now = datetime.now(timezone.utc)
+        self.workspace_id = WorkspaceId("workspace-execution")
+        self.agent_runtime = AgentRuntime(self.database)
+        self.agent = self.agent_runtime.ensure_primary_agent(
+            self.workspace_id, TabId("tab-execution"),
+            ConversationId("conversation-execution"),
+        )
+        self.task_id = TaskId("task-execution")
+        task = Task(
+            TaskContract(
+                task_id=self.task_id,
+                workspace_id=self.workspace_id,
+                goal="Complete one bounded execution",
+                scope="Task execution lifecycle test",
+                acceptance_criteria=(
+                    AcceptanceCriterion("verified", "Independent verification passes", ("evidence-ref",)),
+                ),
+                permissions=("workspace.file.write",),
+            ),
+            workflow_id=WorkflowId("workflow-execution"),
+        )
+        with self.database.transaction() as unit:
+            unit.create_task(
+                task,
+                DomainEvent.now(
+                    event_type="task.created", sequence=1,
+                    payload={"state": task.state.value},
+                    workspace_id=self.workspace_id, task_id=self.task_id,
+                ),
+            )
+            current = unit.get_task(self.task_id)
+            # Anchor the injected clock to the persisted creation timestamp so
+            # test setup cannot move Task.updated_at backwards by microseconds.
+            self.now = current.task.updated_at
+            planned = current.task.transition(TaskState.PLANNED, at=self.now)
+            event = DomainEvent.now(
+                event_type="task.state_changed",
+                sequence=unit.next_task_event_sequence(self.task_id),
+                payload={"state": planned.state.value},
+                workspace_id=self.workspace_id, task_id=self.task_id,
+            )
+            unit.update_task(planned, event, expected_version=current.version)
+            current = unit.get_task(self.task_id)
+            ready = current.task.transition(TaskState.READY, at=self.now)
+            event = DomainEvent.now(
+                event_type="task.state_changed",
+                sequence=unit.next_task_event_sequence(self.task_id),
+                payload={"state": ready.state.value},
+                workspace_id=self.workspace_id, task_id=self.task_id,
+            )
+            unit.update_task(ready, event, expected_version=current.version)
+
+        assignment = TaskAssignmentService(self.database).assign(
+            self.task_id,
+            self.agent.agent.contract.agent_id,
+            AttemptId("attempt-execution"),
+            ExecutionSessionId("session-execution"),
+            lease_ttl_seconds=300,
+        )
+        self.lease_id = assignment.lease.lease.lease_id
+        self.fencing_token = assignment.lease.lease.fencing_token
+        # TaskAssignmentService owns lease issuance time; the injected execution
+        # clock must not precede that validity boundary.
+        self.now = assignment.lease.lease.issued_at
+        self.tool_executor = _ToolExecutor()
+        self.service = TaskExecutionService(
+            self.database,
+            TaskLeaseManager(self.database),
+            self.tool_executor,
+            clock=lambda: self.now,
+        )
+
+    def tearDown(self):
+        self.temp_dir.cleanup()
+
+    def test_start_is_fenced_and_idempotent(self):
+        first = self.service.start(self.task_id, self.lease_id, self.fencing_token)
+        second = self.service.start(self.task_id, self.lease_id, self.fencing_token)
+        self.assertEqual(first.task.state, TaskState.RUNNING)
+        self.assertEqual(second.task.state, TaskState.RUNNING)
+        self.assertEqual(first.version, second.version)
+
+    def test_stale_fencing_token_cannot_start_task(self):
+        with self.assertRaises(ValueError):
+            self.service.start(self.task_id, self.lease_id, self.fencing_token + 1)
+
+    def test_completion_requires_independent_mandatory_verification(self):
+        self.service.start(self.task_id, self.lease_id, self.fencing_token)
+        with self.assertRaises(TaskExecutionNotAdmissible):
+            self.service.complete(self.task_id, self.lease_id, self.fencing_token, ())
+        with self.database.transaction() as unit:
+            current = unit.get_task(self.task_id)
+        self.assertEqual(current.task.state, TaskState.RUNNING)
+
+    def test_completion_commits_terminal_state_and_supervisor_outbox(self):
+        self.service.start(self.task_id, self.lease_id, self.fencing_token)
+        verification = CriterionVerification(
+            "verified",
+            VerificationStatus.PASSED,
+            ("artifact:sha256:abc",),
+            "independent-verifier",
+            self.now,
+        )
+        completed = self.service.complete(
+            self.task_id, self.lease_id, self.fencing_token, (verification,),
+        )
+        self.assertEqual(completed.task.state, TaskState.SUCCEEDED)
+        self.assertTrue(completed.task.side_effects_reconciled)
+
+        supervisor = TaskSupervisor(self.database)
+        transport = TaskSupervisorTransport(supervisor)
+        dispatcher = OutboxDispatcher(
+            self.database, transport, worker_id="task-execution-test",
+        )
+        delivery = dispatcher.dispatch_once()
+        self.assertGreaterEqual(delivery.delivered, 1)
+        with self.database.transaction() as unit:
+            lease = unit.get_task_lease(self.lease_id)
+            final_agent = unit.get_agent(self.agent.agent.contract.agent_id)
+            terminal = next(
+                event for event in unit.events.list_for_task(unit.connection, self.task_id)
+                if event.event_type == "task.state_changed"
+                and event.payload.get("state") == TaskState.SUCCEEDED.value
+            )
+            decision = unit.get_supervisor_decision(terminal.event_id)
+        self.assertEqual(lease.lease.status.value, "revoked")
+        self.assertEqual(final_agent.agent.state.value, "dormant")
+        self.assertEqual(decision.decision.action.value, "terminal")
+
+
+if __name__ == "__main__":
+    unittest.main()
