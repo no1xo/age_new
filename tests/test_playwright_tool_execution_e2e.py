@@ -524,9 +524,11 @@ class PlaywrightToolExecutionE2ETests(unittest.TestCase):
                         },
                     )
                     guard_entries = []
+                    provider_invocations = []
                     original_execute = restarted_provider.execute
 
                     def track_provider_execute(invocation, *, before_side_effect, side_effect_guard):
+                        provider_invocations.append(invocation)
                         @contextmanager
                         def tracked_guard():
                             guard_entries.append("entered")
@@ -539,12 +541,24 @@ class PlaywrightToolExecutionE2ETests(unittest.TestCase):
                         )
 
                     restarted_provider.execute = track_provider_execute
+                    old_lease_context = replace(
+                        base_context,
+                        resource_lease_id=resource.lease.lease_id,
+                        resource_fencing_token=resource.lease.fencing_token,
+                    )
+                    with self.assertRaises(PermissionError):
+                        restarted_executor.execute(
+                            stale_fill, old_lease_context,
+                            idempotency_key="playwright-restart-old-resource-lease",
+                        )
+                    self.assertEqual(provider_invocations, [])
                     with self.assertRaises(ToolExecutionError) as stale_failure:
                         restarted_executor.execute(
                             stale_fill, stale_context,
                             idempotency_key="playwright-restart-stale-fill",
                         )
                     self.assertEqual(stale_failure.exception.status.value, "outcome_unknown")
+                    self.assertEqual(len(provider_invocations), 1)
                     self.assertEqual(guard_entries, [])
                     self.assertIsNone(
                         restarted_provider._sessions[str(restarted_session_id)].state.current_observation
