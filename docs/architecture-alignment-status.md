@@ -222,3 +222,12 @@ PR #311 caps TaskAssignmentService-issued leases and direct TaskLeaseManager acq
 PR #311 GitHub-hosted CI run `52631178125` passed 18/18 jobs. Broad Context Graph stress steps were skipped by workflow conditions. Squash merge commit: `101f60444a73fb0521d39033bf22c5c93aea6ba4`. Post-merge main CI run `52633867392` completed successfully with 18/18 jobs, including the unit/regression suite, macOS Intel and Windows Playwright process termination, Linux CUA desktop, Windows Raw Input, macOS IOHID, Docker Compose, provider, MCP, and Age Work bridge validation. The broad Context Graph stress steps were skipped by workflow conditions.
 
 The change is limited to lease lifetime and pre-persistence validation. It adds no worker, scheduler, provider, dependency, schema, policy, or normative architecture change. Existing production identity, admission-gate, host execution, remote reconciliation, distributed fencing, physical desktop, and deployment gates remain open.
+
+
+## 17. Lease clocks sampled after SQLite writer-lock acquisition — 2026-12-30
+
+PR #313 fixes stale time-of-check validation across Task assignment, Task lease, resource lease, and Task execution write paths. The affected methods now read the injected clock only after `SQLiteDatabase.transaction()` has acquired `BEGIN IMMEDIATE`. This prevents a transaction delayed by writer-lock contention from using a pre-lock timestamp to authorize a Task or lease whose deadline/expiry elapsed while waiting. The resource publication guard already followed this ordering.
+
+Deterministic regressions advance the injected clock after transaction entry and verify rejection of expired Task/lease operations, including no-mutation behavior for Task lease heartbeat. PR #313 GitHub-hosted CI run `52635675266` passed 18/18 jobs; broad Context Graph stress steps were skipped by workflow conditions. Squash merge commit: `51d9431a9a2ccac62126bca3cef1cbc876bb499f`. Post-merge main CI run `52636109477` is still running; its final result will be recorded after completion.
+
+The change preserves the existing local SQLite serialization/fencing model and does not claim distributed fencing. No schema, dependency, provider, policy, worker, scheduler, or normative architecture change was introduced. Existing production identity, admission-gate, host execution, remote reconciliation, distributed fencing, physical desktop, and deployment gates remain open.
