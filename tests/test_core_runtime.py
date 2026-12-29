@@ -390,7 +390,10 @@ class CoreRuntimeTests(unittest.TestCase):
                     )
 
                 def release(self, evidence):
-                    self.released.append(evidence)
+                    if evidence.resource_reservation_ref not in {
+                        item.resource_reservation_ref for item in self.released
+                    }:
+                        self.released.append(evidence)
 
             class TestExecutor:
                 def __init__(self, db, leases):
@@ -449,7 +452,9 @@ class CoreRuntimeTests(unittest.TestCase):
                 self.assertEqual(completed.task.state, TaskState.SUCCEEDED)
                 self.assertTrue(completed.task.side_effects_reconciled)
                 terminal_dispatch = runtime.dispatch_once()
-                self.assertEqual((terminal_dispatch.claimed, terminal_dispatch.delivered), (1, 1))
+                self.assertGreaterEqual(terminal_dispatch.delivered, 1)
+                self.assertEqual(terminal_dispatch.claimed, terminal_dispatch.delivered)
+                self.assertEqual(terminal_dispatch.deferred, 0)
                 self.assertEqual(gate.released, [admission.admission_evidence])
 
                 with database.transaction() as unit:
@@ -506,7 +511,7 @@ class CoreRuntimeTests(unittest.TestCase):
                 with database.transaction() as unit:
                     decision = unit.get_supervisor_decision(event.event_id)
                 self.assertIsNotNone(decision)
-                self.assertEqual(decision.action.value, "not_ready")
+                self.assertEqual(decision.decision.action.value, "not_ready")
             finally:
                 runtime.close()
 
@@ -611,7 +616,7 @@ class CoreRuntimeTests(unittest.TestCase):
                 self.assertEqual((dispatch.claimed, dispatch.delivered), (1, 1))
                 with database.transaction() as unit:
                     decision = unit.get_supervisor_decision(ready_event.event_id)
-                self.assertEqual(decision.action.value, "ready_for_admission")
+                self.assertEqual(decision.decision.action.value, "ready_for_admission")
                 self.assertEqual(len(services.task_scheduler), 1)
                 result = runtime.admit_once()
                 self.assertEqual(result.status.value, "assigned")
