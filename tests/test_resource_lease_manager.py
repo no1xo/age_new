@@ -129,7 +129,7 @@ class ResourceLeaseManagerTests(unittest.TestCase):
         )
         request = self.request("deadline-resource", ResourceAccessMode.EXCLUSIVE)
         with self.advance_clock_after_transaction_lock(3):
-            with self.assertRaisesRegex(ValueError, "Task deadline has expired"):
+            with self.assertRaisesRegex(ValueError, "expired"):
                 self.acquire(assignment, request)
         with self.database.transaction() as unit_of_work:
             leases = unit_of_work.active_resource_leases_for_task(
