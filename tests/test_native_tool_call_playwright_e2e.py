@@ -7,10 +7,12 @@ import tempfile
 from threading import Thread
 import unittest
 from pathlib import Path
+from unittest.mock import Mock
 
 from tests.test_playwright_browser_provider import _FixtureHandler
 
 from age_new.agent_runtime import AgentRuntime
+from age_new.core_runtime import CoreRuntime, CoreRuntimeConfig
 from age_new.artifacts import LocalFilesystemArtifactStorage
 from age_new.context_compiler import (
     ContextBudget, ContextCompilationRequest, ContextCompiler, ContextLayer,
@@ -167,6 +169,7 @@ class NativeToolCallPlaywrightE2ETests(unittest.TestCase):
                     lease_now=datetime.now(timezone.utc),
                 )
 
+            runtime = None
             try:
                 registry = ToolRegistry()
                 browser.register_tools(registry)
@@ -191,14 +194,36 @@ class NativeToolCallPlaywrightE2ETests(unittest.TestCase):
                     resource_lease_id=resource.lease.lease_id,
                     resource_fencing_token=resource.lease.fencing_token,
                 )
-                task_lease_manager = TaskLeaseManager(database)
-                executor = ToolExecutor(
-                    snapshot, policy, task_lease_manager, resource_manager,
-                    database,
-                    LocalFilesystemArtifactStorage(root / "artifacts", max_bytes=2_000_000),
+                runtime = CoreRuntime(
+                    CoreRuntimeConfig(
+                        database_path=root / "native-playwright.sqlite3",
+                        tombstone_journal_path=root / "tombstones" / "journal.jsonl",
+                        extension_id="a" * 32,
+                        pairing_token="b" * 48,
+                        workspace_id=str(workspace_id),
+                        browser_bridge_port=0,
+                    ),
+                    journal_factory=lambda _path: object(),
+                    database_factory=lambda _path, **_kwargs: database,
+                    recovery=lambda _database: None,
+                    server_factory=lambda _database, **_kwargs: Mock(),
+                    tool_executor_factory=lambda db, leases: ToolExecutor(
+                        snapshot, policy, leases, resource_manager, db,
+                        LocalFilesystemArtifactStorage(
+                            root / "artifacts", max_bytes=2_000_000,
+                        ),
+                    ),
                 )
-                task_execution = TaskExecutionService(
-                    database, task_lease_manager, executor,
+                runtime.start()
+                services = runtime.services
+                task_execution = services.task_execution
+                self.assertIsNotNone(task_execution)
+                self.assertIs(task_execution.database, database)
+                self.assertIs(task_execution.task_lease_manager, services.task_lease_manager)
+                self.assertIs(task_execution.tool_executor.database, database)
+                self.assertIs(
+                    task_execution.tool_executor.task_lease_manager,
+                    services.task_lease_manager,
                 )
 
                 model_id = ModelId("native-playwright-model")
@@ -354,9 +379,9 @@ class NativeToolCallPlaywrightE2ETests(unittest.TestCase):
 
                 # Supervisor consumes the durable terminal event and reconciles
                 # the ACTIVE Agent to DORMANT; duplicate delivery is idempotent.
-                supervisor = TaskSupervisor(database)
+                supervisor = runtime.services.task_supervisor
                 terminal = supervisor.handle_event(succeeded_event.event_id)
-                transport = TaskSupervisorTransport(supervisor)
+                transport = runtime.services.supervisor_transport
                 dispatcher = OutboxDispatcher(
                     database, transport, worker_id="native-playwright-e2e",
                 )
@@ -382,6 +407,8 @@ class NativeToolCallPlaywrightE2ETests(unittest.TestCase):
                 self.assertEqual(final_resource.lease.status.value, "revoked")
             finally:
                 browser.close()
+                if runtime is not None:
+                    runtime.close()
 
 
     def test_model_proposed_playwright_policy_failure_closes_durable_task(self):
