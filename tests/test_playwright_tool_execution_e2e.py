@@ -4,7 +4,6 @@ from datetime import datetime, timezone
 from http.server import ThreadingHTTPServer
 from importlib.util import find_spec
 import json
-import psutil
 import tempfile
 import time
 from threading import Thread
@@ -356,6 +355,8 @@ class PlaywrightToolExecutionE2ETests(unittest.TestCase):
                 post_disconnect_state = {}
 
                 def lose_post_action_observation(_session):
+                    import psutil
+
                     # The click has already changed the page. Terminate the exact
                     # top-level Playwright Chromium process on every CI platform,
                     # identified by its private remote-debugging pipe and profile.
@@ -397,6 +398,12 @@ class PlaywrightToolExecutionE2ETests(unittest.TestCase):
                     browser = provider._browser
                     deadline = time.monotonic() + 10
                     while browser.is_connected() and time.monotonic() < deadline:
+                        try:
+                            # Pump the synchronous Playwright dispatcher so the
+                            # browser-close notification reaches provider callbacks.
+                            _session.page.wait_for_timeout(50)
+                        except Exception:
+                            pass
                         time.sleep(0.05)
                     if browser.is_connected():
                         raise AssertionError("Chromium process termination did not disconnect Playwright")
