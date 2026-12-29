@@ -1,4 +1,4 @@
-"""Focused tests for the explicit Task execution lifecycle service."""
+""""Focused tests for the explicit Task execution lifecycle service."""
 import tempfile
 import unittest
 from datetime import datetime, timezone
@@ -64,6 +64,9 @@ class TaskExecutionServiceTests(unittest.TestCase):
                 ),
             )
             current = unit.get_task(self.task_id)
+            # Anchor the injected clock to the persisted creation timestamp so
+            # test setup cannot move Task.updated_at backwards by microseconds.
+            self.now = current.task.updated_at
             planned = current.task.transition(TaskState.PLANNED, at=self.now)
             event = DomainEvent.now(
                 event_type="task.state_changed",
