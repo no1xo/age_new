@@ -1,11 +1,13 @@
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import Mock
 
 from age_new.agent_runtime import AgentRuntime
 from age_new.core_runtime import CoreRuntime, CoreRuntimeConfig
-from age_new.persistence import SQLiteDatabase
+from age_new.persistence import OutboxDispatcher, SQLiteDatabase
+from age_new.fair_scheduler import FairTaskScheduler
 from age_new.task_assignment import TaskAssignmentService
 from age_new.task_leases import TaskLeaseManager
 from age_new.task_supervisor import TaskSupervisor, TaskSupervisorTransport
@@ -127,6 +129,10 @@ class CoreRuntimeTests(unittest.TestCase):
             self.assertIsInstance(services.task_cancellation_registry, TaskCancellationRegistry)
             self.assertIs(services.task_supervisor.cancellation_registry, services.task_cancellation_registry)
             self.assertIsNone(services.task_execution)
+            self.assertIsNone(services.task_admission)
+            self.assertIsInstance(services.task_scheduler, FairTaskScheduler)
+            self.assertIsInstance(services.outbox_dispatcher, OutboxDispatcher)
+            self.assertIs(services.outbox_dispatcher.database, database)
             self.assertIs(observed["runtime_services"], services)
             runtime.close()
             with self.assertRaisesRegex(RuntimeError, "unavailable"):
@@ -269,6 +275,17 @@ class CoreRuntimeTests(unittest.TestCase):
         from datetime import datetime, timezone
 
         from age_new.domain import (
+    AcceptanceCriterion,
+    ConversationId,
+    DomainEvent,
+    Task,
+    TaskAdmissionEvidence,
+    TaskContract,
+    TaskId,
+    TaskState,
+    TabId,
+    WorkflowId,
+    WorkspaceId,
             AcceptanceCriterion, AttemptId, ConversationId, CriterionVerification,
             ExecutionSessionId, Task, TaskContract, TaskId, TaskState, TabId,
             VerificationStatus, WorkflowId, WorkspaceId,
@@ -387,6 +404,164 @@ class CoreRuntimeTests(unittest.TestCase):
                     durable_lease = unit.get_task_lease(lease.lease_id)
                 self.assertEqual(durable.task.state, TaskState.SUCCEEDED)
                 self.assertEqual(durable_lease.lease.status.value, "revoked")
+            finally:
+                runtime.close()
+
+
+    def test_core_runtime_dispatches_durable_supervisor_outbox_events(self):
+        with TemporaryDirectory() as temporary:
+            database = SQLiteDatabase(Path(temporary) / "runtime-outbox.sqlite3")
+            database.initialize()
+            workspace_id = WorkspaceId(self.config.workspace_id)
+            task_id = TaskId("runtime-outbox-task")
+            task = Task(
+                TaskContract(
+                    task_id=task_id,
+                    workspace_id=workspace_id,
+                    goal="Exercise the composed Supervisor Outbox path",
+                    scope="Synthetic local test",
+                    acceptance_criteria=(
+                        AcceptanceCriterion("required", "Complete", ("test",)),
+                    ),
+                ),
+                workflow_id=WorkflowId("runtime-outbox-workflow"),
+            )
+            event = DomainEvent.now(
+                event_type="task.created",
+                sequence=1,
+                payload={"state": task.state.value},
+                workspace_id=workspace_id,
+                task_id=task_id,
+            )
+            with database.transaction() as unit:
+                unit.create_task(
+                    task,
+                    event,
+                    outbox_destinations=(TaskSupervisorTransport.DESTINATION,),
+                )
+            runtime = CoreRuntime(
+                self.config,
+                journal_factory=lambda path: object(),
+                database_factory=lambda path, **kwargs: database,
+                recovery=lambda value: None,
+                server_factory=lambda value, **kwargs: Mock(),
+            )
+            runtime.start()
+            try:
+                result = runtime.dispatch_once()
+                self.assertEqual((result.claimed, result.delivered, result.deferred), (1, 1, 0))
+                with database.transaction() as unit:
+                    decision = unit.get_supervisor_decision(event.event_id)
+                self.assertIsNotNone(decision)
+                self.assertEqual(decision.action.value, "not_ready")
+            finally:
+                runtime.close()
+
+    def test_core_runtime_rehydrates_and_admits_ready_task_only_with_explicit_gate(self):
+        with TemporaryDirectory() as temporary:
+            database = SQLiteDatabase(Path(temporary) / "runtime-admission.sqlite3")
+            database.initialize()
+            workspace_id = WorkspaceId(self.config.workspace_id)
+            task_id = TaskId("runtime-admission-task")
+            now = datetime.now(timezone.utc)
+            agent = AgentRuntime(database).ensure_primary_agent(
+                workspace_id,
+                TabId("runtime-admission-tab"),
+                ConversationId("runtime-admission-conversation"),
+                capability_refs=("browser.read",),
+            )
+            task = Task(
+                TaskContract(
+                    task_id=task_id,
+                    workspace_id=workspace_id,
+                    goal="Admit a ready task through CoreRuntime",
+                    scope="Synthetic local test",
+                    acceptance_criteria=(
+                        AcceptanceCriterion("required", "Complete", ("test",)),
+                    ),
+                    required_capabilities=("browser.read",),
+                ),
+                workflow_id=WorkflowId("runtime-admission-workflow"),
+                created_at=now,
+                updated_at=now,
+            )
+            with database.transaction() as unit:
+                unit.create_task(
+                    task,
+                    DomainEvent.now(
+                        event_type="task.created", sequence=1,
+                        payload={"state": task.state.value},
+                        workspace_id=workspace_id, task_id=task_id,
+                    ),
+                )
+                current = unit.get_task(task_id)
+                planned = current.task.transition(TaskState.PLANNED, at=now)
+                unit.update_task(
+                    planned,
+                    DomainEvent.now(
+                        event_type="task.state_changed",
+                        sequence=unit.next_task_event_sequence(task_id),
+                        payload={"state": planned.state.value},
+                        workspace_id=workspace_id, task_id=task_id,
+                    ),
+                    expected_version=current.version,
+                )
+                current = unit.get_task(task_id)
+                ready = current.task.transition(TaskState.READY, at=now)
+                unit.update_task(
+                    ready,
+                    DomainEvent.now(
+                        event_type="task.state_changed",
+                        sequence=unit.next_task_event_sequence(task_id),
+                        payload={"state": ready.state.value},
+                        workspace_id=workspace_id, task_id=task_id,
+                    ),
+                    expected_version=current.version,
+                )
+
+            class TestAdmissionGate:
+                def __init__(self):
+                    self.released = []
+
+                def evaluate(self, record):
+                    evaluated_at = datetime.now(timezone.utc)
+                    return TaskAdmissionEvidence(
+                        task_id=record.task.contract.task_id,
+                        workspace_id=record.task.contract.workspace_id,
+                        task_version=record.version,
+                        policy_decision_ref="policy:core-runtime-test",
+                        resource_reservation_ref="resource:core-runtime-test",
+                        evaluated_at=evaluated_at,
+                        expires_at=evaluated_at + timedelta(minutes=2),
+                    )
+
+                def release(self, evidence):
+                    self.released.append(evidence)
+
+            gate = TestAdmissionGate()
+            runtime = CoreRuntime(
+                self.config,
+                journal_factory=lambda path: object(),
+                database_factory=lambda path, **kwargs: database,
+                recovery=lambda value: None,
+                server_factory=lambda value, **kwargs: Mock(),
+                task_admission_gate=gate,
+            )
+            runtime.start()
+            try:
+                services = runtime.services
+                self.assertIsNotNone(services.task_admission)
+                self.assertEqual(len(services.task_scheduler), 1)
+                result = runtime.admit_once()
+                self.assertEqual(result.status.value, "assigned")
+                self.assertEqual(result.assignment.task.task.state, TaskState.ASSIGNED)
+                self.assertEqual(result.assignment.agent.agent.contract.agent_id, agent.agent.contract.agent_id)
+                self.assertLessEqual(
+                    result.assignment.lease.lease.expires_at,
+                    result.admission_evidence.expires_at,
+                )
+                runtime.release_admission_reservation(result.admission_evidence)
+                self.assertEqual(gate.released, [result.admission_evidence])
             finally:
                 runtime.close()
 
