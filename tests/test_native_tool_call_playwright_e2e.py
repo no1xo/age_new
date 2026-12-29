@@ -981,9 +981,22 @@ class NativeToolCallPlaywrightE2ETests(unittest.TestCase):
                     return result
 
                 browser.execute = execute_then_cancel
+                task_execution = TaskExecutionService(
+                    database,
+                    TaskLeaseManager(database),
+                    executor,
+                    cancellation_registry=cancellation_registry,
+                )
                 with self.assertRaises(ToolExecutionError) as failure:
-                    coordinator.run(
-                        dispatcher, request, compilation_request, counter,
+                    task_execution.run_model_turn(
+                        task_id,
+                        task_lease.lease_id,
+                        task_lease.fencing_token,
+                        coordinator,
+                        dispatcher,
+                        request,
+                        compilation_request,
+                        counter,
                         lambda _proposal: execution_context,
                         request_ref_factory=lambda _previous, index: f"native-playwright-cancellation-followup-{index}",
                     )
