@@ -1,5 +1,6 @@
 import tempfile
 import unittest
+from contextlib import contextmanager
 from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
 from datetime import datetime, timedelta, timezone
@@ -248,6 +249,60 @@ class TaskAdmissionCoordinatorTests(unittest.TestCase):
 
         self.assertTrue(coordinator.release_task_reservation(admitted.task_id))
         self.assertEqual(gate.released, [renewed])
+
+    def test_reservation_renewal_rejects_expiry_consumed_by_writer_lock_wait(self):
+        self.create_agent("renew-lock-wait-compatible", ("browser.read",))
+        self.create_ready_task("admission-renewal-lock-wait")
+
+        class TrackingGate(FakeAdmissionGate):
+            def __init__(self):
+                super().__init__()
+                self.renew_calls = 0
+
+            def renew(self, evidence, *, expires_at):
+                self.renew_calls += 1
+                return super().renew(evidence, expires_at=expires_at)
+
+        gate = TrackingGate()
+        coordinator = self.coordinator(gate)
+        coordinator.refresh_ready_tasks(self.workspace_id, self.workflow_id)
+        admitted = coordinator.admit_next()
+        original_evidence = admitted.admission_evidence
+        requested_expiry = original_evidence.expires_at + timedelta(seconds=30)
+        clock_state = {
+            "now": original_evidence.expires_at - timedelta(seconds=5),
+        }
+        coordinator.clock = lambda: clock_state["now"]
+
+        original_transaction = self.database.transaction
+
+        @contextmanager
+        def delayed_transaction():
+            with original_transaction() as unit_of_work:
+                # Simulate writer-lock contention consuming the entire requested
+                # renewal window before the coordinator validates it.
+                clock_state["now"] = requested_expiry + timedelta(seconds=1)
+                yield unit_of_work
+
+        self.database.transaction = delayed_transaction
+        try:
+            with self.assertRaisesRegex(ValueError, "current unexpired reservation"):
+                coordinator.renew_reservation(
+                    original_evidence,
+                    expires_at=requested_expiry,
+                )
+        finally:
+            self.database.transaction = original_transaction
+
+        self.assertEqual(gate.renew_calls, 0)
+        with self.database.transaction() as unit_of_work:
+            events = unit_of_work.events.list_for_task(
+                unit_of_work.connection, admitted.task_id,
+            )
+        self.assertFalse(any(
+            event.event_type == "task.admission_renewed"
+            for event in events
+        ))
 
     def test_invalid_foreign_scope_evaluation_evidence_is_never_released(self):
         self.create_ready_task("admit-foreign-evaluation")
