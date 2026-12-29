@@ -113,6 +113,57 @@ class TaskLeaseManagerTests(unittest.TestCase):
             first.lease.lease_id, first.lease.fencing_token,
         ).lease.lease_id, first.lease.lease_id)
 
+    def _set_task_deadline(self, deadline):
+        with self.database.transaction() as unit_of_work:
+            current = unit_of_work.get_task(self.task_id)
+            updated = replace(
+                current.task,
+                contract=replace(current.task.contract, deadline=deadline),
+            )
+            event = DomainEvent.now(
+                event_type="task.deadline_updated",
+                sequence=unit_of_work.next_task_event_sequence(self.task_id),
+                payload={"deadline": deadline.isoformat()},
+                task_id=self.task_id,
+                workspace_id=self.workspace_id,
+            )
+            unit_of_work.update_task(
+                updated, event, expected_version=current.version,
+            )
+
+    def test_acquire_lease_expiry_is_capped_at_task_deadline(self):
+        deadline = self.clock.now + timedelta(seconds=5)
+        self._set_task_deadline(deadline)
+        lease = self.acquire(ttl_seconds=30).lease
+        self.assertEqual(lease.expires_at, deadline)
+
+    def test_heartbeat_caps_renewal_at_task_deadline(self):
+        lease = self.acquire(ttl_seconds=20).lease
+        self.clock.advance(5)
+        deadline = self.clock.now + timedelta(seconds=7)
+        self._set_task_deadline(deadline)
+        renewed = self.manager.heartbeat(
+            lease.lease_id, lease.fencing_token, ttl_seconds=40,
+        )
+        self.assertEqual(renewed.lease.expires_at, deadline)
+
+    def test_heartbeat_rejects_required_expiry_after_task_deadline_without_mutation(self):
+        lease = self.acquire(ttl_seconds=20).lease
+        self.clock.advance(5)
+        deadline = self.clock.now + timedelta(seconds=7)
+        self._set_task_deadline(deadline)
+        before = self.manager.validate(lease.lease_id, lease.fencing_token)
+        with self.assertRaisesRegex(ValueError, "required_until"):
+            self.manager.heartbeat(
+                lease.lease_id,
+                lease.fencing_token,
+                ttl_seconds=40,
+                required_until=deadline + timedelta(seconds=1),
+            )
+        after = self.manager.validate(lease.lease_id, lease.fencing_token)
+        self.assertEqual(after.version, before.version)
+        self.assertEqual(after.lease.expires_at, before.lease.expires_at)
+
     def test_heartbeat_renews_expiry_without_changing_fencing_token(self):
         lease = self.acquire(ttl_seconds=20).lease
         old_expiry = lease.expires_at
