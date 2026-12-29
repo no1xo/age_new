@@ -361,11 +361,11 @@ class CoreRuntime:
         if current.lease.task_id != evidence.task_id:
             raise ValueError("Task lease does not own the admission evidence Task")
         renewed_lease = leases.heartbeat(
-            lease_id, fencing_token, ttl_seconds=task_lease_ttl_seconds,
+            lease_id,
+            fencing_token,
+            ttl_seconds=task_lease_ttl_seconds,
+            required_until=admission_expires_at,
         )
-        target_expiry = admission_expires_at.astimezone(renewed_lease.lease.expires_at.tzinfo)
-        if target_expiry > renewed_lease.lease.expires_at:
-            raise ValueError("admission reservation expiry cannot exceed renewed Task lease expiry")
         renewed_admission = admission.renew_reservation(
             evidence, expires_at=admission_expires_at,
         )
