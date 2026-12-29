@@ -237,6 +237,8 @@ class TaskAdmissionEvidence:
             value = getattr(self, name)
             if not isinstance(value, str) or not value.strip():
                 raise ValueError(f"{name} must be non-empty")
+        if not isinstance(self.evaluated_at, datetime) or not isinstance(self.expires_at, datetime):
+            raise TypeError("evaluated_at and expires_at must be datetime values")
         _require_aware(self.evaluated_at, "evaluated_at")
         _require_aware(self.expires_at, "expires_at")
         object.__setattr__(self, "evaluated_at", self.evaluated_at.astimezone(timezone.utc))
