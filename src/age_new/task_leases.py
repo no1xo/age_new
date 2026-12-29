@@ -162,7 +162,10 @@ class TaskLeaseManager:
                 status=LeaseStatus.ACTIVE,
                 issued_at=now,
                 heartbeat_at=now,
-                expires_at=now + ttl,
+                expires_at=min(
+                    now + ttl,
+                    task.contract.deadline or now + ttl,
+                ),
             )
             record = unit_of_work.create_task_lease(lease)
             event = self._event(
@@ -258,6 +261,15 @@ class TaskLeaseManager:
             if task_record is None:
                 raise TaskLeaseOwnershipError("leased Task no longer exists")
             self._check_task_deadline(task_record.task, now)
+            deadline = task_record.task.contract.deadline
+            if deadline is not None:
+                renewed_expires_at = min(renewed_expires_at, deadline)
+                if renewed_expires_at <= now:
+                    raise TaskDeadlineExceeded("Task deadline leaves no lease renewal window")
+                if required_until is not None and renewed_expires_at < required_until:
+                    raise ValueError(
+                        "renewed Task lease would expire before required_until"
+                    )
             try:
                 unit_of_work.validate_task_lease(
                     task_record.task, lease_id, fencing_token, now=now,
