@@ -274,16 +274,12 @@ class CoreRuntimeTests(unittest.TestCase):
 
 
     def test_core_runtime_composed_execution_service_runs_fenced_task_to_verified_terminal(self):
-        from datetime import datetime, timezone
-
-        from age_new.domain import (
-            AttemptId, CriterionVerification, ExecutionSessionId, VerificationStatus,
-        )
+        from age_new.domain import CriterionVerification, VerificationStatus
 
         with TemporaryDirectory() as temporary:
             database = SQLiteDatabase(Path(temporary) / "runtime-execution.sqlite3")
             database.initialize()
-            workspace_id = WorkspaceId("workspace-core-runtime-e2e")
+            workspace_id = WorkspaceId(self.config.workspace_id)
             task_id = TaskId("task-core-runtime-e2e")
             agent = AgentRuntime(database).ensure_primary_agent(
                 workspace_id, TabId("tab-core-runtime-e2e"),
@@ -340,13 +336,25 @@ class CoreRuntimeTests(unittest.TestCase):
                     ),
                     expected_version=current.version,
                 )
-            assignment = TaskAssignmentService(database).assign(
-                task_id, agent.agent.contract.agent_id,
-                AttemptId("attempt-core-runtime-e2e"),
-                ExecutionSessionId("session-core-runtime-e2e"),
-                lease_ttl_seconds=180,
-            )
-            lease = assignment.lease.lease
+
+            class TestAdmissionGate:
+                def __init__(self):
+                    self.released = []
+
+                def evaluate(self, record):
+                    evaluated_at = datetime.now(timezone.utc)
+                    return TaskAdmissionEvidence(
+                        task_id=record.task.contract.task_id,
+                        workspace_id=record.task.contract.workspace_id,
+                        task_version=record.version,
+                        policy_decision_ref="policy:core-runtime-e2e",
+                        resource_reservation_ref="resource:core-runtime-e2e",
+                        evaluated_at=evaluated_at,
+                        expires_at=evaluated_at + timedelta(minutes=2),
+                    )
+
+                def release(self, evidence):
+                    self.released.append(evidence)
 
             class TestExecutor:
                 def __init__(self, db, leases):
@@ -356,6 +364,7 @@ class CoreRuntimeTests(unittest.TestCase):
                 def execute(self, *args, **kwargs):
                     raise AssertionError("No tool side effect is expected in this lifecycle test")
 
+            gate = TestAdmissionGate()
             server = Mock()
             runtime = CoreRuntime(
                 self.config,
@@ -364,19 +373,35 @@ class CoreRuntimeTests(unittest.TestCase):
                 recovery=lambda value: None,
                 server_factory=lambda value, **kwargs: server,
                 tool_executor_factory=lambda db, leases: TestExecutor(db, leases),
+                task_admission_gate=gate,
             )
             runtime.start()
             try:
                 services = runtime.services
                 execution = services.task_execution
                 self.assertIsNotNone(execution)
+                self.assertIs(services.task_admission.database, database)
                 self.assertIs(execution.database, database)
                 self.assertIs(execution.task_lease_manager, services.task_lease_manager)
                 self.assertIs(execution.tool_executor.database, database)
                 self.assertIs(execution.tool_executor.task_lease_manager, services.task_lease_manager)
+                self.assertEqual(len(services.task_scheduler), 1)
+
+                admission = runtime.admit_once()
+                self.assertEqual(admission.status.value, "assigned")
+                self.assertEqual(admission.assignment.task.task.state, TaskState.ASSIGNED)
+                self.assertEqual(
+                    admission.assignment.agent.agent.contract.agent_id,
+                    agent.agent.contract.agent_id,
+                )
+                lease = admission.assignment.lease.lease
 
                 started = execution.start(task_id, lease.lease_id, lease.fencing_token)
                 self.assertEqual(started.task.state, TaskState.RUNNING)
+                running_dispatch = runtime.dispatch_once()
+                self.assertEqual((running_dispatch.claimed, running_dispatch.delivered), (1, 1))
+                self.assertEqual(gate.released, [])
+
                 verification = CriterionVerification(
                     "verified", VerificationStatus.PASSED,
                     ("test-evidence",), "independent-core-runtime-verifier",
@@ -387,6 +412,10 @@ class CoreRuntimeTests(unittest.TestCase):
                 )
                 self.assertEqual(completed.task.state, TaskState.SUCCEEDED)
                 self.assertTrue(completed.task.side_effects_reconciled)
+                terminal_dispatch = runtime.dispatch_once()
+                self.assertEqual((terminal_dispatch.claimed, terminal_dispatch.delivered), (1, 1))
+                self.assertEqual(gate.released, [admission.admission_evidence])
+
                 with database.transaction() as unit:
                     durable = unit.get_task(task_id)
                     durable_lease = unit.get_task_lease(lease.lease_id)
