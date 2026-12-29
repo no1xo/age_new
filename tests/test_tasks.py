@@ -8,6 +8,7 @@ from age_new.domain import (
     Task,
     TaskContract,
     TaskId,
+    TaskPriority,
     TaskState,
     VerificationStatus,
     WorkspaceId,
@@ -217,6 +218,37 @@ class TaskContractTests(unittest.TestCase):
                 "scope",
                 (AcceptanceCriterion("x", "one", ("test",)),),
                 resource_budget={"tokens": -1},
+            )
+
+
+    def test_task_priority_and_required_capabilities_are_typed_and_validated(self):
+        contract = TaskContract(
+            TaskId.new(), WorkspaceId.new(), "goal", "scope",
+            (AcceptanceCriterion("required", "Required", ("test",)),),
+            required_capabilities=("browser.read", "browser.click"),
+            priority=TaskPriority.HIGH,
+        )
+        self.assertEqual(contract.priority, TaskPriority.HIGH)
+        self.assertEqual(
+            contract.required_capabilities, ("browser.read", "browser.click"),
+        )
+        with self.assertRaises(ValueError):
+            TaskContract(
+                TaskId.new(), WorkspaceId.new(), "goal", "scope",
+                (AcceptanceCriterion("required", "Required", ("test",)),),
+                required_capabilities=("browser.read", "browser.read"),
+            )
+        with self.assertRaises(ValueError):
+            TaskContract(
+                TaskId.new(), WorkspaceId.new(), "goal", "scope",
+                (AcceptanceCriterion("required", "Required", ("test",)),),
+                required_capabilities=(" ",),
+            )
+        with self.assertRaises(TypeError):
+            TaskContract(
+                TaskId.new(), WorkspaceId.new(), "goal", "scope",
+                (AcceptanceCriterion("required", "Required", ("test",)),),
+                priority="critical",
             )
 
 
