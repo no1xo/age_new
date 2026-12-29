@@ -3,9 +3,6 @@ from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib.util import find_spec
-import os
-import signal
-import sys
 import time
 from threading import Thread
 from types import SimpleNamespace
@@ -169,8 +166,10 @@ class PlaywrightBrowserProviderTests(unittest.TestCase):
             )
         self.assertEqual(session.unavailable_reason, "page_closed")
 
-    @unittest.skipUnless(sys.platform == "linux" and os.path.isdir("/proc"), "requires Linux procfs")
+    @unittest.skipUnless(find_spec("psutil"), "install the optional browser extra with process inspection")
     def test_os_killed_chromium_process_invalidates_sessions_and_requires_new_session(self):
+        import psutil
+
         tab = TabId("playwright-os-kill-tab")
         execution = ExecutionSessionId("playwright-os-kill-execution")
         session_id = self.provider.open_session(tab, execution)
@@ -184,29 +183,40 @@ class PlaywrightBrowserProviderTests(unittest.TestCase):
         )
         session = self.provider._sessions[str(session_id)]
         browser = self.provider._browser
-        browser_pids = []
-        for entry in os.scandir("/proc"):
-            if not entry.name.isdigit():
-                continue
-            pid = int(entry.name)
+        browser_processes = []
+        for process in psutil.process_iter(["name", "cmdline"]):
             try:
-                executable_name = os.path.basename(os.readlink(f"/proc/{pid}/exe")).lower()
+                executable_name = (process.info.get("name") or "").lower()
+                argv = process.info.get("cmdline") or []
                 if "chrome" not in executable_name and "chromium" not in executable_name:
                     continue
-                with open(f"/proc/{pid}/cmdline", "rb") as cmdline_file:
-                    argv = tuple(part for part in cmdline_file.read().split(bytes([0])) if part)
-                if any(arg.startswith(b"--type=") for arg in argv):
+                if any(arg.startswith("--type=") for arg in argv):
                     continue
-                if b"--remote-debugging-pipe" not in argv:
+                if "--remote-debugging-pipe" not in argv:
                     continue
-                if not any(arg.startswith(b"--user-data-dir=") for arg in argv):
+                if not any(arg.startswith("--user-data-dir=") for arg in argv):
                     continue
-                browser_pids.append(pid)
-            except (FileNotFoundError, PermissionError, ProcessLookupError):
+                browser_processes.append(process)
+            except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
                 continue
 
-        self.assertEqual(len(browser_pids), 1, "must identify exactly the provider's Chromium browser process")
-        os.kill(browser_pids[0], signal.SIGKILL)
+        self.assertEqual(
+            len(browser_processes), 1,
+            "must identify exactly the provider's top-level Chromium browser process",
+        )
+        browser_process = browser_processes[0]
+        try:
+            descendants = browser_process.children(recursive=True)
+        except psutil.NoSuchProcess:
+            descendants = []
+        targets = [browser_process, *descendants]
+        for process in targets:
+            try:
+                process.kill()
+            except psutil.NoSuchProcess:
+                pass
+        _, alive = psutil.wait_procs(targets, timeout=10)
+        self.assertFalse(alive, "Chromium process tree must terminate")
         deadline = time.monotonic() + 10
         while browser.is_connected() and time.monotonic() < deadline:
             try:
