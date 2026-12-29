@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime, timezone
+import math
 from enum import StrEnum
 from typing import Protocol
 
@@ -40,7 +42,10 @@ class TaskAdmissionGate(Protocol):
     """
 
     def evaluate(self, task_record: TaskRecord) -> TaskAdmissionEvidence | None:
-        """Return version-bound admission evidence, or None to defer the Task."""
+        """Reserve policy/resource admission and return version-bound evidence."""
+
+    def release(self, evidence: TaskAdmissionEvidence) -> None:
+        """Release a reservation when assignment cannot be committed or Task ends."""
 
 
 class TaskAdmissionStatus(StrEnum):
@@ -62,6 +67,7 @@ class TaskAdmissionResult:
     status: TaskAdmissionStatus
     task_id: TaskId | None
     assignment: TaskAssignmentResult | None = None
+    admission_evidence: TaskAdmissionEvidence | None = None
     reason: str = ""
 
     def __post_init__(self) -> None:
@@ -69,10 +75,14 @@ class TaskAdmissionResult:
             raise TypeError("status must be TaskAdmissionStatus")
         if self.task_id is not None and not isinstance(self.task_id, TaskId):
             raise TypeError("task_id must be TaskId or None")
-        if self.status is TaskAdmissionStatus.ASSIGNED and self.assignment is None:
-            raise ValueError("assigned admission result requires an assignment")
-        if self.status is not TaskAdmissionStatus.ASSIGNED and self.assignment is not None:
-            raise ValueError("non-assigned admission result cannot contain an assignment")
+        if self.status is TaskAdmissionStatus.ASSIGNED and (
+            self.assignment is None or not isinstance(self.admission_evidence, TaskAdmissionEvidence)
+        ):
+            raise ValueError("assigned admission result requires assignment and admission evidence")
+        if self.status is not TaskAdmissionStatus.ASSIGNED and (
+            self.assignment is not None or self.admission_evidence is not None
+        ):
+            raise ValueError("non-assigned admission result cannot contain assignment evidence")
         if not isinstance(self.reason, str):
             raise TypeError("reason must be a string")
 
@@ -105,8 +115,10 @@ class TaskAdmissionCoordinator:
             raise TypeError("assignment_service must be TaskAssignmentService")
         if assignment_service.database is not database:
             raise ValueError("admission coordinator and assignment service must share one database")
-        if not callable(getattr(admission_gate, "evaluate", None)):
-            raise TypeError("admission_gate must provide evaluate()")
+        if not callable(getattr(admission_gate, "evaluate", None)) or not callable(
+            getattr(admission_gate, "release", None)
+        ):
+            raise TypeError("admission_gate must provide evaluate() and release()")
         if isinstance(outbox_destinations, str) or any(
             not isinstance(item, str) or not item.strip()
             for item in outbox_destinations
@@ -186,6 +198,12 @@ class TaskAdmissionCoordinator:
             capacity_reached=capacity_reached,
         )
 
+    def release_reservation(self, evidence: TaskAdmissionEvidence) -> None:
+        """Release a successful Task's admission reservation after its lifecycle ends."""
+        if not isinstance(evidence, TaskAdmissionEvidence):
+            raise TypeError("evidence must be TaskAdmissionEvidence")
+        self.admission_gate.release(evidence)
+
     def admit_next(self) -> TaskAdmissionResult | None:
         """Evaluate and assign at most one scheduled Task; never starts its worker."""
         scheduled = self.scheduler.dequeue()
@@ -213,25 +231,40 @@ class TaskAdmissionCoordinator:
             or evidence.workspace_id != task_record.task.contract.workspace_id
             or evidence.task_version != task_record.version
         ):
+            try:
+                self.admission_gate.release(evidence)
+            except Exception as release_error:
+                raise TaskAdmissionError("admission evidence was invalid and reservation release failed") from release_error
             raise TaskAdmissionError("admission gate returned evidence for a different or stale Task")
 
+        remaining_seconds = (evidence.expires_at - datetime.now(timezone.utc)).total_seconds()
+        effective_ttl = min(float(self.lease_ttl_seconds), remaining_seconds)
+        if effective_ttl < 1:
+            self.admission_gate.release(evidence)
+            return TaskAdmissionResult(
+                TaskAdmissionStatus.STALE, task_id,
+                reason="admission reservation expires before a bounded Task lease can be issued",
+            )
         try:
             assignment = self.assignment_service.assign_first_compatible_agent(
                 task_id,
                 admission_evidence=evidence,
-                lease_ttl_seconds=self.lease_ttl_seconds,
+                lease_ttl_seconds=effective_ttl,
                 outbox_destinations=self.outbox_destinations,
             )
         except AgentUnavailable as error:
+            self.admission_gate.release(evidence)
             return TaskAdmissionResult(
                 TaskAdmissionStatus.DEFERRED, task_id,
                 reason=str(error),
             )
         except (TaskNotAdmissible, TaskAlreadyOwned, TaskAssignmentDeadlineExpired) as error:
+            self.admission_gate.release(evidence)
             return TaskAdmissionResult(
                 TaskAdmissionStatus.STALE, task_id,
                 reason=str(error),
             )
         return TaskAdmissionResult(
-            TaskAdmissionStatus.ASSIGNED, task_id, assignment=assignment,
+            TaskAdmissionStatus.ASSIGNED, task_id,
+            assignment=assignment, admission_evidence=evidence,
         )
