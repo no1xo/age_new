@@ -249,6 +249,66 @@ class TaskAdmissionCoordinatorTests(unittest.TestCase):
         self.assertTrue(coordinator.release_task_reservation(admitted.task_id))
         self.assertEqual(gate.released, [renewed])
 
+    def test_invalid_foreign_scope_renewal_evidence_is_never_released(self):
+        self.create_agent("renew-foreign-compatible", ("browser.read",))
+        self.create_ready_task("admit-foreign-renewal")
+
+        class ForeignScopeGate(FakeAdmissionGate):
+            def renew(self, evidence, *, expires_at):
+                now = datetime.now(timezone.utc)
+                return TaskAdmissionEvidence(
+                    task_id=TaskId("foreign-task"),
+                    workspace_id=WorkspaceId("foreign-workspace"),
+                    task_version=evidence.task_version,
+                    policy_decision_ref=evidence.policy_decision_ref,
+                    resource_reservation_ref="foreign-resource-reservation",
+                    evaluated_at=now,
+                    expires_at=expires_at,
+                )
+
+        gate = ForeignScopeGate()
+        coordinator = self.coordinator(gate)
+        coordinator.refresh_ready_tasks(self.workspace_id, self.workflow_id)
+        admitted = coordinator.admit_next()
+
+        with self.assertRaisesRegex(TaskAdmissionError, "invalid or non-extending"):
+            coordinator.renew_reservation(
+                admitted.admission_evidence,
+                expires_at=admitted.admission_evidence.expires_at + timedelta(minutes=2),
+            )
+
+        self.assertEqual(gate.released, [])
+
+    def test_invalid_in_place_renewal_evidence_does_not_release_current_reservation(self):
+        self.create_agent("renew-in-place-invalid-compatible", ("browser.read",))
+        self.create_ready_task("admit-in-place-invalid-renewal")
+
+        class InvalidInPlaceGate(FakeAdmissionGate):
+            def renew(self, evidence, *, expires_at):
+                now = datetime.now(timezone.utc)
+                return TaskAdmissionEvidence(
+                    task_id=evidence.task_id,
+                    workspace_id=evidence.workspace_id,
+                    task_version=evidence.task_version,
+                    policy_decision_ref=evidence.policy_decision_ref,
+                    resource_reservation_ref=evidence.resource_reservation_ref,
+                    evaluated_at=now,
+                    expires_at=expires_at - timedelta(seconds=30),
+                )
+
+        gate = InvalidInPlaceGate()
+        coordinator = self.coordinator(gate)
+        coordinator.refresh_ready_tasks(self.workspace_id, self.workflow_id)
+        admitted = coordinator.admit_next()
+
+        with self.assertRaisesRegex(TaskAdmissionError, "invalid or non-extending"):
+            coordinator.renew_reservation(
+                admitted.admission_evidence,
+                expires_at=admitted.admission_evidence.expires_at + timedelta(minutes=2),
+            )
+
+        self.assertEqual(gate.released, [])
+
     def test_concurrent_in_place_renewals_use_full_evidence_compare_and_append(self):
         self.create_agent("renew-race-compatible", ("browser.read",))
         self.create_ready_task("admit-renew-race")
