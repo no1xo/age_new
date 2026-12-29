@@ -104,7 +104,6 @@ class CoreRuntimeServices:
 def _compose_runtime_services(
     database: SQLiteDatabase,
     *,
-    workspace_id: WorkspaceId,
     task_queue_max_size: int,
     task_queue_aging_interval_seconds: float,
     task_lease_ttl_seconds: int,
@@ -263,7 +262,6 @@ class CoreRuntime:
             self._recovery(database)
             services = _compose_runtime_services(
                 database,
-                workspace_id=WorkspaceId(self.config.workspace_id),
                 task_queue_max_size=self.config.task_queue_max_size,
                 task_queue_aging_interval_seconds=self.config.task_queue_aging_interval_seconds,
                 task_lease_ttl_seconds=self.config.task_lease_ttl_seconds,
