@@ -18,6 +18,7 @@ from age_new.persistence.supervisor_inbox import SupervisorAction, SupervisorDec
 from age_new.task_assignment import (
     AgentUnavailable,
     TaskAssignmentResult,
+    TaskAlreadyOwned,
     TaskAssignmentService,
     TaskNotAdmissible,
 )
@@ -224,7 +225,7 @@ class TaskAdmissionCoordinator:
                 TaskAdmissionStatus.DEFERRED, task_id,
                 reason=str(error),
             )
-        except TaskNotAdmissible as error:
+        except (TaskNotAdmissible, TaskAlreadyOwned) as error:
             return TaskAdmissionResult(
                 TaskAdmissionStatus.STALE, task_id,
                 reason=str(error),
