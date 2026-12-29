@@ -93,6 +93,10 @@ class PlaywrightBrowserProvider:
         }, sort_keys=True, separators=(",", ":"))
         self.provider_config_digest = sha256(manifest.encode("utf-8")).hexdigest()
         self._lock = RLock()
+        # Resource identity is scoped to this provider process incarnation. A
+        # restarted provider must never inherit a prior process resource lease,
+        # even if a caller supplies the same BrowserSessionId again.
+        self._runtime_id = BrowserSessionId.new()
         self._playwright = None
         self._browser = None
         self._sessions: dict[str, _BrowserSession] = {}
@@ -127,7 +131,7 @@ class PlaywrightBrowserProvider:
                 session_id=session_id,
                 tab_id=tab_id,
                 execution_session_id=execution_session_id,
-                resource_id=ResourceId("playwright-browser:" + str(session_id)),
+                resource_id=ResourceId("playwright-browser:" + str(self._runtime_id) + ":" + str(session_id)),
                 context=context,
                 page=page,
                 state=BrowserSessionState(session_id, tab_id),
