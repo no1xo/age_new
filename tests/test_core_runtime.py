@@ -18,7 +18,7 @@ from age_new.domain import (
     TabId,
     WorkflowId,
 )
-from age_new.domain.ids import WorkspaceId
+from age_new.domain.ids import LeaseId, WorkspaceId
 from age_new.persistence import OutboxDispatcher, SQLiteDatabase
 from age_new.fair_scheduler import FairTaskScheduler
 from age_new.task_assignment import TaskAssignmentService
@@ -386,7 +386,18 @@ class CoreRuntimeTests(unittest.TestCase):
                         policy_decision_ref="policy:core-runtime-e2e",
                         resource_reservation_ref="resource:core-runtime-e2e",
                         evaluated_at=evaluated_at,
-                        expires_at=evaluated_at + timedelta(minutes=2),
+                        expires_at=evaluated_at + timedelta(seconds=30),
+                    )
+
+                def renew(self, evidence, *, expires_at):
+                    return TaskAdmissionEvidence(
+                        task_id=evidence.task_id,
+                        workspace_id=evidence.workspace_id,
+                        task_version=evidence.task_version,
+                        policy_decision_ref=evidence.policy_decision_ref,
+                        resource_reservation_ref="resource:core-runtime-e2e:renewed",
+                        evaluated_at=datetime.now(timezone.utc),
+                        expires_at=expires_at,
                     )
 
                 def release(self, evidence):
@@ -437,6 +448,22 @@ class CoreRuntimeTests(unittest.TestCase):
 
                 started = execution.start(task_id, lease.lease_id, lease.fencing_token)
                 self.assertEqual(started.task.state, TaskState.RUNNING)
+                with self.assertRaises(Exception):
+                    runtime.heartbeat_task_and_renew_admission(
+                        lease.lease_id, lease.fencing_token + 1,
+                        admission.admission_evidence,
+                        task_lease_ttl_seconds=90,
+                        admission_expires_at=admission.admission_evidence.expires_at + timedelta(seconds=15),
+                    )
+                renewed_lease, renewed_evidence = runtime.heartbeat_task_and_renew_admission(
+                    lease.lease_id, lease.fencing_token,
+                    admission.admission_evidence,
+                    task_lease_ttl_seconds=90,
+                    admission_expires_at=admission.admission_evidence.expires_at + timedelta(seconds=15),
+                )
+                self.assertEqual(renewed_lease.lease.fencing_token, lease.fencing_token)
+                self.assertGreater(renewed_lease.lease.expires_at, lease.expires_at)
+                self.assertLessEqual(renewed_evidence.expires_at, renewed_lease.lease.expires_at)
                 running_dispatch = runtime.dispatch_once()
                 self.assertEqual((running_dispatch.claimed, running_dispatch.delivered), (1, 1))
                 self.assertEqual(gate.released, [])
@@ -455,7 +482,7 @@ class CoreRuntimeTests(unittest.TestCase):
                 self.assertGreaterEqual(terminal_dispatch.delivered, 1)
                 self.assertEqual(terminal_dispatch.claimed, terminal_dispatch.delivered)
                 self.assertEqual(terminal_dispatch.deferred, 0)
-                self.assertEqual(gate.released, [admission.admission_evidence])
+                self.assertEqual(gate.released, [renewed_evidence])
 
                 with database.transaction() as unit:
                     durable = unit.get_task(task_id)
