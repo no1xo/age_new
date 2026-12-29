@@ -472,10 +472,19 @@ class TaskAdmissionCoordinator:
             or evidence.workspace_id != task_record.task.contract.workspace_id
             or evidence.task_version != task_record.version
         ):
-            try:
-                self.admission_gate.release(evidence)
-            except Exception as release_error:
-                raise TaskAdmissionError("admission evidence was invalid and reservation release failed") from release_error
+            # A gate may return malformed or foreign-scope evidence. Only release
+            # reservations that are demonstrably scoped to the Task being admitted;
+            # passing foreign evidence to a trusted host adapter could revoke an
+            # unrelated Task/workspace reservation.
+            same_scope = (
+                evidence.task_id == task_id
+                and evidence.workspace_id == task_record.task.contract.workspace_id
+            )
+            if same_scope:
+                try:
+                    self.admission_gate.release(evidence)
+                except Exception as release_error:
+                    raise TaskAdmissionError("admission evidence was invalid and reservation release failed") from release_error
             raise TaskAdmissionError("admission gate returned evidence for a different or stale Task")
 
         remaining_seconds = (evidence.expires_at - datetime.now(timezone.utc)).total_seconds() - 1.0
