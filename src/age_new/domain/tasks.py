@@ -36,6 +36,15 @@ class TaskState(StrEnum):
     TIMED_OUT = "TimedOut"
 
 
+class TaskPriority(StrEnum):
+    """Durable scheduling priority; it never grants execution authority."""
+
+    CRITICAL = "critical"
+    HIGH = "high"
+    NORMAL = "normal"
+    BACKGROUND = "background"
+
+
 class VerificationStatus(StrEnum):
     NOT_STARTED = "not_started"
     PENDING = "pending"
@@ -143,11 +152,14 @@ class TaskContract:
     permissions: tuple[str, ...] = ()
     deadline: datetime | None = None
     resource_budget: Mapping[str, int | float] = field(default_factory=dict)
+    required_capabilities: tuple[str, ...] = ()
+    priority: TaskPriority = TaskPriority.NORMAL
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "acceptance_criteria", tuple(self.acceptance_criteria))
         object.__setattr__(self, "non_goals", tuple(self.non_goals))
         object.__setattr__(self, "permissions", tuple(self.permissions))
+        object.__setattr__(self, "required_capabilities", tuple(self.required_capabilities))
         if any(
             not isinstance(item, AcceptanceCriterion)
             for item in self.acceptance_criteria
@@ -168,9 +180,13 @@ class TaskContract:
             raise ValueError("goal and scope must be non-empty strings")
         if any(
             not isinstance(item, str) or not item.strip()
-            for item in (*self.non_goals, *self.permissions)
+            for item in (*self.non_goals, *self.permissions, *self.required_capabilities)
         ):
-            raise ValueError("non_goals and permissions must contain non-empty strings")
+            raise ValueError("non_goals, permissions, and required_capabilities must contain non-empty strings")
+        if len(self.required_capabilities) != len(set(self.required_capabilities)):
+            raise ValueError("required_capabilities must be unique")
+        if not isinstance(self.priority, TaskPriority):
+            raise TypeError("priority must be TaskPriority")
         if not self.acceptance_criteria:
             raise ValueError("at least one acceptance criterion is required")
         criterion_ids = [item.criterion_id for item in self.acceptance_criteria]
