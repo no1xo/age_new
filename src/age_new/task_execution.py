@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Callable
 
@@ -142,20 +143,7 @@ class TaskExecutionService:
             raise TypeError("request must be InferenceRequest")
         if not callable(context_resolver):
             raise TypeError("context_resolver must be callable")
-        self._validate_running_task(task_id, lease_id, fencing_token)
-
-        def execute_bound_tool(proposal, context, idempotency_key):
-            if (
-                context.task_lease_id != lease_id
-                or context.task_fencing_token != fencing_token
-            ):
-                raise TaskExecutionNotAdmissible(
-                    "model tool context does not belong to the active Task lease"
-                )
-            return self.execute_tool(
-                proposal, context, idempotency_key=idempotency_key,
-            )
-
+        execution_binding = self.bind(task_id, lease_id, fencing_token)
         return coordinator.run(
             dispatcher,
             request,
@@ -163,8 +151,17 @@ class TaskExecutionService:
             token_counter,
             context_resolver,
             request_ref_factory=request_ref_factory,
-            tool_execution=execute_bound_tool,
+            execution_binding=execution_binding,
         )
+
+    def bind(
+        self,
+        task_id: TaskId,
+        lease_id: LeaseId,
+        fencing_token: int,
+    ) -> "TaskExecutionBinding":
+        """Create a non-generic tool boundary bound to one active Task lease."""
+        return TaskExecutionBinding(self, task_id, lease_id, fencing_token)
 
     def _validate_running_task(
         self,
@@ -197,10 +194,11 @@ class TaskExecutionService:
         """Delegate one proposal only when its trusted lease owns a RUNNING Task."""
         if not isinstance(context, ToolExecutionContext):
             raise TypeError("context must be ToolExecutionContext")
-        lease_record = self._validate_running_task(
-            self.task_lease_manager.validate(
-                context.task_lease_id, context.task_fencing_token,
-            ).lease.task_id,
+        lease_record = self.task_lease_manager.validate(
+            context.task_lease_id, context.task_fencing_token,
+        )
+        self._validate_running_task(
+            lease_record.lease.task_id,
             context.task_lease_id,
             context.task_fencing_token,
         )
@@ -285,3 +283,43 @@ class TaskExecutionService:
                 lease_now=now,
                 outbox_destinations=(TaskSupervisorTransport.DESTINATION,),
             )
+
+
+@dataclass(frozen=True, slots=True)
+class TaskExecutionBinding:
+    """Immutable model-tool delegation bound to one Task lease and ToolExecutor."""
+
+    _service: TaskExecutionService = field(repr=False, compare=False)
+    task_id: TaskId
+    lease_id: LeaseId
+    fencing_token: int
+
+    def __post_init__(self) -> None:
+        if not isinstance(self._service, TaskExecutionService):
+            raise TypeError("service must be TaskExecutionService")
+        self._service._validate_running_task(
+            self.task_id, self.lease_id, self.fencing_token,
+        )
+
+    @property
+    def tool_executor(self) -> ToolExecutor:
+        return self._service.tool_executor
+
+    def execute_tool(
+        self,
+        proposal: ToolCallProposal,
+        context: ToolExecutionContext,
+        idempotency_key: str,
+    ) -> ToolExecutionResult:
+        if not isinstance(context, ToolExecutionContext):
+            raise TypeError("context must be ToolExecutionContext")
+        if (
+            context.task_lease_id != self.lease_id
+            or context.task_fencing_token != self.fencing_token
+        ):
+            raise TaskExecutionNotAdmissible(
+                "model tool context does not belong to the bound Task lease"
+            )
+        return self._service.execute_tool(
+            proposal, context, idempotency_key=idempotency_key,
+        )

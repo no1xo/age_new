@@ -1,10 +1,12 @@
 """Focused tests for the explicit Task execution lifecycle service."""
 import tempfile
+from dataclasses import FrozenInstanceError
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
 
 from age_new.agent_runtime import AgentRuntime
+from age_new.domain.ids import LeaseId
 from age_new.domain import (
     AcceptanceCriterion, ConversationId, CriterionVerification, DomainEvent,
     ExecutionSessionId, AttemptId, Task, TaskContract, TaskId, TaskState,
@@ -16,6 +18,9 @@ from age_new.task_execution import (
     TaskExecutionNotAdmissible, TaskExecutionService,
 )
 from age_new.task_leases import TaskLeaseManager
+from age_new.policy_runtime import PolicyPrincipal
+from age_new.tool_executor import ToolExecutionContext
+from age_new.model_registry import ToolCallProposal
 from age_new.task_supervisor import TaskSupervisor, TaskSupervisorTransport
 
 
@@ -118,6 +123,28 @@ class TaskExecutionServiceTests(unittest.TestCase):
     def test_stale_fencing_token_cannot_start_task(self):
         with self.assertRaises(ValueError):
             self.service.start(self.task_id, self.lease_id, self.fencing_token + 1)
+
+    def test_task_execution_binding_rejects_context_from_another_lease(self):
+        self.service.start(self.task_id, self.lease_id, self.fencing_token)
+        binding = self.service.bind(self.task_id, self.lease_id, self.fencing_token)
+        wrong_context = ToolExecutionContext(
+            principal=PolicyPrincipal(
+                principal_id="wrong-lease-principal",
+                workspace_id=str(self.workspace_id),
+                capabilities=frozenset({"workspace.file.write"}),
+                resource_scopes=frozenset(),
+            ),
+            task_lease_id=LeaseId.new(),
+            task_fencing_token=self.fencing_token,
+        )
+        proposal = ToolCallProposal(
+            "wrong-lease-call", "workspace_file_write_v1", '{"path":"x","content":"y"}',
+        )
+        with self.assertRaisesRegex(TaskExecutionNotAdmissible, "bound Task lease"):
+            binding.execute_tool(proposal, wrong_context, "wrong-lease-idempotency")
+        with self.assertRaises(FrozenInstanceError):
+            binding.lease_id = LeaseId.new()
+        self.assertEqual(self.tool_executor.calls, [])
 
     def test_completion_requires_independent_mandatory_verification(self):
         self.service.start(self.task_id, self.lease_id, self.fencing_token)
