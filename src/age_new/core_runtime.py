@@ -49,8 +49,8 @@ class CoreRuntimeConfig:
             or self.task_queue_aging_interval_seconds <= 0
         ):
             raise ValueError("task_queue_aging_interval_seconds must be finite and positive")
-        if isinstance(self.task_lease_ttl_seconds, bool) or not isinstance(self.task_lease_ttl_seconds, int) or self.task_lease_ttl_seconds < 1:
-            raise ValueError("task_lease_ttl_seconds must be a positive integer")
+        if isinstance(self.task_lease_ttl_seconds, bool) or not isinstance(self.task_lease_ttl_seconds, int) or not 1 <= self.task_lease_ttl_seconds <= 3600:
+            raise ValueError("task_lease_ttl_seconds must be an integer between 1 and 3600")
 
     @classmethod
     def from_environment(
