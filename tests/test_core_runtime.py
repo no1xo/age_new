@@ -133,6 +133,8 @@ class CoreRuntimeTests(unittest.TestCase):
             self.assertIsInstance(services.task_scheduler, FairTaskScheduler)
             self.assertIsInstance(services.outbox_dispatcher, OutboxDispatcher)
             self.assertIs(services.outbox_dispatcher.database, database)
+            with self.assertRaisesRegex(RuntimeError, "explicitly configured"):
+                runtime.admit_once()
             self.assertIs(observed["runtime_services"], services)
             runtime.close()
             with self.assertRaisesRegex(RuntimeError, "unavailable"):
