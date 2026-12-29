@@ -102,6 +102,7 @@ class TaskAdmissionCoordinatorTests(unittest.TestCase):
         *,
         capabilities=("browser.read",),
         priority=TaskPriority.NORMAL,
+        workflow_id=None,
     ):
         task = Task(
             TaskContract(
@@ -115,7 +116,7 @@ class TaskAdmissionCoordinatorTests(unittest.TestCase):
                 required_capabilities=capabilities,
                 priority=priority,
             ),
-            workflow_id=self.workflow_id,
+            workflow_id=self.workflow_id if workflow_id is None else workflow_id,
             created_at=self.now,
             updated_at=self.now,
         )
@@ -267,6 +268,31 @@ class TaskAdmissionCoordinatorTests(unittest.TestCase):
         self.assertEqual(stored.task.state, TaskState.READY)
         self.assertIsNone(stored.task.assigned_agent_id)
         self.assertEqual(len(coordinator.admission_gate.released), 1)
+
+    def test_workspace_refresh_rebuilds_multiple_workflows_with_bounded_capacity(self):
+        self.create_ready_task("multi-workflow-one")
+        self.create_ready_task(
+            "multi-workflow-two",
+            workflow_id=WorkflowId("workflow-admission-other"),
+        )
+        tiny_scheduler = FairTaskScheduler(
+            max_queue_size=1,
+            aging_interval_seconds=10,
+            clock=self.clock,
+        )
+        coordinator = TaskAdmissionCoordinator(
+            self.database,
+            tiny_scheduler,
+            self.assignment,
+            FakeAdmissionGate(),
+        )
+
+        refreshed = coordinator.refresh_workspace_ready_tasks(self.workspace_id)
+
+        self.assertEqual(refreshed.ready, 2)
+        self.assertEqual(refreshed.enqueued, 1)
+        self.assertTrue(refreshed.capacity_reached)
+        self.assertEqual(len(tiny_scheduler), 1)
 
     def test_refresh_is_idempotent_and_queue_capacity_never_mutates_durable_tasks(self):
         first = self.create_ready_task("queue-one")
