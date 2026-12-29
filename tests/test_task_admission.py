@@ -47,6 +47,18 @@ class FakeAdmissionGate:
     def release(self, evidence):
         self.released.append(evidence)
 
+    def renew(self, evidence, *, expires_at):
+        renewed = TaskAdmissionEvidence(
+            task_id=evidence.task_id,
+            workspace_id=evidence.workspace_id,
+            task_version=evidence.task_version,
+            policy_decision_ref=evidence.policy_decision_ref,
+            resource_reservation_ref=f"{evidence.resource_reservation_ref}:renewed",
+            evaluated_at=datetime.now(timezone.utc),
+            expires_at=expires_at,
+        )
+        return renewed
+
     def evaluate(self, task_record):
         self.calls.append(task_record)
         if self.deny:
@@ -202,6 +214,37 @@ class TaskAdmissionCoordinatorTests(unittest.TestCase):
         self.assertEqual(admission_events[0].payload["resource_reservation_ref"], "resource-reservation:test-lease")
         coordinator.release_reservation(result.admission_evidence)
         self.assertEqual(gate.released, [result.admission_evidence])
+
+    def test_reservation_renewal_is_durable_and_terminal_release_uses_latest_evidence(self):
+        self.create_agent("renew-compatible", ("browser.read",))
+        self.create_ready_task("admission-renewal")
+        gate = FakeAdmissionGate()
+        coordinator = self.coordinator(gate)
+        coordinator.refresh_ready_tasks(self.workspace_id, self.workflow_id)
+        admitted = coordinator.admit_next()
+        self.assertEqual(admitted.status, TaskAdmissionStatus.ASSIGNED)
+
+        renewed_expiry = admitted.admission_evidence.expires_at + timedelta(minutes=2)
+        renewed = coordinator.renew_reservation(
+            admitted.admission_evidence,
+            expires_at=renewed_expiry,
+        )
+        self.assertEqual(renewed.resource_reservation_ref, "resource-reservation:test-lease:renewed")
+        with self.database.transaction() as unit:
+            events = unit.events.list_for_task(unit.connection, admitted.task_id)
+        renewal_events = [event for event in events if event.event_type == "task.admission_renewed"]
+        self.assertEqual(len(renewal_events), 1)
+        self.assertEqual(renewal_events[0].payload["resource_reservation_ref"], renewed.resource_reservation_ref)
+
+        with self.assertRaisesRegex(Exception, "stale"):
+            coordinator.renew_reservation(
+                admitted.admission_evidence,
+                expires_at=renewed_expiry + timedelta(minutes=1),
+            )
+        self.assertEqual(len(gate.released), 0)
+
+        self.assertTrue(coordinator.release_task_reservation(admitted.task_id))
+        self.assertEqual(gate.released, [renewed])
 
     def test_gate_deferral_leaves_durable_task_ready_and_unassigned(self):
         record = self.create_ready_task("admit-deferred")

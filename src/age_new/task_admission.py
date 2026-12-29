@@ -8,6 +8,7 @@ from enum import StrEnum
 import math
 from typing import Protocol
 
+from age_new.domain.events import DomainEvent
 from age_new.domain.ids import TaskId, WorkflowId, WorkspaceId
 from age_new.domain.tasks import TaskAdmissionEvidence, TaskState
 from age_new.fair_scheduler import (
@@ -43,6 +44,11 @@ class TaskAdmissionGate(Protocol):
 
     def evaluate(self, task_record: TaskRecord) -> TaskAdmissionEvidence | None:
         """Reserve both gates and return evidence; None must retain no reservation."""
+
+    def renew(
+        self, evidence: TaskAdmissionEvidence, *, expires_at: datetime,
+    ) -> TaskAdmissionEvidence:
+        """Extend an active reservation and return its replacement evidence."""
 
     def release(self, evidence: TaskAdmissionEvidence) -> None:
         """Idempotently release a reservation on deferral or non-running Task state."""
@@ -268,7 +274,7 @@ class TaskAdmissionCoordinator:
         admission_event = next(
             (
                 event for event in reversed(events)
-                if event.event_type == "task.admission_accepted"
+                if event.event_type in {"task.admission_accepted", "task.admission_renewed"}
             ),
             None,
         )
@@ -289,6 +295,120 @@ class TaskAdmissionCoordinator:
         )
         self.admission_gate.release(evidence)
         return True
+
+    def renew_reservation(
+        self,
+        evidence: TaskAdmissionEvidence,
+        *,
+        expires_at: datetime,
+    ) -> TaskAdmissionEvidence:
+        """Renew an active admission reservation and durably record its latest evidence.
+
+        The host must coordinate this explicit operation with Task-lease heartbeats.
+        No background renewal loop is started. The gate operation happens outside a
+        database transaction; after it succeeds, the durable event is appended only
+        if the Task is still assigned/running and the evidence is still current.
+        """
+        if not isinstance(evidence, TaskAdmissionEvidence):
+            raise TypeError("evidence must be TaskAdmissionEvidence")
+        if not isinstance(expires_at, datetime) or expires_at.tzinfo is None or expires_at.utcoffset() is None:
+            raise ValueError("expires_at must be a timezone-aware datetime")
+        expires_at = expires_at.astimezone(timezone.utc)
+        now = datetime.now(timezone.utc)
+        if expires_at <= max(now, evidence.expires_at):
+            raise ValueError("renewed expiry must extend the current unexpired reservation")
+        renew = getattr(self.admission_gate, "renew", None)
+        if not callable(renew):
+            raise TaskAdmissionError("configured admission gate does not support reservation renewal")
+
+        with self.database.transaction() as unit_of_work:
+            task_record = unit_of_work.get_task(evidence.task_id)
+            events = unit_of_work.events.list_for_task(
+                unit_of_work.connection, evidence.task_id,
+            )
+        if task_record is None or task_record.task.state not in {
+            TaskState.ASSIGNED, TaskState.RUNNING,
+        }:
+            raise TaskAdmissionError("only an assigned or running Task can renew admission")
+        latest_event = next((
+            event for event in reversed(events)
+            if event.event_type in {"task.admission_accepted", "task.admission_renewed"}
+        ), None)
+        if latest_event is None:
+            raise TaskAdmissionError("Task has no durable admission reservation")
+        payload = latest_event.payload
+        current_evidence = TaskAdmissionEvidence(
+            task_id=evidence.task_id,
+            workspace_id=latest_event.workspace_id,
+            task_version=payload["task_version"],
+            policy_decision_ref=payload["policy_decision_ref"],
+            resource_reservation_ref=payload["resource_reservation_ref"],
+            evaluated_at=(
+                datetime.fromisoformat(payload["evaluated_at"])
+                if "evaluated_at" in payload else latest_event.timestamp
+            ),
+            expires_at=datetime.fromisoformat(payload["expires_at"]),
+        )
+        if current_evidence != evidence:
+            raise TaskAdmissionError("admission evidence is stale; a newer reservation is already recorded")
+
+        renewed = renew(evidence, expires_at=expires_at)
+        if not isinstance(renewed, TaskAdmissionEvidence):
+            raise TaskAdmissionError("admission gate renewal must return TaskAdmissionEvidence")
+        if (
+            renewed.task_id != evidence.task_id
+            or renewed.workspace_id != evidence.workspace_id
+            or renewed.task_version != evidence.task_version
+            or renewed.expires_at < expires_at
+            or renewed.expires_at <= evidence.expires_at
+            or renewed.evaluated_at < evidence.evaluated_at
+        ):
+            try:
+                self.admission_gate.release(renewed)
+            except Exception as release_error:
+                raise TaskAdmissionError("invalid renewed evidence and reservation cleanup failed") from release_error
+            raise TaskAdmissionError("admission gate returned invalid or non-extending renewal evidence")
+
+        try:
+            with self.database.transaction() as unit_of_work:
+                current_task = unit_of_work.get_task(evidence.task_id)
+                current_events = unit_of_work.events.list_for_task(
+                    unit_of_work.connection, evidence.task_id,
+                )
+                latest = next((
+                    event for event in reversed(current_events)
+                    if event.event_type in {"task.admission_accepted", "task.admission_renewed"}
+                ), None)
+                if (
+                    current_task is None
+                    or current_task.task.state not in {TaskState.ASSIGNED, TaskState.RUNNING}
+                    or latest is None
+                    or latest.payload.get("resource_reservation_ref") != evidence.resource_reservation_ref
+                ):
+                    raise TaskAdmissionError("Task or admission reservation changed during renewal")
+                event = DomainEvent.now(
+                    event_type="task.admission_renewed",
+                    sequence=unit_of_work.next_task_event_sequence(evidence.task_id),
+                    payload={
+                        "task_version": renewed.task_version,
+                        "policy_decision_ref": renewed.policy_decision_ref,
+                        "resource_reservation_ref": renewed.resource_reservation_ref,
+                        "evaluated_at": renewed.evaluated_at.isoformat(),
+                        "expires_at": renewed.expires_at.isoformat(),
+                    },
+                    workspace_id=renewed.workspace_id,
+                    task_id=evidence.task_id,
+                )
+                unit_of_work.append_event(event)
+        except Exception as error:
+            try:
+                self.admission_gate.release(renewed)
+            except Exception as release_error:
+                raise TaskAdmissionError("renewal persistence failed and reservation cleanup failed") from release_error
+            if isinstance(error, TaskAdmissionError):
+                raise
+            raise TaskAdmissionError("renewed reservation could not be durably recorded") from error
+        return renewed
 
     def release_reservation(self, evidence: TaskAdmissionEvidence) -> None:
         """Release a successful Task's admission reservation after its lifecycle ends."""
