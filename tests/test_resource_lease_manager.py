@@ -1,6 +1,7 @@
 import tempfile
 import threading
 import unittest
+from contextlib import contextmanager
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -42,7 +43,23 @@ class ResourceLeaseManagerTests(unittest.TestCase):
     def tearDown(self):
         self.temp_dir.cleanup()
 
-    def assigned_task(self, suffix, *, workspace_id=None):
+    @contextmanager
+    def advance_clock_after_transaction_lock(self, seconds):
+        original = self.database.transaction
+
+        @contextmanager
+        def delayed_transaction():
+            with original() as unit_of_work:
+                self.now += timedelta(seconds=seconds)
+                yield unit_of_work
+
+        self.database.transaction = delayed_transaction
+        try:
+            yield
+        finally:
+            self.database.transaction = original
+
+    def assigned_task(self, suffix, *, workspace_id=None, deadline=None):
         workspace = workspace_id or self.workspace_id
         agent = self.agent_runtime.ensure_primary_agent(
             workspace, TabId(f"tab-{suffix}"), ConversationId(f"conversation-{suffix}"),
@@ -54,6 +71,7 @@ class ResourceLeaseManagerTests(unittest.TestCase):
                 workspace_id=workspace,
                 goal=f"Resource lease task {suffix}",
                 scope="Shared/exclusive resource arbitration tests",
+                deadline=deadline,
                 acceptance_criteria=(
                     AcceptanceCriterion("required", "Task completes", ("test",)),
                 ),
@@ -104,6 +122,20 @@ class ResourceLeaseManagerTests(unittest.TestCase):
             request,
             ttl_seconds=ttl,
         )
+
+    def test_resource_acquisition_rechecks_task_deadline_after_writer_lock_wait(self):
+        assignment = self.assigned_task(
+            "deadline-lock-wait", deadline=self.now + timedelta(seconds=2),
+        )
+        request = self.request("deadline-resource", ResourceAccessMode.EXCLUSIVE)
+        with self.advance_clock_after_transaction_lock(3):
+            with self.assertRaisesRegex(ValueError, "Task deadline has expired"):
+                self.acquire(assignment, request)
+        with self.database.transaction() as unit_of_work:
+            leases = unit_of_work.active_resource_leases_for_task(
+                assignment.task.task.contract.task_id,
+            )
+        self.assertEqual(leases, ())
 
     def test_chromium_browser_resource_is_exclusive_across_age_work_and_cua(self):
         age_work_task = self.assigned_task("age-work-chromium")
