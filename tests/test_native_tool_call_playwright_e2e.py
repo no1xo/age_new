@@ -32,13 +32,14 @@ from age_new.model_registry import (
     ToolCallProposal,
 )
 from age_new.native_tool_calls import NativeToolCallCoordinator
-from age_new.persistence import RecoveryDisposition, RecoveryPlanner, SQLiteDatabase
+from age_new.persistence import OutboxDispatcher, RecoveryDisposition, RecoveryPlanner, SQLiteDatabase
 from age_new.policy_runtime import PolicyDenied, PolicyPrincipal, PolicyRules, PolicyRuntime
 from age_new.playwright_browser_provider import PlaywrightBrowserProvider
 from age_new.resource_lease_manager import ResourceLeaseManager, ResourceLeaseRequest
 from age_new.task_assignment import TaskAssignmentService
 from age_new.task_leases import TaskLeaseManager
-from age_new.task_supervisor import TaskSupervisor
+from age_new.task_supervisor import TaskSupervisor, TaskSupervisorTransport
+from age_new.task_execution import TaskExecutionService
 from age_new.task_cancellation import TaskCancellationRegistry
 from age_new.token_usage import TokenUsageRecord, TokenUsageSource
 from age_new.tool_executor import ToolExecutionContext, ToolExecutionError, ToolExecutor
@@ -190,10 +191,14 @@ class NativeToolCallPlaywrightE2ETests(unittest.TestCase):
                     resource_lease_id=resource.lease.lease_id,
                     resource_fencing_token=resource.lease.fencing_token,
                 )
+                task_lease_manager = TaskLeaseManager(database)
                 executor = ToolExecutor(
-                    snapshot, policy, TaskLeaseManager(database), resource_manager,
+                    snapshot, policy, task_lease_manager, resource_manager,
                     database,
                     LocalFilesystemArtifactStorage(root / "artifacts", max_bytes=2_000_000),
+                )
+                task_execution = TaskExecutionService(
+                    database, task_lease_manager, executor,
                 )
 
                 model_id = ModelId("native-playwright-model")
@@ -292,8 +297,9 @@ class NativeToolCallPlaywrightE2ETests(unittest.TestCase):
                     executor, ContextCompiler(), max_calls_per_response=1,
                     max_rounds=2, max_total_calls=2,
                 )
-                run = coordinator.run(
-                    dispatcher, request, compilation_request, counter,
+                run = task_execution.run_model_turn(
+                    task_id, task_lease.lease_id, task_lease.fencing_token,
+                    coordinator, dispatcher, request, compilation_request, counter,
                     lambda _proposal: execution_context,
                     request_ref_factory=lambda _previous, index: f"native-playwright-followup-{index}",
                 )
@@ -328,32 +334,15 @@ class NativeToolCallPlaywrightE2ETests(unittest.TestCase):
                     "independent-playwright-verifier",
                     datetime.now(timezone.utc),
                 )
-                finished_at = datetime.now(timezone.utc)
+                task_execution.complete(
+                    task_id, task_lease.lease_id, task_lease.fencing_token,
+                    (verification,),
+                )
                 with database.transaction() as unit:
-                    current = unit.get_task(task_id)
-                    verified = current.task.with_verification(verification)
-                    verified = verified.reconcile_side_effects()
-                    succeeded = verified.transition(TaskState.SUCCEEDED, at=finished_at)
-                    succeeded_event = DomainEvent.now(
-                        event_type="task.state_changed",
-                        sequence=unit.next_task_event_sequence(task_id),
-                        payload={
-                            "state": succeeded.state.value,
-                            "verification_status": succeeded.verification_status.value,
-                            "side_effects_reconciled": succeeded.side_effects_reconciled,
-                        },
-                        workspace_id=workspace_id,
-                        task_id=task_id,
-                        agent_id=agent.agent.contract.agent_id,
-                        execution_session_id=execution_id,
-                    )
-                    unit.update_task(
-                        succeeded,
-                        succeeded_event,
-                        expected_version=current.version,
-                        lease_id=task_lease.lease_id,
-                        fencing_token=task_lease.fencing_token,
-                        lease_now=finished_at,
+                    succeeded_event = next(
+                        event for event in unit.events.list_for_task(unit.connection, task_id)
+                        if event.event_type == "task.state_changed"
+                        and event.payload.get("state") == TaskState.SUCCEEDED.value
                     )
 
                 # The terminal Task transition has already revoked the Task lease
@@ -366,6 +355,12 @@ class NativeToolCallPlaywrightE2ETests(unittest.TestCase):
                 # Supervisor consumes the durable terminal event and reconciles
                 # the ACTIVE Agent to DORMANT; duplicate delivery is idempotent.
                 supervisor = TaskSupervisor(database)
+                transport = TaskSupervisorTransport(supervisor)
+                dispatcher = OutboxDispatcher(
+                    database, transport, worker_id="native-playwright-e2e",
+                )
+                delivery = dispatcher.dispatch_once()
+                self.assertGreaterEqual(delivery.delivered, 1)
                 terminal = supervisor.handle_event(succeeded_event.event_id)
                 duplicate = supervisor.handle_event(succeeded_event.event_id)
                 self.assertEqual(terminal.decision.action.value, "terminal")

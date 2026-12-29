@@ -5,6 +5,8 @@ from collections.abc import Iterable
 from datetime import datetime, timezone
 from typing import Callable
 
+from age_new.context_compiler import ContextCompilationRequest, TokenCounter
+
 from age_new.domain.events import DomainEvent
 from age_new.domain.ids import LeaseId, TaskId
 from age_new.domain.tasks import CriterionVerification, TaskState
@@ -17,7 +19,8 @@ from age_new.tool_executor import (
     ToolExecutionResult,
     ToolExecutor,
 )
-from age_new.model_registry import ToolCallProposal
+from age_new.model_registry import InferenceDispatcher, InferenceRequest, ToolCallProposal
+from age_new.native_tool_calls import NativeToolCallCoordinator, NativeToolCallRunResult
 
 
 class TaskExecutionError(RuntimeError):
@@ -114,6 +117,76 @@ class TaskExecutionService:
                 lease_now=now,
             )
 
+    def run_model_turn(
+        self,
+        task_id: TaskId,
+        lease_id: LeaseId,
+        fencing_token: int,
+        coordinator: NativeToolCallCoordinator,
+        dispatcher: InferenceDispatcher,
+        request: InferenceRequest,
+        compilation_request: ContextCompilationRequest,
+        token_counter: TokenCounter,
+        context_resolver: Callable[[object], ToolExecutionContext],
+        *,
+        request_ref_factory: Callable[[str, int], str] | None = None,
+    ) -> NativeToolCallRunResult:
+        """Run bounded model/tool rounds for this RUNNING Task through this service."""
+        if not isinstance(coordinator, NativeToolCallCoordinator):
+            raise TypeError("coordinator must be NativeToolCallCoordinator")
+        if coordinator.executor is not self.tool_executor:
+            raise ValueError("coordinator and Task execution service must share one ToolExecutor")
+        if not isinstance(dispatcher, InferenceDispatcher):
+            raise TypeError("dispatcher must be InferenceDispatcher")
+        if not isinstance(request, InferenceRequest):
+            raise TypeError("request must be InferenceRequest")
+        if not callable(context_resolver):
+            raise TypeError("context_resolver must be callable")
+        self._validate_running_task(task_id, lease_id, fencing_token)
+
+        def execute_bound_tool(proposal, context, idempotency_key):
+            if (
+                context.task_lease_id != lease_id
+                or context.task_fencing_token != fencing_token
+            ):
+                raise TaskExecutionNotAdmissible(
+                    "model tool context does not belong to the active Task lease"
+                )
+            return self.execute_tool(
+                proposal, context, idempotency_key=idempotency_key,
+            )
+
+        return coordinator.run(
+            dispatcher,
+            request,
+            compilation_request,
+            token_counter,
+            context_resolver,
+            request_ref_factory=request_ref_factory,
+            tool_execution=execute_bound_tool,
+        )
+
+    def _validate_running_task(
+        self,
+        task_id: TaskId,
+        lease_id: LeaseId,
+        fencing_token: int,
+    ):
+        lease_record = self.task_lease_manager.validate(lease_id, fencing_token)
+        if lease_record.lease.task_id != task_id:
+            raise TaskExecutionNotAdmissible("execution lease does not belong to this Task")
+        with self.database.transaction() as unit:
+            current = unit.get_task(task_id)
+            if current is None or current.task.state is not TaskState.RUNNING:
+                raise TaskExecutionNotAdmissible("tool execution requires a RUNNING Task")
+            if (
+                current.task.assigned_agent_id != lease_record.lease.agent_id
+                or current.task.attempt_id != lease_record.lease.attempt_id
+                or current.task.execution_session_id != lease_record.lease.execution_session_id
+            ):
+                raise TaskExecutionNotAdmissible("execution lease does not own the active Task attempt")
+        return lease_record
+
     def execute_tool(
         self,
         proposal: ToolCallProposal,
@@ -124,19 +197,13 @@ class TaskExecutionService:
         """Delegate one proposal only when its trusted lease owns a RUNNING Task."""
         if not isinstance(context, ToolExecutionContext):
             raise TypeError("context must be ToolExecutionContext")
-        lease_record = self.task_lease_manager.validate(
-            context.task_lease_id, context.task_fencing_token,
+        lease_record = self._validate_running_task(
+            self.task_lease_manager.validate(
+                context.task_lease_id, context.task_fencing_token,
+            ).lease.task_id,
+            context.task_lease_id,
+            context.task_fencing_token,
         )
-        with self.database.transaction() as unit:
-            current = unit.get_task(lease_record.lease.task_id)
-            if current is None or current.task.state is not TaskState.RUNNING:
-                raise TaskExecutionNotAdmissible("tool execution requires a RUNNING Task")
-            if (
-                current.task.assigned_agent_id != lease_record.lease.agent_id
-                or current.task.attempt_id != lease_record.lease.attempt_id
-                or current.task.execution_session_id != lease_record.lease.execution_session_id
-            ):
-                raise TaskExecutionNotAdmissible("execution lease does not own the active Task attempt")
         return self.tool_executor.execute(
             proposal, context, idempotency_key=idempotency_key,
         )

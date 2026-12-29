@@ -20,6 +20,7 @@ from age_new.model_registry import (
     ToolCallResult,
     ToolCallResultStatus,
     ToolCallRound,
+    ToolCallProposal,
     inference_context_sha256,
 )
 from age_new.persistence.operation_journal import OperationStatus
@@ -30,6 +31,9 @@ from age_new.tool_executor import (
 
 class NativeToolCallLimitExceeded(RuntimeError):
     """The bounded native tool-call loop reached its round or call ceiling."""
+
+
+ToolExecutionCallback = Callable[[ToolCallProposal, ToolExecutionContext, str], ToolExecutionResult]
 
 
 @dataclass(frozen=True, slots=True)
@@ -82,15 +86,18 @@ class NativeToolCallCoordinator:
         context_resolver: Callable[[object], ToolExecutionContext],
         *,
         request_ref_factory: Callable[[str, int], str] | None = None,
+        tool_execution: ToolExecutionCallback | None = None,
     ) -> NativeToolCallRunResult:
         """Run a bounded dispatch/execute/follow-up loop until a final model response."""
         if not isinstance(dispatcher, InferenceDispatcher):
             raise TypeError("dispatcher must be InferenceDispatcher")
+        if tool_execution is not None and not callable(tool_execution):
+            raise TypeError("tool_execution must be callable")
         current = request
         completed_rounds: list[ToolCallRound] = []
         for round_index in range(self.max_rounds + 1):
             response, completed_round = self.dispatch_and_execute(
-                dispatcher, current, context_resolver,
+                dispatcher, current, context_resolver, tool_execution=tool_execution,
             )
             if completed_round is None:
                 return NativeToolCallRunResult(
@@ -118,18 +125,26 @@ class NativeToolCallCoordinator:
         dispatcher: InferenceDispatcher,
         request: InferenceRequest,
         context_resolver: Callable[[object], ToolExecutionContext],
+        *,
+        tool_execution: ToolExecutionCallback | None = None,
     ) -> tuple[InferenceResponse, ToolCallRound | None]:
         """Dispatch through the canonical model/provider path, then execute its proposals."""
         if not isinstance(dispatcher, InferenceDispatcher):
             raise TypeError("dispatcher must be InferenceDispatcher")
+        if tool_execution is not None and not callable(tool_execution):
+            raise TypeError("tool_execution must be callable")
         response = dispatcher.dispatch(request)
-        return response, self.execute_response(request, response, context_resolver)
+        return response, self.execute_response(
+            request, response, context_resolver, tool_execution=tool_execution,
+        )
 
     def execute_response(
         self,
         request: InferenceRequest,
         response: InferenceResponse,
         context_resolver: Callable[[object], ToolExecutionContext],
+        *,
+        tool_execution: ToolExecutionCallback | None = None,
     ) -> ToolCallRound | None:
         """Execute only proposals from the exact inference request and registry snapshot."""
         if not isinstance(request, InferenceRequest):
@@ -138,6 +153,8 @@ class NativeToolCallCoordinator:
             raise TypeError("response must be InferenceResponse")
         if not callable(context_resolver):
             raise TypeError("context_resolver must be callable")
+        if tool_execution is not None and not callable(tool_execution):
+            raise TypeError("tool_execution must be callable")
         if response.request_ref != request.request_ref or response.model_id != request.model_id:
             raise ValueError("tool-call response does not match its inference request")
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", response.provider_request_ref):
@@ -174,10 +191,12 @@ class NativeToolCallCoordinator:
             key_material = f"{request.request_ref}:{proposal.call_id}".encode("utf-8")
             idempotency_key = "native-tool:" + sha256(key_material).hexdigest()
             try:
-                result: ToolExecutionResult = self.executor.execute(
-                    proposal,
-                    context,
-                    idempotency_key=idempotency_key,
+                result: ToolExecutionResult = (
+                    tool_execution(proposal, context, idempotency_key)
+                    if tool_execution is not None
+                    else self.executor.execute(
+                        proposal, context, idempotency_key=idempotency_key,
+                    )
                 )
             except ToolExecutionError as error:
                 if error.status is not OperationStatus.FAILED:
