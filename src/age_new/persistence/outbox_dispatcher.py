@@ -49,10 +49,10 @@ class OutboxDispatcher:
         ):
             raise ValueError("retry delays must be positive and max >= base")
         if destinations is not None:
-            if isinstance(destinations, str) or any(
-                not isinstance(item, str) or not item.strip()
-                for item in destinations
-            ):
+            if isinstance(destinations, str):
+                raise TypeError("destinations must be a sequence of strings or None")
+            destinations = tuple(destinations)
+            if any(not isinstance(item, str) or not item.strip() for item in destinations):
                 raise ValueError("destinations must contain non-empty strings")
             if len(destinations) != len(set(destinations)):
                 raise ValueError("destinations must be unique")
