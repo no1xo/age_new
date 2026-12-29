@@ -124,6 +124,20 @@ class TaskLeaseManagerTests(unittest.TestCase):
         self.assertEqual(renewed.lease.version, 2)
         self.assertGreater(renewed.lease.expires_at, old_expiry)
 
+    def test_heartbeat_rejects_required_expiry_before_persisting_lease_extension(self):
+        lease = self.acquire(ttl_seconds=20).lease
+        before = self.manager.validate(lease.lease_id, lease.fencing_token)
+        with self.assertRaisesRegex(ValueError, "expire before required_until"):
+            self.manager.heartbeat(
+                lease.lease_id,
+                lease.fencing_token,
+                ttl_seconds=40,
+                required_until=self.clock.now + timedelta(seconds=41),
+            )
+        after = self.manager.validate(lease.lease_id, lease.fencing_token)
+        self.assertEqual(after.lease.version, before.lease.version)
+        self.assertEqual(after.lease.expires_at, before.lease.expires_at)
+
     def test_expired_lease_is_replaced_with_higher_fencing_token(self):
         first = self.acquire(ttl_seconds=5).lease
         self.clock.advance(6)
