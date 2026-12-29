@@ -6,10 +6,10 @@
 
 ## Current verified state
 
-- Main includes PR #311, merge commit 101f60444a73fb0521d39033bf22c5c93aea6ba4. Task assignment, direct lease acquisition, and heartbeat renewal now cap lease expiry at the Task contract deadline; impossible coordinated renewal bounds are rejected before durable lease mutation.
-- PR #311 GitHub-hosted CI run 52631178125 passed 18/18 jobs. Broad Context Graph stress steps were skipped by workflow conditions.
-- Post-merge main CI run 52633867392 passed 18/18 jobs, including unit/regression, macOS Intel and Windows Playwright process termination, Linux CUA desktop, Windows Raw Input, macOS IOHID, Docker Compose, provider, MCP, and Age Work bridge validation. The broad Context Graph stress steps were skipped by workflow conditions.
-- PR #309 added the prior Task model-turn single-flight guard; PR #311 is the latest runtime correction.
+- Main includes PR #313, merge commit 51d9431a9a2ccac62126bca3cef1cbc876bb499f. Task assignment, Task/resource lease lifecycle operations, and Task execution now sample the clock after acquiring the SQLite writer lock, preventing stale pre-lock timestamps from authorizing work after deadlines or lease expiry.
+- PR #313 GitHub-hosted CI run 52635675266 passed 18/18 jobs. Broad Context Graph stress steps were skipped by workflow conditions.
+- Post-merge main CI run 52636109477 completed successfully: 18/18 jobs, including unit/regression, macOS Intel and Windows Playwright process termination, Linux CUA desktop, Windows Raw Input, macOS IOHID, provider/MCP, Docker Compose, and Age Work bridge validation. Broad Context Graph stress steps were skipped by workflow conditions.
+- PR #311 previously bounded Task lease expiry by the Task contract deadline; PR #313 is the latest runtime correction.
 - The recent admission safety work (#297–#306) includes durable reservation renewal, coordinated Task-lease heartbeat, expiry prevalidation, concurrent renewal protection, and Task/workspace-scoped compensating cleanup.
 
 ## Architecture and safety invariants
