@@ -1,6 +1,7 @@
 import unittest
 
 from age_new.domain import TaskId
+from age_new.cancellation import CancellationToken, InferenceCancelled
 from age_new.task_cancellation import (
     TaskCancelled, TaskCancellationRegistry, TaskCancellationToken,
 )
@@ -22,6 +23,17 @@ class TaskCancellationRegistryTests(unittest.TestCase):
         self.assertEqual(first.reason, "task_state_cancelled")
         with self.assertRaisesRegex(TaskCancelled, "task_state_cancelled"):
             first.raise_if_cancelled()
+
+    def test_task_token_links_caller_inference_cancellation(self):
+        upstream = CancellationToken()
+        token = self.registry.register(self.task_id, linked_token=upstream)
+        self.assertIsInstance(token, CancellationToken)
+        self.assertFalse(token.is_cancelled)
+        upstream.cancel("caller_cancelled")
+        self.assertTrue(token.is_cancelled)
+        self.assertEqual(token.reason, "caller_cancelled")
+        with self.assertRaisesRegex(InferenceCancelled, "caller_cancelled"):
+            token.raise_if_cancelled()
 
     def test_cancel_without_registered_worker_does_not_retain_task_state(self):
         self.assertFalse(self.registry.cancel(self.task_id, reason="task_state_failed"))
