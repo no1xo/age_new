@@ -121,6 +121,7 @@ class TaskExecutionService:
                 lease_id=lease_id,
                 fencing_token=fencing_token,
                 lease_now=now,
+                outbox_destinations=(TaskSupervisorTransport.DESTINATION,),
             )
 
     def run_model_turn(
