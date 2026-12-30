@@ -14,9 +14,10 @@ import unittest
 from pathlib import Path
 
 from tests.test_keycloak_oidc_policy_fixture import (
-    OIDC_AUDIENCE, OIDC_BASE_URL, _SQLiteApprovalFixture, _access_token,
-    _json_request, _principal_from_verified_token,
+    OIDC_AUDIENCE, OIDC_BASE_URL, OIDC_CLIENT_ID, _SQLiteApprovalFixture,
+    _access_token, _json_request,
 )
+from age_new.keycloak_oidc import KeycloakOIDCConfig, KeycloakOIDCPrincipalResolver
 
 from age_new.agent_runtime import AgentRuntime
 from age_new.artifacts import LocalFilesystemArtifactStorage
@@ -55,9 +56,19 @@ class TaskRuntimeVerticalSliceTests(unittest.TestCase):
                 issuer = f"{OIDC_BASE_URL}/realms/age-new-test"
                 metadata = _json_request(f"{issuer}/.well-known/openid-configuration")
                 self.assertEqual(metadata.get("issuer"), issuer)
-                oidc_principal = _principal_from_verified_token(
-                    _access_token(), issuer=issuer, audience=OIDC_AUDIENCE,
+                oidc_config = KeycloakOIDCConfig(
+                    issuer=issuer,
+                    audience=OIDC_AUDIENCE,
+                    authorized_party=OIDC_CLIENT_ID,
                     jwks_uri=metadata["jwks_uri"],
+                    role_capabilities={
+                        "browser.click": frozenset({"browser.click"}),
+                        "workspace.file.write": frozenset({"workspace.file.write"}),
+                    },
+                    workspace_claim="workspace_id",
+                )
+                oidc_principal = KeycloakOIDCPrincipalResolver(oidc_config).resolve(
+                    _access_token(),
                 )
             workspace_id = WorkspaceId(
                 oidc_principal.workspace_id if oidc_principal else "workspace-task-slice",
