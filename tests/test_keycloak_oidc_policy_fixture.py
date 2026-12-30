@@ -6,7 +6,8 @@ import hashlib, json, os, secrets, sqlite3, unittest
 from urllib.parse import urlencode
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
-from age_new.policy_runtime import PolicyActionRequest, PolicyDenied, PolicyPrincipal, PolicyRules, PolicyRuntime
+from age_new.keycloak_oidc import KeycloakOIDCConfig, KeycloakOIDCPrincipalResolver
+from age_new.policy_runtime import PolicyActionRequest, PolicyDenied, PolicyRules, PolicyRuntime
 
 OIDC_BASE_URL = os.environ.get("AGE_NEW_TEST_OIDC_URL", "").rstrip("/")
 OIDC_REALM = "age-new-test"
@@ -27,50 +28,121 @@ def _json_request(url: str, *, data: bytes | None = None, headers: dict | None =
         raise RuntimeError(f"HTTP {exc.code} from test identity provider: {detail}") from exc
 
 
+class _LoginFormParser(__import__("html.parser", fromlist=["HTMLParser"]).HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.action = None
+        self.fields = {}
+
+    def handle_starttag(self, tag, attrs):
+        values = dict(attrs)
+        if tag == "form" and self.action is None:
+            self.action = values.get("action")
+        elif tag == "input":
+            name = values.get("name")
+            if name:
+                self.fields[name] = values.get("value", "")
+
+
+class _NoRedirect(__import__("urllib.request", fromlist=["HTTPRedirectHandler"]).HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
 def _access_token() -> str:
-    body = urlencode({
-        "grant_type":"password","client_id":OIDC_CLIENT_ID,"client_secret":OIDC_CLIENT_SECRET,
-        "username":OIDC_USERNAME,"password":OIDC_PASSWORD,"scope":"openid",
-    }).encode()
-    response = _json_request(
-        f"{OIDC_BASE_URL}/realms/{OIDC_REALM}/protocol/openid-connect/token",
-        data=body, headers={"Content-Type":"application/x-www-form-urlencoded"},
+    """Obtain a real Keycloak user token using Authorization Code + PKCE S256."""
+    from http.cookiejar import CookieJar
+    from urllib.parse import parse_qs, urljoin, urlsplit
+    from urllib.request import (
+        HTTPCookieProcessor, Request, build_opener,
     )
-    token = response.get("access_token")
-    if not isinstance(token, str) or not token:
-        raise PolicyDenied("OIDC token response is invalid")
-    return token
+    import base64
 
+    metadata = _json_request(
+        f"{OIDC_BASE_URL}/realms/{OIDC_REALM}/.well-known/openid-configuration"
+    )
+    issuer = f"{OIDC_BASE_URL}/realms/{OIDC_REALM}"
+    if metadata.get("issuer") != issuer:
+        raise PolicyDenied("OIDC discovery issuer does not match configured issuer")
 
-def _principal_from_verified_token(token: str, *, issuer: str, audience: str, jwks_uri: str) -> PolicyPrincipal:
+    verifier = secrets.token_urlsafe(48)
+    challenge = base64.urlsafe_b64encode(
+        hashlib.sha256(verifier.encode("ascii")).digest()
+    ).rstrip(b"=").decode("ascii")
+    state = secrets.token_urlsafe(24)
+    nonce = secrets.token_urlsafe(24)
+    redirect_uri = "http://127.0.0.1:1/callback"
+    query = urlencode({
+        "client_id": OIDC_CLIENT_ID,
+        "redirect_uri": redirect_uri,
+        "response_type": "code",
+        "scope": "openid",
+        "state": state,
+        "nonce": nonce,
+        "code_challenge": challenge,
+        "code_challenge_method": "S256",
+    })
+    cookies = CookieJar()
+    opener = build_opener(HTTPCookieProcessor(cookies))
+    with opener.open(f"{metadata['authorization_endpoint']}?{query}", timeout=5) as response:
+        login_html = response.read().decode("utf-8", errors="replace")
+    parser = _LoginFormParser()
+    parser.feed(login_html)
+    if not parser.action or "username" not in parser.fields:
+        raise PolicyDenied("Keycloak did not return the expected login form")
+    parser.fields.update({"username": OIDC_USERNAME, "password": OIDC_PASSWORD})
+    login_url = urljoin(metadata["authorization_endpoint"], parser.action)
+    body = urlencode(parser.fields).encode("utf-8")
+    no_redirect = build_opener(HTTPCookieProcessor(cookies), _NoRedirect())
     try:
-        import jwt
-        key = jwt.PyJWKClient(jwks_uri, timeout=4).get_signing_key_from_jwt(token).key
-        claims = jwt.decode(
-            token,key,algorithms=["RS256"],audience=audience,issuer=issuer,
-            options={"require":["exp","iat","sub"]},
-        )
-        if claims.get("azp") != OIDC_CLIENT_ID:
-            raise PolicyDenied("OIDC authorized-party claim is invalid")
-        subject, workspace = claims.get("sub"), claims.get("workspace_id")
-        realm_access = claims.get("realm_access")
-        roles = realm_access.get("roles") if isinstance(realm_access,dict) else None
-        if (not isinstance(subject,str) or not subject or not isinstance(workspace,str)
-            or not workspace or not isinstance(roles,list)
-            or any(not isinstance(role,str) for role in roles)):
-            raise PolicyDenied("OIDC principal claims are incomplete")
-        capabilities = frozenset(roles).intersection(ALLOWED_TEST_CAPABILITIES)
-        if not capabilities:
-            raise PolicyDenied("OIDC principal has no allowlisted capability")
-        return PolicyPrincipal(
-            principal_id=subject,workspace_id=workspace,capabilities=frozenset(capabilities),
-            resource_scopes=frozenset({f"workspace:{workspace}"}),
-        )
-    except PolicyDenied:
-        raise
-    except Exception as exc:
-        raise PolicyDenied("OIDC token verification failed closed") from exc
+        with no_redirect.open(Request(
+            login_url, data=body,
+            headers={"Content-Type": "application/x-www-form-urlencoded"},
+        ), timeout=5) as response:
+            location = response.headers.get("Location")
+    except HTTPError as exc:
+        if exc.code not in {302, 303}:
+            raise
+        location = exc.headers.get("Location")
+    if not location:
+        raise PolicyDenied("Keycloak login did not return an authorization redirect")
+    callback = urlsplit(location)
+    callback_params = parse_qs(callback.query)
+    if callback_params.get("state", [None])[0] != state:
+        raise PolicyDenied("OIDC state validation failed")
+    code = callback_params.get("code", [None])[0]
+    if not code:
+        raise PolicyDenied("Keycloak authorization response did not contain a code")
 
+    token_body = urlencode({
+        "grant_type": "authorization_code",
+        "client_id": OIDC_CLIENT_ID,
+        "redirect_uri": redirect_uri,
+        "code": code,
+        "code_verifier": verifier,
+    }).encode("utf-8")
+    token_response = _json_request(
+        metadata["token_endpoint"],
+        data=token_body,
+        headers={"Content-Type": "application/x-www-form-urlencoded"},
+    )
+    access_token = token_response.get("access_token")
+    id_token = token_response.get("id_token")
+    if not isinstance(access_token, str) or not access_token:
+        raise PolicyDenied("Keycloak token response did not contain an access token")
+    if not isinstance(id_token, str) or not id_token:
+        raise PolicyDenied("Keycloak token response did not contain an ID token")
+
+    # Validate the OIDC nonce in the ID token as part of the real login exchange.
+    import jwt
+    signing_key = jwt.PyJWKClient(metadata["jwks_uri"], timeout=5).get_signing_key_from_jwt(id_token).key
+    id_claims = jwt.decode(
+        id_token, signing_key, algorithms=["RS256"],
+        audience=OIDC_CLIENT_ID, issuer=issuer,
+    )
+    if id_claims.get("nonce") != nonce:
+        raise PolicyDenied("OIDC nonce validation failed")
+    return access_token
 
 def _approval_action_digest(request: PolicyActionRequest) -> str:
     value = {
@@ -131,16 +203,32 @@ class KeycloakOIDCPolicyFixtureTests(unittest.TestCase):
     def setUpClass(cls):
         if not OIDC_BASE_URL:
             raise unittest.SkipTest("AGE_NEW_TEST_OIDC_URL is required; use scripts/test-keycloak-oidc-policy.sh")
-        cls.metadata=_json_request(f"{OIDC_BASE_URL}/realms/{OIDC_REALM}/.well-known/openid-configuration")
-        cls.issuer=f"{OIDC_BASE_URL}/realms/{OIDC_REALM}"
-        if cls.metadata.get("issuer")!=cls.issuer:
-            raise unittest.SkipTest("Keycloak discovery issuer does not match the test realm")
-        cls.jwks_uri=cls.metadata["jwks_uri"]
+        cls.metadata = _json_request(
+            f"{OIDC_BASE_URL}/realms/{OIDC_REALM}/.well-known/openid-configuration"
+        )
+        cls.issuer = f"{OIDC_BASE_URL}/realms/{OIDC_REALM}"
+        if cls.metadata.get("issuer") != cls.issuer:
+            raise AssertionError("Keycloak discovery issuer does not match the configured test issuer")
+        cls.jwks_uri = cls.metadata["jwks_uri"]
+        cls.oidc_config = KeycloakOIDCConfig(
+            issuer=cls.issuer,
+            audience=OIDC_AUDIENCE,
+            authorized_party=OIDC_CLIENT_ID,
+            jwks_uri=cls.jwks_uri,
+            role_capabilities={
+                "browser.click": frozenset({"browser.click"}),
+                "workspace.file.write": frozenset({"workspace.file.write"}),
+            },
+            workspace_claim="workspace_id",
+            jwks_timeout_seconds=5,
+            jwks_cache_seconds=30,
+        )
+        cls.resolver = KeycloakOIDCPrincipalResolver(cls.oidc_config)
 
     def setUp(self):
         self.now=datetime.now(timezone.utc)
-        self.principal=_principal_from_verified_token(
-            _access_token(),issuer=self.issuer,audience=OIDC_AUDIENCE,jwks_uri=self.jwks_uri)
+        self.access_token = _access_token()
+        self.principal = self.resolver.resolve(self.access_token)
         self.request=PolicyActionRequest(
             principal_id=self.principal.principal_id,workspace_id=self.principal.workspace_id,
             task_id="task-oidc-fixture",agent_id="agent-oidc-fixture",capability="browser.click",
@@ -175,25 +263,28 @@ class KeycloakOIDCPolicyFixtureTests(unittest.TestCase):
         token=_access_token()
         header,payload,signature=token.split(".")
         changed=("A" if payload[0]!="A" else "B")+payload[1:]
-        with self.assertRaisesRegex(PolicyDenied,"verification failed closed"):
-            _principal_from_verified_token(
-                f"{header}.{changed}.{signature}",issuer=self.issuer,
-                audience=OIDC_AUDIENCE,jwks_uri=self.jwks_uri)
+        with self.assertRaises(PolicyDenied):
+            self.resolver.resolve(f"{header}.{changed}.{signature}")
 
     def test_wrong_issuer_and_audience_are_rejected(self):
         token=_access_token()
-        for issuer,audience in (("http://issuer.invalid/realm",OIDC_AUDIENCE),
-                                (self.issuer,"wrong-audience")):
-            with self.subTest(issuer=issuer,audience=audience):
+        from dataclasses import replace as dataclass_replace
+        for config in (
+            dataclass_replace(self.oidc_config, issuer="https://issuer.invalid/realm"),
+            dataclass_replace(self.oidc_config, audience="wrong-audience"),
+        ):
+            with self.subTest(issuer=config.issuer, audience=config.audience):
                 with self.assertRaises(PolicyDenied):
-                    _principal_from_verified_token(
-                        token,issuer=issuer,audience=audience,jwks_uri=self.jwks_uri)
+                    KeycloakOIDCPrincipalResolver(config).resolve(token)
 
     def test_jwks_provider_outage_fails_closed(self):
         with self.assertRaisesRegex(PolicyDenied,"verification failed closed"):
-            _principal_from_verified_token(
-                _access_token(),issuer=self.issuer,audience=OIDC_AUDIENCE,
-                jwks_uri="http://127.0.0.1:1/unavailable")
+            KeycloakOIDCPrincipalResolver(
+                __import__("dataclasses").replace(
+                    self.oidc_config,
+                    jwks_uri="https://127.0.0.1:1/unavailable",
+                )
+            ).resolve(self.access_token)
 
     def test_approval_revocation_is_rechecked_before_execution(self):
         ref=self.approvals.issue(self.request)
