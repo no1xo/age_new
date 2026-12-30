@@ -130,8 +130,6 @@ class CredentialRevocationService:
             raise TypeError("revoker must provide revoke()")
         if getattr(revoker, "client_id", None) != resolver.config.authorized_party:
             raise ValueError("revocation client must match the token authorized party")
-        if getattr(revoker, "revocation_endpoint", None) != resolver.config.revocation_endpoint:
-            raise ValueError("revocation endpoint must match trusted OIDC configuration")
         if (
             resolver.config.revocation_endpoint is None
             or getattr(revoker, "revocation_endpoint", None) != resolver.config.revocation_endpoint
