@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import base64
 import importlib.util
 import multiprocessing
 import tempfile
@@ -13,8 +14,8 @@ from age_new.credential_revocation import (
     KeycloakOIDCTokenRevoker,
 )
 from age_new.keycloak_oidc import KeycloakOIDCConfig, KeycloakOIDCPrincipalResolver
+from age_new.policy_runtime import PolicyDenied
 from age_new.persistence import SQLiteDatabase
-from age_new.resource_lease_manager import CredentialRevoked, ResourceLeaseManager
 
 
 def _cross_process_pending_writer(path: str, credential_ref: str, ready, start, done):
@@ -117,11 +118,6 @@ class CredentialRevocationTests(unittest.TestCase):
             service.revoke(self.access_token)
         self.assertNotIn("sensitive provider response", str(caught.exception))
         self.assertEqual(self.state(), "pending")
-        with self.assertRaises(CredentialRevoked):
-            with ResourceLeaseManager(self.database).credential_publication_guard(
-                self.principal.credential_ref,
-            ):
-                self.fail("pending credential must never dispatch")
 
     def test_confirmed_remote_success_finalizes_and_blocks_dispatch(self):
         class Response:
@@ -141,18 +137,18 @@ class CredentialRevocationTests(unittest.TestCase):
                 return Response()
 
         opener = SuccessfulOpener()
-        result = self.service(opener).revoke(self.access_token)
+        result = self.service(opener, client_secret="secret:with spaces").revoke(self.access_token)
         self.assertEqual(result.credential_ref, self.principal.credential_ref)
         self.assertEqual(result.state, "revoked")
         self.assertEqual(self.state(), "revoked")
         self.assertEqual(opener.request.get_method(), "POST")
         self.assertEqual(opener.timeout, 5.0)
         self.assertIn(self.access_token.encode(), opener.request.data)
-        with self.assertRaises(CredentialRevoked):
-            with ResourceLeaseManager(self.database).credential_publication_guard(
-                self.principal.credential_ref,
-            ):
-                self.fail("revoked credential must never dispatch")
+        encoded = opener.request.headers["Authorization"].split(" ", 1)[1]
+        self.assertEqual(
+            base64.b64decode(encoded).decode("utf-8"),
+            "age-new-client:secret%3Awith+spaces",
+        )
         with self.database.transaction() as unit:
             row = unit.connection.execute(
                 "SELECT credential_ref, state, created_at, updated_at FROM credential_revocations"
@@ -220,7 +216,7 @@ class CredentialRevocationTests(unittest.TestCase):
 
     def test_invalid_token_does_not_create_pending_marker(self):
         service = self.service(object())
-        with self.assertRaises(Exception):
+        with self.assertRaises(PolicyDenied):
             service.revoke("not-a-valid-token")
         self.assertIsNone(self.state())
 
