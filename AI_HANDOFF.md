@@ -56,3 +56,7 @@ These are real acceptance gates, not documentation tasks that can be marked comp
 - For documentation-only changes, keep roadmap and alignment status synchronized; same-base successful runtime CI may be reused when workflows and dependencies are unchanged.
 - Update this handoff in the same documentation change whenever verified project state or next steps materially change.
 - Do not claim roadmap completion until each relevant acceptance gate has direct evidence. Large stress/benchmark suites and physical/human acceptance remain final-stage validation.
+
+## Keycloak integration evidence refinement
+
+The disposable CI Keycloak test now runs over HTTPS with a per-run self-signed certificate trusted only by the test process. It uses Authorization Code + PKCE S256, validates OIDC state and ID-token nonce, obtains a real access token from Keycloak, and exercises the production `KeycloakOIDCPrincipalResolver` against live discovery and JWKS endpoints. The former fixture-local duplicate JWT verifier and Resource Owner Password Credentials flow are removed. The separate in-memory SQLite approval fixture remains intentionally synthetic and does not qualify production approval issuance/revocation. This evidence validates the token-verification integration without production credentials or a persistent Keycloak deployment; it does not qualify production realm configuration, key custody, session revocation, HA, backups, TLS termination, or operational monitoring.
