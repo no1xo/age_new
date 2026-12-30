@@ -218,6 +218,7 @@ class ToolExecutorTests(unittest.TestCase):
             workspace_id=str(workspace_id),
             capabilities=frozenset({_CAPABILITY}),
             resource_scopes=frozenset({f"workspace:{workspace_id}"}),
+            credential_ref="c" * 64,
         )
         policy = PolicyRuntime(PolicyRules(
             policy_version="tool-executor-policy-v1",
@@ -602,6 +603,31 @@ class ToolExecutorTests(unittest.TestCase):
             with database.transaction() as unit:
                 operation = unit.get_operation(raised.exception.operation_id)
             self.assertEqual(operation.status.value, "failed")
+            self.assertEqual(provider.effects, 0)
+
+    def test_pending_credential_is_rejected_before_provider_side_effect(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            provider = _WorkspaceWriter()
+            executor, provider, context, database = self._runtime(
+                Path(temporary), provider,
+            )
+            with database.transaction() as unit:
+                unit.set_credential_revocation_state(
+                    context.principal.credential_ref,
+                    "pending",
+                    at=datetime.now(timezone.utc),
+                )
+            proposal = ToolCallProposal(
+                "call-revoked-credential", "workspace_write_v1",
+                '{"path":"result.txt","content":"must not dispatch"}',
+            )
+            with self.assertRaises(ToolExecutionError) as raised:
+                executor.execute(
+                    proposal, context, idempotency_key="task-revoked-credential",
+                )
+            self.assertEqual(raised.exception.status, OperationStatus.FAILED)
+            self.assertEqual(raised.exception.error_code, "credential_revoked")
+            self.assertEqual(provider.calls, 1)
             self.assertEqual(provider.effects, 0)
 
     def test_side_effect_provider_must_enter_the_policy_resource_guard(self):
