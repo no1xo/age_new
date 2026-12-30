@@ -74,6 +74,8 @@ class KeycloakOIDCPrincipalResolverTests(unittest.TestCase):
         self.assertEqual(len(self.jwks_calls), 1)
         self.assertEqual(self.jwks_calls[0][0], self.config.jwks_uri)
         self.assertTrue(self.jwks_calls[0][1]["cache_jwk_set"])
+        self.resolver.resolve(self.token())
+        self.assertEqual(len(self.jwks_calls), 1)
 
     def test_wrong_issuer_audience_authorized_party_and_token_type_fail_closed(self):
         for claim, value in (
