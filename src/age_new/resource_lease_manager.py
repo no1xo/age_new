@@ -39,6 +39,10 @@ class StaleResourceLease(ResourceLeaseError):
     """A resource lease or its owning Task lease is stale."""
 
 
+class CredentialRevoked(ResourceLeaseError):
+    """A credential is pending revocation or has been revoked."""
+
+
 @dataclass(frozen=True, slots=True)
 class ResourceLeaseRequest:
     resource_id: ResourceId
@@ -357,6 +361,8 @@ class ResourceLeaseManager:
         fencing_token: int,
         task_lease_id: LeaseId,
         task_fencing_token: int,
+        *,
+        credential_ref: str | None = None,
     ) -> Iterator[None]:
         """Hold the authoritative SQLite write lock across a local publication.
 
@@ -370,7 +376,20 @@ class ResourceLeaseManager:
             raise TypeError("lease_id must be ResourceLeaseId")
         if not isinstance(task_lease_id, LeaseId):
             raise TypeError("task_lease_id must be LeaseId")
+        if credential_ref is not None:
+            unit_of_work_ref = credential_ref
+            if (
+                not isinstance(unit_of_work_ref, str)
+                or len(unit_of_work_ref) != 64
+                or any(char not in "0123456789abcdef" for char in unit_of_work_ref)
+            ):
+                raise ValueError("credential_ref must be a lowercase SHA-256 digest")
         with self.database.transaction() as unit_of_work:
+            # The credential check shares this BEGIN IMMEDIATE lock with revocation.
+            if credential_ref is not None:
+                state = unit_of_work.get_credential_revocation_state(credential_ref)
+                if state in {"pending", "revoked"}:
+                    raise CredentialRevoked("credential is not active")
             # Read time only after BEGIN IMMEDIATE has acquired the writer lock.
             now = self._now()
             record = unit_of_work.get_resource_lease(lease_id)
