@@ -65,6 +65,7 @@ class CredentialRevocationTests(unittest.TestCase):
             authorized_party="age-new-client",
             jwks_uri="https://identity.example.test/realms/age/protocol/openid-connect/certs",
             role_capabilities={"operator": frozenset({"browser.click"})},
+            revocation_endpoint="https://identity.example.test/realms/age/protocol/openid-connect/revoke",
         )
         self.resolver = KeycloakOIDCPrincipalResolver(
             self.config, jwks_client_factory=lambda *args, **kwargs: None,
@@ -144,6 +145,17 @@ class CredentialRevocationTests(unittest.TestCase):
                 self.credential_ref, "pending", at=datetime.now(timezone.utc),
             )
         self.assertEqual(state, "revoked")
+
+    def test_revocation_requires_trusted_discovery_endpoint(self):
+        wrong_endpoint = KeycloakOIDCTokenRevoker(
+            "https://attacker.example.test/revoke",
+            self.config.authorized_party,
+            "test-client-secret",
+        )
+        with self.assertRaisesRegex(ValueError, "trusted OIDC discovery"):
+            CredentialRevocationService(
+                self.database, self.resolver, wrong_endpoint,
+            )
 
     def test_revocation_requires_matching_confidential_client(self):
         with self.assertRaisesRegex(ValueError, "authorized party"):
