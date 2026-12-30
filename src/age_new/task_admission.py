@@ -38,7 +38,11 @@ class TaskAdmissionGate(Protocol):
     """Trusted host adapter for separate Policy Runtime and Resource Governor checks.
 
     Implementations must return evidence only after both authority and resource
-    admission succeed. Agent capability declarations are suitability metadata and
+    admission succeed. They must resolve TaskContract.created_by_principal_id
+    against the trusted identity source, verify the principal is still eligible
+    and belongs to the Task workspace, and evaluate policy as that principal.
+    The persisted ID is an identity reference, not a credential or proof of
+    authentication. Agent capability declarations are suitability metadata and
     never replace this gate or per-operation Policy Runtime checks.
     """
 
@@ -470,6 +474,16 @@ class TaskAdmissionCoordinator:
             return TaskAdmissionResult(
                 TaskAdmissionStatus.STALE, task_id,
                 reason="durable Task is missing or no longer READY",
+            )
+
+        creator_principal_id = task_record.task.contract.created_by_principal_id
+        if creator_principal_id is None:
+            return TaskAdmissionResult(
+                TaskAdmissionStatus.STALE, task_id,
+                reason=(
+                    "Task has no trusted creator principal; legacy/system Tasks "
+                    "must be explicitly re-attributed before admission"
+                ),
             )
 
         evidence = self.admission_gate.evaluate(task_record)
