@@ -480,3 +480,10 @@ The optional `age-new[oidc]` dependency and `KeycloakOIDCPrincipalResolver` now 
 The resolver is deliberately not a new policy engine or approval workflow. Every action still passes through the existing `PolicyRuntime` and canonical execution boundary. Action-bound approval issuance, persistence, expiry, and revocation remain a separate trusted host contract; the test-only SQLite approval fixture is not promoted. Offline JWT validation also does not establish immediate user/session revocation; a deployment needing immediate revocation must qualify an additional trusted mechanism.
 
 This implementation closes the **code adapter** portion of the identity gate only. Production Keycloak configuration, claim/role mapping approval, TLS/JWKS operational qualification, revocation behavior, trusted approval source, production principal provisioning, and deployment remain open. No production credentials or external identity endpoint were used.
+
+
+## Live Keycloak resolver integration qualification
+
+The disposable CI harness is being strengthened beyond a fixture-local JWT verifier: it now runs Keycloak with HTTPS using a per-run ephemeral certificate, obtains a user access token through Authorization Code + PKCE S256, validates state and ID-token nonce, and sends the access token through the production `KeycloakOIDCPrincipalResolver` against live discovery and JWKS endpoints. The test realm disables Direct Access Grants. A negative exchange verifies Keycloak rejects a mismatched PKCE verifier. The test-only SQLite approval verifier remains an isolated simulation of the injected action-bound approval contract.
+
+A successful run will prove real Keycloak protocol/server interoperability and the production token resolver's live JWKS path. It will not prove production realm configuration, production key custody/rotation operations, session revocation guarantees, HA/failover, backup/restore, production TLS termination, monitoring, or actual deployment. Those require separately defined acceptance evidence; no production credentials or external identity host are needed for the CI proof.
