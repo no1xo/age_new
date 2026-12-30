@@ -303,16 +303,15 @@ class CredentialRevocationTests(unittest.TestCase):
                 writer_ready, writer_start, writer_done,
             ),
         )
+        writer.start()
+        writer_started = True
         dispatch.start()
-        writer_started = False
         try:
+            self.assertTrue(writer_ready.wait(10), "revocation process did not initialize SQLite")
             self.assertTrue(dispatch_ready.wait(10), "dispatch process did not initialize SQLite")
             dispatch_start.set()
             self.assertTrue(dispatch_entered.wait(10), "dispatch guard did not acquire SQLite writer lock")
 
-            writer.start()
-            writer_started = True
-            self.assertTrue(writer_ready.wait(10), "revocation process did not initialize SQLite")
             writer_start.set()
             self.assertFalse(
                 writer_done.wait(0.25),
