@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from contextlib import contextmanager
 from datetime import datetime, timezone
 import base64
 import importlib.util
@@ -7,6 +8,7 @@ import multiprocessing
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from age_new.credential_revocation import (
     CredentialRevocationError,
@@ -154,6 +156,45 @@ class CredentialRevocationTests(unittest.TestCase):
                 "SELECT credential_ref, state, created_at, updated_at FROM credential_revocations"
             ).fetchone()
         self.assertNotIn(self.access_token, repr(dict(row)))
+
+    def test_local_finalization_failure_leaves_pending_marker(self):
+        class Response:
+            status = 200
+            def __enter__(self):
+                return self
+            def __exit__(self, *args):
+                return False
+
+        class Opener:
+            def open(self, request, timeout):
+                return Response()
+
+        original_transaction = self.database.transaction
+        calls = 0
+
+        @contextmanager
+        def fail_second_transaction():
+            nonlocal calls
+            calls += 1
+            with original_transaction() as unit:
+                yield unit
+                if calls == 2:
+                    raise RuntimeError("simulated local finalization failure")
+
+        with patch.object(self.database, "transaction", side_effect=fail_second_transaction):
+            with self.assertRaisesRegex(RuntimeError, "local finalization failure"):
+                self.service(Opener()).revoke(self.access_token)
+        self.assertEqual(self.state(), "pending")
+
+    def test_revoked_state_cannot_be_downgraded_to_pending(self):
+        with self.database.transaction() as unit:
+            unit.set_credential_revocation_state(
+                self.principal.credential_ref, "revoked", at=datetime.now(timezone.utc),
+            )
+            state = unit.set_credential_revocation_state(
+                self.principal.credential_ref, "pending", at=datetime.now(timezone.utc),
+            )
+        self.assertEqual(state, "revoked")
 
     def test_revocation_is_idempotent_after_confirmed_success(self):
         class Response:
