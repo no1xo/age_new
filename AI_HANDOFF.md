@@ -6,7 +6,7 @@
 
 ## Current verified state
 
-- Main includes PR #320 documentation sync, merge commit aad2b9508ccfc11258457a3c38096d904ea7d02c; PR #319's admission-renewal expiry recheck remains in the code history. The documentation-only main push CI run 52640521839 completed successfully with 18/18 GitHub-hosted jobs. PR #317 also moved the initial renewal-expiry check after writer-lock wait.
+- Main includes PR #321, merge commit 28fcd5b24226067c2d6b441c74db680a88fcf114, adding the Keycloak OIDC runtime principal resolver. PR #321 GitHub-hosted CI run 52643269592 passed 18/18 jobs, including the dedicated resolver tests, disposable Keycloak OIDC/approval fixture, complete unit/regression suite, and macOS Intel Playwright validation. Post-merge main CI run 52643660450 completed successfully with 18/18 GitHub-hosted jobs, including the dedicated Keycloak OIDC/approval fixture, full unit/regression suite, macOS Intel Playwright, Linux CUA, Windows Raw Input, macOS IOHID, provider/MCP, Docker Compose, and Age Work bridge validation. Broad Context Graph stress steps were skipped by workflow conditions. PR #317 also moved the initial renewal-expiry check after writer-lock wait.
 - PR #313 GitHub-hosted CI run 52635675266 passed 18/18 jobs. Broad Context Graph stress steps were skipped by workflow conditions.
 - Post-merge main CI run 52636109477 completed successfully: 18/18 jobs, including unit/regression, macOS Intel and Windows Playwright process termination, Linux CUA desktop, Windows Raw Input, macOS IOHID, provider/MCP, Docker Compose, and Age Work bridge validation. Broad Context Graph stress steps were skipped by workflow conditions.
 - PR #313 fixed stale pre-lock time sampling; PR #315 extends the same transaction-boundary discipline to admission-reservation/Task-lease lifetime alignment.
@@ -39,14 +39,14 @@
 
 ## Remaining roadmap gates
 
-1. Trusted production identity and approval sources. PR #321 adds the Keycloak OIDC access-token resolver and deterministic tests; production Keycloak configuration/qualification and a separate action-bound approval issuance/revocation source are still not configured or qualified.
+1. Trusted production identity and approval sources. The Keycloak OIDC access-token resolver is merged and its PR CI passed 18/18. Production Keycloak configuration/qualification, token revocation qualification, and a separate action-bound approval issuance/revocation source are still not configured or qualified.
 2. Production Policy/Resource admission gate. The host must supply a real gate backed by the approved Policy Runtime and Resource Governor contracts; test fakes are not production evidence.
 3. Host execution lifecycle. There is no autonomous Task worker, poller, model/task handler construction, or production scheduling of execution and heartbeat calls. Any future worker must reuse the existing TaskExecutionService and canonical ToolExecutor boundary, be cancellation-aware, bounded, lease/fencing-safe, and single-controller.
 4. Authoritative remote reconciliation. Local RecoveryPlanner state and deterministic fixtures do not prove remote browser/desktop/MCP state. Remote state must be inspected through trusted adapter-specific evidence before resolving uncertain side effects.
 5. Distributed fencing. Current local SQLite guards do not prove cross-process or remote-server fencing.
 6. Platform and deployment acceptance. Physical macOS/Windows/Wayland input-isolation tests, supported desktop acceptance, live provider outage qualification, production operations, and deployment remain pending.
 
-PR #321 (currently open) implements the Keycloak OIDC authentication adapter; its CI and merge status must be checked before treating that code slice as integrated. These are real acceptance gates, not documentation tasks that can be marked complete by synthetic tests. If a required identity provider, remote endpoint, physical device, production host, credential, or external approval is unavailable, leave that gate open and report the blocker.
+These are real acceptance gates, not documentation tasks that can be marked complete by synthetic tests. If a required identity provider, remote endpoint, physical device, production host, credential, or external approval is unavailable, leave that gate open and report the blocker.
 
 ## Next execution guidance
 
