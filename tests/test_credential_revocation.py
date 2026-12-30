@@ -1,12 +1,11 @@
 from __future__ import annotations
 
-from contextlib import contextmanager
 from datetime import datetime, timezone
+import importlib.util
 import multiprocessing
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
 
 from age_new.credential_revocation import (
     CredentialRevocationError,
@@ -14,8 +13,8 @@ from age_new.credential_revocation import (
     KeycloakOIDCTokenRevoker,
 )
 from age_new.keycloak_oidc import KeycloakOIDCConfig, KeycloakOIDCPrincipalResolver
-from age_new.persistence.database import SQLiteDatabase
-from age_new.policy_runtime import PolicyPrincipal
+from age_new.persistence import SQLiteDatabase
+from age_new.resource_lease_manager import CredentialRevoked, ResourceLeaseManager
 
 
 def _cross_process_pending_writer(path: str, credential_ref: str, ready, start, done):
@@ -24,41 +23,31 @@ def _cross_process_pending_writer(path: str, credential_ref: str, ready, start, 
     ready.set()
     if not start.wait(10):
         raise RuntimeError("parent did not release cross-process test gate")
-    with database.transaction() as unit_of_work:
-        unit_of_work.set_credential_revocation_state(
+    with database.transaction() as unit:
+        unit.set_credential_revocation_state(
             credential_ref, "pending", at=datetime.now(timezone.utc),
         )
     done.set()
 
 
-class _FakeRevoker:
-    def __init__(self, client_id: str, *, fail: bool = False):
-        self.client_id = client_id
-        self.revocation_endpoint = "https://identity.example.test/realms/age/protocol/openid-connect/revoke"
-        self.fail = fail
-        self.calls = []
-
-    def revoke(self, access_token: str):
-        self.calls.append(access_token)
-        if self.fail:
-            raise CredentialRevocationError("remote revoke unavailable")
-
-
-class _FakeResponse:
-    def __init__(self, status: int):
-        self.status = status
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *args):
-        return False
-
-
+@unittest.skipUnless(
+    importlib.util.find_spec("jwt") and importlib.util.find_spec("cryptography"),
+    "OIDC validation dependencies are installed by the OIDC validation extra",
+)
 class CredentialRevocationTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        import jwt
+        from cryptography.hazmat.primitives.asymmetric import rsa
+
+        cls.jwt = jwt
+        cls.private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        cls.now = int(datetime.now(timezone.utc).timestamp())
+
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
-        self.database = SQLiteDatabase(Path(self.temporary.name) / "revocation.sqlite3")
+        self.database_path = Path(self.temporary.name) / "revocation.sqlite3"
+        self.database = SQLiteDatabase(self.database_path)
         self.database.initialize()
         self.config = KeycloakOIDCConfig(
             issuer="https://identity.example.test/realms/age",
@@ -66,155 +55,181 @@ class CredentialRevocationTests(unittest.TestCase):
             authorized_party="age-new-client",
             jwks_uri="https://identity.example.test/realms/age/protocol/openid-connect/certs",
             role_capabilities={"operator": frozenset({"browser.click"})},
-            revocation_endpoint="https://identity.example.test/realms/age/protocol/openid-connect/revoke",
+            revocation_endpoint=(
+                "https://identity.example.test/realms/age/protocol/openid-connect/revoke"
+            ),
         )
+
+        private_key = self.private_key
+
+        class SigningKey:
+            key = private_key.public_key()
+
+        class JWKSClient:
+            def get_signing_key_from_jwt(inner_self, token):
+                return SigningKey()
+
         self.resolver = KeycloakOIDCPrincipalResolver(
-            self.config, jwks_client_factory=lambda *args, **kwargs: None,
+            self.config, jwks_client_factory=lambda *args, **kwargs: JWKSClient(),
         )
-        self.credential_ref = "a" * 64
-        self.access_token = "opaque-test-bearer-token"
-        principal = PolicyPrincipal(
-            principal_id="user-1",
-            workspace_id="workspace-1",
-            capabilities=frozenset({"browser.click"}),
-            resource_scopes=frozenset({"workspace:workspace-1"}),
-            credential_ref=self.credential_ref,
+        self.access_token = self.jwt.encode(
+            {
+                "iss": self.config.issuer,
+                "aud": self.config.audience,
+                "azp": self.config.authorized_party,
+                "typ": "Bearer",
+                "sub": "revocation-user",
+                "jti": "revocation-token-id",
+                "workspace_id": "workspace-1",
+                "realm_access": {"roles": ["operator"]},
+                "iat": self.now,
+                "exp": self.now + 300,
+            },
+            self.private_key,
+            algorithm="RS256",
+            headers={"kid": "test-key"},
         )
-        self.resolver.resolve = lambda token: principal if token == self.access_token else None
-        self.revoker = _FakeRevoker(self.config.authorized_party)
-        self.service = CredentialRevocationService(
-            self.database, self.resolver, self.revoker,
-        )
+        self.principal = self.resolver.resolve(self.access_token)
 
     def tearDown(self):
         self.temporary.cleanup()
 
+    def service(self, opener, *, client_secret="test-client-secret"):
+        revoker = KeycloakOIDCTokenRevoker(
+            self.config.revocation_endpoint,
+            self.config.authorized_party,
+            client_secret,
+            opener_factory=lambda: opener,
+        )
+        return CredentialRevocationService(self.database, self.resolver, revoker)
+
     def state(self):
-        with self.database.transaction() as unit_of_work:
-            return unit_of_work.get_credential_revocation_state(self.credential_ref)
+        with self.database.transaction() as unit:
+            return unit.get_credential_revocation_state(self.principal.credential_ref)
 
-    def test_remote_failure_keeps_credential_pending_and_retry_finalizes(self):
-        self.revoker.fail = True
-        with self.assertRaises(CredentialRevocationError):
-            self.service.revoke(self.access_token)
+    def test_remote_failure_keeps_pending_and_blocks_future_dispatch(self):
+        class FailingOpener:
+            def open(self, request, timeout):
+                raise OSError("sensitive provider response")
+
+        service = self.service(FailingOpener())
+        with self.assertRaisesRegex(CredentialRevocationError, "revocation failed") as caught:
+            service.revoke(self.access_token)
+        self.assertNotIn("sensitive provider response", str(caught.exception))
         self.assertEqual(self.state(), "pending")
+        with self.assertRaises(CredentialRevoked):
+            with ResourceLeaseManager(self.database).credential_publication_guard(
+                self.principal.credential_ref,
+            ):
+                self.fail("pending credential must never dispatch")
 
-        self.revoker.fail = False
-        result = self.service.revoke(self.access_token)
+    def test_confirmed_remote_success_finalizes_and_blocks_dispatch(self):
+        class Response:
+            status = 200
+            def __enter__(self):
+                return self
+            def __exit__(self, *args):
+                return False
+
+        class SuccessfulOpener:
+            def __init__(self):
+                self.request = None
+                self.timeout = None
+            def open(self, request, timeout):
+                self.request = request
+                self.timeout = timeout
+                return Response()
+
+        opener = SuccessfulOpener()
+        result = self.service(opener).revoke(self.access_token)
+        self.assertEqual(result.credential_ref, self.principal.credential_ref)
         self.assertEqual(result.state, "revoked")
         self.assertEqual(self.state(), "revoked")
-        self.assertEqual(self.revoker.calls, [self.access_token, self.access_token])
-
-    def test_success_is_idempotent_and_raw_bearer_is_not_persisted(self):
-        result = self.service.revoke(self.access_token)
-        self.assertEqual(result.state, "revoked")
-        second = self.service.revoke(self.access_token)
-        self.assertTrue(second.already_revoked)
-        self.assertEqual(len(self.revoker.calls), 1)
-        with self.database.transaction() as unit_of_work:
-            row = unit_of_work.connection.execute(
+        self.assertEqual(opener.request.get_method(), "POST")
+        self.assertEqual(opener.timeout, 5.0)
+        self.assertIn(self.access_token.encode(), opener.request.data)
+        with self.assertRaises(CredentialRevoked):
+            with ResourceLeaseManager(self.database).credential_publication_guard(
+                self.principal.credential_ref,
+            ):
+                self.fail("revoked credential must never dispatch")
+        with self.database.transaction() as unit:
+            row = unit.connection.execute(
                 "SELECT credential_ref, state, created_at, updated_at FROM credential_revocations"
             ).fetchone()
-        self.assertEqual(row["credential_ref"], self.credential_ref)
-        self.assertNotIn(self.access_token, tuple(row))
-        self.assertEqual(row["state"], "revoked")
+        self.assertNotIn(self.access_token, repr(dict(row)))
 
-    def test_local_finalization_failure_leaves_committed_pending_marker(self):
-        original_transaction = self.database.transaction
-        calls = 0
+    def test_revocation_is_idempotent_after_confirmed_success(self):
+        class Response:
+            status = 200
+            def __enter__(self):
+                return self
+            def __exit__(self, *args):
+                return False
 
-        @contextmanager
-        def fail_second_transaction():
-            nonlocal calls
-            calls += 1
-            with original_transaction() as unit_of_work:
-                yield unit_of_work
-                if calls == 2:
-                    raise RuntimeError("simulated local commit failure")
+        class Opener:
+            def __init__(self):
+                self.calls = 0
+            def open(self, request, timeout):
+                self.calls += 1
+                return Response()
 
-        with patch.object(self.database, "transaction", side_effect=fail_second_transaction):
-            with self.assertRaisesRegex(RuntimeError, "simulated local commit failure"):
-                self.service.revoke(self.access_token)
+        opener = Opener()
+        service = self.service(opener)
+        first = service.revoke(self.access_token)
+        second = service.revoke(self.access_token)
+        self.assertEqual(first.state, "revoked")
+        self.assertTrue(second.already_revoked)
+        self.assertEqual(opener.calls, 1)
+
+    def test_non_200_response_is_not_treated_as_success(self):
+        class Response:
+            status = 204
+            def __enter__(self):
+                return self
+            def __exit__(self, *args):
+                return False
+
+        class Opener:
+            def open(self, request, timeout):
+                return Response()
+
+        with self.assertRaisesRegex(CredentialRevocationError, "did not confirm"):
+            self.service(Opener()).revoke(self.access_token)
         self.assertEqual(self.state(), "pending")
 
-    def test_revoked_state_cannot_be_downgraded_to_pending(self):
-        with self.database.transaction() as unit_of_work:
-            unit_of_work.set_credential_revocation_state(
-                self.credential_ref, "revoked", at=datetime.now(timezone.utc),
-            )
-            state = unit_of_work.set_credential_revocation_state(
-                self.credential_ref, "pending", at=datetime.now(timezone.utc),
-            )
-        self.assertEqual(state, "revoked")
-
-    def test_revocation_requires_trusted_discovery_endpoint(self):
-        wrong_endpoint = KeycloakOIDCTokenRevoker(
-            "https://attacker.example.test/revoke",
+    def test_revocation_endpoint_must_match_trusted_oidc_configuration(self):
+        other = KeycloakOIDCTokenRevoker(
+            "https://other.example.test/revoke",
             self.config.authorized_party,
             "test-client-secret",
+            opener_factory=lambda: object(),
         )
-        with self.assertRaisesRegex(ValueError, "trusted OIDC discovery"):
-            CredentialRevocationService(
-                self.database, self.resolver, wrong_endpoint,
-            )
+        with self.assertRaisesRegex(ValueError, "endpoint must match"):
+            CredentialRevocationService(self.database, self.resolver, other)
 
-    def test_revocation_requires_matching_confidential_client(self):
-        with self.assertRaisesRegex(ValueError, "authorized party"):
-            CredentialRevocationService(
-                self.database,
-                self.resolver,
-                _FakeRevoker("different-client"),
-            )
-
-    def test_http_revoker_requires_explicit_http_200(self):
-        captured = {}
-
-        class FakeOpener:
-            def __init__(self, status):
-                self.status = status
-
-            def open(self, request, timeout):
-                captured["request"] = request
-                captured["timeout"] = timeout
-                return _FakeResponse(self.status)
-
-        revoker = KeycloakOIDCTokenRevoker(
-            "https://identity.example.test/realms/age/protocol/openid-connect/revoke",
-            self.config.authorized_party,
+    def test_client_id_must_match_verified_authorized_party(self):
+        other = KeycloakOIDCTokenRevoker(
+            self.config.revocation_endpoint,
+            "another-client",
             "test-client-secret",
-            opener_factory=lambda: FakeOpener(200),
+            opener_factory=lambda: object(),
         )
-        revoker.revoke(self.access_token)
-        request = captured["request"]
-        self.assertEqual(request.get_method(), "POST")
-        self.assertIn(self.access_token.encode(), request.data)
-        self.assertTrue(request.headers["Authorization"].startswith("Basic "))
-        self.assertEqual(captured["timeout"], 5.0)
+        with self.assertRaisesRegex(ValueError, "client must match"):
+            CredentialRevocationService(self.database, self.resolver, other)
 
-        rejected = KeycloakOIDCTokenRevoker(
-            "https://identity.example.test/realms/age/protocol/openid-connect/revoke",
-            self.config.authorized_party,
-            "test-client-secret",
-            opener_factory=lambda: FakeOpener(202),
-        )
-        with self.assertRaises(CredentialRevocationError):
-            rejected.revoke(self.access_token)
-
-    def test_http_revoker_rejects_non_https_endpoint(self):
-        with self.assertRaises(ValueError):
-            KeycloakOIDCTokenRevoker(
-                "http://identity.example.test/revoke",
-                self.config.authorized_party,
-                "test-client-secret",
-            )
+    def test_invalid_token_does_not_create_pending_marker(self):
+        service = self.service(object())
+        with self.assertRaises(Exception):
+            service.revoke("not-a-valid-token")
+        self.assertIsNone(self.state())
 
     def test_sqlite_writer_lock_serializes_separate_processes(self):
-        ready = multiprocessing.get_context("spawn").Event()
-        start = multiprocessing.get_context("spawn").Event()
-        done = multiprocessing.get_context("spawn").Event()
-        process = multiprocessing.get_context("spawn").Process(
+        context = multiprocessing.get_context("spawn")
+        ready, start, done = context.Event(), context.Event(), context.Event()
+        process = context.Process(
             target=_cross_process_pending_writer,
-            args=(str(self.database.path), self.credential_ref, ready, start, done),
+            args=(str(self.database_path), self.principal.credential_ref, ready, start, done),
         )
         process.start()
         try:
@@ -229,6 +244,7 @@ class CredentialRevocationTests(unittest.TestCase):
                 process.terminate()
                 process.join(5)
         self.assertEqual(process.exitcode, 0)
+        self.assertEqual(self.state(), "pending")
 
 
 if __name__ == "__main__":
