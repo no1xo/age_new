@@ -141,7 +141,7 @@ class KeycloakOIDCPrincipalResolver:
             ):
                 raise PolicyDenied("OIDC principal claims are incomplete or malformed")
             credential_ref = sha256(
-                f"{self.config.issuer}\\0{token_id}".encode("utf-8")
+                f"{self.config.issuer}\0{token_id}".encode("utf-8")
             ).hexdigest()
             issued_at = claims.get("iat")
             expires_at = claims.get("exp")
