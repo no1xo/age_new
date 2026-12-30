@@ -1178,7 +1178,6 @@ MIGRATIONS = (
             """,
         ),
     ),
-,
 
     Migration(
         version=20,
