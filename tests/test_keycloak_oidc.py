@@ -27,6 +27,7 @@ class KeycloakOIDCPrincipalResolverTests(unittest.TestCase):
             audience="age-new-api",
             authorized_party="age-new-client",
             jwks_uri="https://identity.example.test/realms/age/protocol/openid-connect/certs",
+            revocation_endpoint="https://identity.example.test/realms/age/protocol/openid-connect/revoke",
             role_capabilities={
                 "age-browser-operator": frozenset({"browser.click", "browser.inspect"}),
                 "age-file-writer": frozenset({"workspace.file.write"}),
