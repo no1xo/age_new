@@ -34,6 +34,7 @@ def _cross_process_pending_writer(path: str, credential_ref: str, ready, start, 
 class _FakeRevoker:
     def __init__(self, client_id: str, *, fail: bool = False):
         self.client_id = client_id
+        self.revocation_endpoint = "https://identity.example.test/realms/age/protocol/openid-connect/revoke"
         self.fail = fail
         self.calls = []
 
