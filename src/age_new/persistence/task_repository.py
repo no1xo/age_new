@@ -69,6 +69,7 @@ class TaskRepository:
             "resource_budget": dict(contract.resource_budget),
             "required_capabilities": list(contract.required_capabilities),
             "priority": contract.priority.value,
+            "created_by_principal_id": contract.created_by_principal_id,
         }
         return json.dumps(payload, ensure_ascii=False, allow_nan=False, sort_keys=True)
 
@@ -280,6 +281,7 @@ class TaskRepository:
             resource_budget=contract_data["resource_budget"],
             required_capabilities=tuple(contract_data.get("required_capabilities", ())),
             priority=TaskPriority(contract_data.get("priority", TaskPriority.NORMAL.value)),
+            created_by_principal_id=contract_data.get("created_by_principal_id"),
         )
         verifications = tuple(
             CriterionVerification(

@@ -327,6 +327,7 @@ class CoreRuntimeTests(unittest.TestCase):
                     task_id=task_id,
                     workspace_id=workspace_id,
                     goal="Complete one bounded task through CoreRuntime composition",
+                    created_by_principal_id="core-runtime-e2e-principal",
                     scope="Synthetic local test; no external side effects",
                     acceptance_criteria=(
                         AcceptanceCriterion(
@@ -581,6 +582,7 @@ class CoreRuntimeTests(unittest.TestCase):
                     task_id=task_id,
                     workspace_id=workspace_id,
                     goal="Admit a ready task through CoreRuntime",
+                    created_by_principal_id="core-runtime-admission-principal",
                     scope="Synthetic local test",
                     acceptance_criteria=(
                         AcceptanceCriterion("required", "Complete", ("test",)),

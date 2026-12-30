@@ -119,6 +119,7 @@ class TaskAdmissionCoordinatorTests(unittest.TestCase):
         capabilities=("browser.read",),
         priority=TaskPriority.NORMAL,
         workflow_id=None,
+        creator_principal_id="test-principal",
     ):
         task = Task(
             TaskContract(
@@ -131,6 +132,7 @@ class TaskAdmissionCoordinatorTests(unittest.TestCase):
                 ),
                 required_capabilities=capabilities,
                 priority=priority,
+                created_by_principal_id=creator_principal_id,
             ),
             workflow_id=self.workflow_id if workflow_id is None else workflow_id,
             created_at=self.now,
@@ -184,6 +186,26 @@ class TaskAdmissionCoordinatorTests(unittest.TestCase):
             gate,
             lease_ttl_seconds=60,
         )
+
+    def test_task_without_creator_principal_is_not_sent_to_admission_gate(self):
+        self.create_agent("creator-missing", ("browser.read",))
+        record = self.create_ready_task(
+            "admit-missing-creator", creator_principal_id=None,
+        )
+        gate = FakeAdmissionGate()
+        coordinator = self.coordinator(gate)
+        coordinator.refresh_ready_tasks(self.workspace_id, self.workflow_id)
+
+        result = coordinator.admit_next()
+
+        self.assertEqual(result.status, TaskAdmissionStatus.STALE)
+        self.assertIn("no trusted creator principal", result.reason)
+        self.assertEqual(gate.calls, [])
+        with self.database.transaction() as unit:
+            stored = unit.get_task(record.task.contract.task_id)
+            lease = unit.get_active_task_lease(record.task.contract.task_id)
+        self.assertEqual(stored.task.state, TaskState.READY)
+        self.assertIsNone(lease)
 
     def test_ready_task_is_admitted_by_policy_resource_gate_and_assigned_atomically(self):
         self.create_agent("compatible", ("browser.read", "browser.click"))

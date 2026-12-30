@@ -87,6 +87,11 @@ class TaskRuntimeVerticalSliceTests(unittest.TestCase):
                         ),
                     ),
                     permissions=(permission,),
+                    created_by_principal_id=(
+                        oidc_principal.principal_id
+                        if oidc_principal is not None
+                        else "synthetic-task-slice-principal"
+                    ),
                 ),
                 workflow_id=workflow_id,
                 created_at=now,

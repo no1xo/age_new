@@ -39,7 +39,7 @@
 
 ## Remaining roadmap gates
 
-1. Trusted production identity and approval sources. The Keycloak OIDC access-token resolver is merged and its PR CI passed 18/18. Production Keycloak configuration/qualification, token revocation qualification, and a separate action-bound approval issuance/revocation source are still not configured or qualified.
+1. Trusted production identity and approval sources. The Keycloak OIDC resolver is merged. TaskContract now durably records an immutable creator principal reference and admission fails closed when it is absent; the trusted gate must resolve the reference against the identity source and verify workspace membership. Production Keycloak configuration/qualification, token revocation, principal provisioning, and a separate action-bound approval issuance/revocation source remain unconfigured/unqualified.
 2. Production Policy/Resource admission gate. The host must supply a real gate backed by the approved Policy Runtime and Resource Governor contracts; test fakes are not production evidence.
 3. Host execution lifecycle. There is no autonomous Task worker, poller, model/task handler construction, or production scheduling of execution and heartbeat calls. Any future worker must reuse the existing TaskExecutionService and canonical ToolExecutor boundary, be cancellation-aware, bounded, lease/fencing-safe, and single-controller.
 4. Authoritative remote reconciliation. Local RecoveryPlanner state and deterministic fixtures do not prove remote browser/desktop/MCP state. Remote state must be inspected through trusted adapter-specific evidence before resolving uncertain side effects.

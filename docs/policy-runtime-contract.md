@@ -53,3 +53,11 @@ Trust configuration requires HTTPS issuer/JWKS URLs and an explicit immutable re
 This resolver authenticates a principal; it does not authorize a Task/action by itself. The canonical `PolicyRuntime` remains responsible for capability, resource, action, observation, approval, and lease checks. The approval verifier remains a separate trusted host dependency: Keycloak role membership is not an action-bound user approval, and the in-memory SQLite approval fixture is never used by this runtime adapter.
 
 JWT verification is offline after JWKS retrieval. It does not provide immediate user/session revocation; access-token lifetime bounds the exposure window. A deployment requiring immediate disable/revocation must add and qualify a trusted revocation/introspection mechanism before claiming that property. The adapter is implemented and covered by deterministic tests, but no production Keycloak realm, issuer, client, credentials, role mapping, or deployment has been configured or qualified.
+
+## Durable Task creator identity binding
+
+TaskContract now carries optional immutable `created_by_principal_id`, persisted inside the existing versioned contract JSON. Existing databases require no table migration: legacy contract JSON without the field deserializes to `None`. TaskRepository already treats the complete TaskContract as immutable after creation, so the creator reference cannot be rewritten by ordinary Task updates.
+
+TaskAdmissionCoordinator fails closed before invoking the injected gate when a READY Task has no creator principal. The trusted gate contract requires resolving that persisted identifier against the trusted identity source, checking current principal eligibility and exact Task-workspace membership, and evaluating admission as that principal. The identifier is a durable identity reference only; it is not a credential, signature, or proof that the Task creator was authenticated. Legacy/system Tasks must be explicitly re-attributed through a trusted creation workflow before admission. No automatic backfill or inferred ownership is permitted.
+
+This closes the durable Task-to-principal data-contract gap, not production identity provisioning or production admission composition.

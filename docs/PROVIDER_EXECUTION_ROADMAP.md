@@ -480,3 +480,11 @@ The optional `age-new[oidc]` dependency and `KeycloakOIDCPrincipalResolver` now 
 The resolver is deliberately not a new policy engine or approval workflow. Every action still passes through the existing `PolicyRuntime` and canonical execution boundary. Action-bound approval issuance, persistence, expiry, and revocation remain a separate trusted host contract; the test-only SQLite approval fixture is not promoted. Offline JWT validation also does not establish immediate user/session revocation; a deployment needing immediate revocation must qualify an additional trusted mechanism.
 
 This implementation closes the **code adapter** portion of the identity gate only. Production Keycloak configuration, claim/role mapping approval, TLS/JWKS operational qualification, revocation behavior, trusted approval source, production principal provisioning, and deployment remain open. No production credentials or external identity endpoint were used.
+
+## Durable Task creator identity binding
+
+TaskContract now carries optional immutable `created_by_principal_id`, persisted inside the existing versioned contract JSON. Existing databases require no table migration: legacy contract JSON without the field deserializes to `None`. TaskRepository already treats the complete TaskContract as immutable after creation, so the creator reference cannot be rewritten by ordinary Task updates.
+
+TaskAdmissionCoordinator fails closed before invoking the injected gate when a READY Task has no creator principal. The trusted gate contract requires resolving that persisted identifier against the trusted identity source, checking current principal eligibility and exact Task-workspace membership, and evaluating admission as that principal. The identifier is a durable identity reference only; it is not a credential, signature, or proof that the Task creator was authenticated. Legacy/system Tasks must be explicitly re-attributed through a trusted creation workflow before admission. No automatic backfill or inferred ownership is permitted.
+
+This closes the durable Task-to-principal data-contract gap, not production identity provisioning or production admission composition.
