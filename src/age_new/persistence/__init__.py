@@ -71,6 +71,7 @@ from .operation_journal import (
 from .task_repository import ConcurrencyConflict, TaskRecord
 from .task_lease_repository import TaskLeaseRecord
 from .resource_lease_repository import ResourceLeaseRecord
+from .credential_revocation import (CredentialRevocationConflict, CredentialRevocationRecord, CredentialRevocationRepository)
 from .supervisor_inbox import (
     SupervisorAction,
     SupervisorDecision,
@@ -164,6 +165,9 @@ __all__ = [
     "TaskRecord",
     "TaskLeaseRecord",
     "ResourceLeaseRecord",
+    "CredentialRevocationConflict",
+    "CredentialRevocationRecord",
+    "CredentialRevocationRepository",
     "SupervisorAction",
     "SupervisorDecision",
     "SupervisorInboxRecord",

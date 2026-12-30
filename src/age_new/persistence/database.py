@@ -222,6 +222,7 @@ class SQLiteUnitOfWork:
         from .task_lease_repository import TaskLeaseRepository
         from .supervisor_inbox import SupervisorInboxRepository
         from .resource_lease_repository import ResourceLeaseRepository
+        from .credential_revocation import CredentialRevocationRepository
 
         self.connection = connection
         self.artifacts = ArtifactCatalog()
@@ -242,6 +243,7 @@ class SQLiteUnitOfWork:
         self._task_leases = TaskLeaseRepository()
         self.supervisor_inbox = SupervisorInboxRepository()
         self._resource_leases = ResourceLeaseRepository()
+        self.credentials = CredentialRevocationRepository()
 
 
     def get_resource_lease(self, lease_id):
