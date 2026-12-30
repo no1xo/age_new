@@ -74,6 +74,8 @@ This is an explicit security boundary, not a runtime revocation feature. The res
 
 ## Keycloak signing-key rotation and JWKS refresh
 
+The resolver explicitly configures PyJWT's unknown-`kid` refresh cooldown to one second by default (`jwks_refresh_cooldown_seconds`), rather than inheriting the 30-second library default. This is a bounded refresh rate, not an unbounded refresh-on-every-unknown-kid policy. Deployments may tune the value according to their JWKS availability and rotation requirements. The OIDC extra requires PyJWT 2.15.1 or newer to expose this control.
+
 The live fixture uses a realm-scoped test service account and the client-credentials grant to create a higher-priority `rsa-generated` key provider. With the production resolver's JWKS cache already populated by the original key, a newly issued token signed with the new `kid` is verified by the same resolver instance, demonstrating unknown-`kid` cache refresh. The previous key remains published as passive and continues to verify its earlier token during graceful rotation.
 
 PR #327 is merged as `296e2171f2ace027147d749859eadf8cac6ad25a`; PR CI `52756334974` and post-merge main CI `52756949295` both passed 18/18 GitHub-hosted jobs. The key-rotation test is the next qualification increment.

@@ -507,6 +507,8 @@ This closes the provider-endpoint evidence gap, not the runtime revocation accep
 
 ## Keycloak signing-key rotation and JWKS cache refresh
 
+The resolver now sets an explicit one-second `jwks_refresh_cooldown_seconds` (configurable per deployment) instead of inheriting PyJWT 2.15.1's 30-second default. This preserves a bounded unknown-`kid` refresh rate while reducing the key-rotation verification delay. The optional OIDC dependency minimum is raised to PyJWT 2.15.1 because this cooldown control is part of the adapter's required behavior.
+
 The disposable Keycloak integration now creates a higher-priority RSA signing-key provider through the Admin REST API using a realm-scoped service account authenticated with the OAuth 2.0 client-credentials grant. The test primes the production resolver's JWKS cache with the original key, rotates the active Keycloak signing key, obtains a token carrying the new `kid`, and verifies it with the same resolver instance. It then verifies that a token signed by the old key remains valid while Keycloak publishes that key as passive during graceful rotation.
 
 PR #327, which verifies the provider-side token revocation boundary, is merged as `296e2171f2ace027147d749859eadf8cac6ad25a`; PR CI run `52756334974` and post-merge main CI run `52756949295` both passed all 18/18 GitHub-hosted jobs. The key-rotation test is the next qualification increment.

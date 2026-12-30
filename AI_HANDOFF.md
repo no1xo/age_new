@@ -75,4 +75,6 @@ PR #327 is merged at `296e2171f2ace027147d749859eadf8cac6ad25a`. PR CI run `5275
 
 ## Keycloak signing-key rotation next step
 
+The first live rotation test exposed PyJWT 2.15.1's default 30-second unknown-`kid` refresh cooldown. The resolver now explicitly configures a one-second default through `jwks_refresh_cooldown_seconds`, retaining a bounded refresh rate while avoiding the inherited 30-second rotation delay. The OIDC dependency floor is raised to 2.15.1. The live test waits for Keycloak to publish the new key and for the configured cooldown to elapse before asserting that the same resolver instance refreshes its JWKS cache.
+
 The next bounded validation adds a realm-scoped, disposable service account using OAuth 2.0 client credentials to create a higher-priority RSA signing key. The same resolver instance must refresh its cached JWKS on an unknown `kid`, verify the new token, and continue verifying the old token while its key remains passive. No production secret, admin principal, or external identity endpoint is used.

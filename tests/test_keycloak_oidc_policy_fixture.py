@@ -338,6 +338,7 @@ class KeycloakOIDCPolicyFixtureTests(unittest.TestCase):
             workspace_claim="workspace_id",
             jwks_timeout_seconds=5,
             jwks_cache_seconds=30,
+            jwks_refresh_cooldown_seconds=1.0,
         )
         cls.resolver = KeycloakOIDCPrincipalResolver(cls.oidc_config)
 
@@ -402,6 +403,7 @@ class KeycloakOIDCPolicyFixtureTests(unittest.TestCase):
 
         old_kid = jwt.get_unverified_header(self.access_token)["kid"]
         self.resolver.resolve(self.access_token)  # Prime the resolver's JWKS cache.
+        cache_primed_at = time.monotonic()
         before = _json_request(self.jwks_uri)
         self.assertIn(old_kid, {key.get("kid") for key in before.get("keys", [])})
 
@@ -435,6 +437,14 @@ class KeycloakOIDCPolicyFixtureTests(unittest.TestCase):
             observed_kids,
             f"Rotated kid {new_kid!r} was not published by Keycloak JWKS; observed {observed_kids!r}",
         )
+
+        # PyJWT rate-limits forced refreshes after an unknown kid. Wait out the
+        # configured one-second cooldown so the same cached client can refresh.
+        remaining_cooldown = self.oidc_config.jwks_refresh_cooldown_seconds - (
+            time.monotonic() - cache_primed_at
+        )
+        if remaining_cooldown > 0:
+            time.sleep(remaining_cooldown + 0.05)
 
         # The same resolver instance still has the pre-rotation JWKS cached.
         # PyJWT must refresh on the previously unknown kid and verify the token.

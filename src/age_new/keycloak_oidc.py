@@ -6,6 +6,7 @@ create approvals, or turn identity claims into policy decisions.
 from __future__ import annotations
 
 from dataclasses import dataclass
+import math
 from types import MappingProxyType
 import threading
 from typing import Callable, Mapping
@@ -24,6 +25,7 @@ class KeycloakOIDCConfig:
     workspace_claim: str = "workspace_id"
     jwks_timeout_seconds: float = 5.0
     jwks_cache_seconds: int = 300
+    jwks_refresh_cooldown_seconds: float = 1.0
     clock_leeway_seconds: int = 30
     max_access_token_lifetime_seconds: int = 900
 
@@ -41,6 +43,13 @@ class KeycloakOIDCConfig:
             raise ValueError("JWKS timeout must be positive")
         if self.jwks_cache_seconds <= 0 or self.max_access_token_lifetime_seconds <= 0:
             raise ValueError("JWKS cache and maximum token lifetime must be positive")
+        if (
+            isinstance(self.jwks_refresh_cooldown_seconds, bool)
+            or not isinstance(self.jwks_refresh_cooldown_seconds, (int, float))
+            or not math.isfinite(self.jwks_refresh_cooldown_seconds)
+            or self.jwks_refresh_cooldown_seconds < 0
+        ):
+            raise ValueError("JWKS refresh cooldown must be finite and non-negative")
         if self.clock_leeway_seconds < 0:
             raise ValueError("clock leeway cannot be negative")
         if not isinstance(self.role_capabilities, Mapping) or not self.role_capabilities:
@@ -171,5 +180,6 @@ class KeycloakOIDCPrincipalResolver:
                     timeout=self.config.jwks_timeout_seconds,
                     cache_jwk_set=True,
                     lifespan=self.config.jwks_cache_seconds,
+                    cooldown_duration=self.config.jwks_refresh_cooldown_seconds,
                 )
             return self._jwks_client_instance
