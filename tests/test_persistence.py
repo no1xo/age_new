@@ -93,7 +93,7 @@ class SQLitePersistenceTests(unittest.TestCase):
         self.assertIn("last_event_sequence", operation_columns)
         self.assertIn("policy_decision_ref", operation_columns)
         self.assertIsNotNone(sequence_index)
-        self.assertEqual(versions, 19)
+        self.assertEqual(versions, 20)
 
     def test_agent_migration_upgrades_existing_v8_database(self):
         legacy_path = Path(self.temp_dir.name) / "legacy-v8.sqlite3"
@@ -134,7 +134,7 @@ class SQLitePersistenceTests(unittest.TestCase):
                 "SELECT MAX(version) AS version FROM schema_migrations"
             ).fetchone()["version"]
         self.assertIn("agents", tables)
-        self.assertEqual(version, 19)
+        self.assertEqual(version, 20)
 
     def test_task_lease_migration_upgrades_existing_v9_database(self):
         legacy_path = Path(self.temp_dir.name) / "legacy-v9.sqlite3"
@@ -177,7 +177,7 @@ class SQLitePersistenceTests(unittest.TestCase):
         self.assertIn("task_leases", tables)
         self.assertIn("supervisor_inbox", tables)
         self.assertIn("resource_leases", tables)
-        self.assertEqual(version, 19)
+        self.assertEqual(version, 20)
 
     def test_desktop_resource_kind_migration_preserves_existing_leases(self):
         legacy_path = Path(self.temp_dir.name) / "legacy-v18.sqlite3"
@@ -273,7 +273,7 @@ class SQLitePersistenceTests(unittest.TestCase):
                     "SELECT name FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'resource_lease_conflict_%'"
                 )
             }
-        self.assertEqual(version, 19)
+        self.assertEqual(version, 20)
         self.assertEqual(indexes, {"resource_leases_active_lookup_idx", "resource_leases_owner_idx"})
         self.assertEqual(triggers, {"resource_lease_conflict_insert", "resource_lease_conflict_update"})
 
