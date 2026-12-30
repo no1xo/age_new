@@ -277,6 +277,6 @@ The CI workflow now also runs `scripts/test-keycloak-production-postgres.sh` aga
 
 ## Keycloak access-token revocation boundary
 
-The live Keycloak fixture now verifies the provider-side lifecycle with a separate confidential test client: introspection reports a freshly issued access token active; the revocation endpoint revokes it; subsequent introspection reports it inactive. The same signed token remains accepted by the existing offline `KeycloakOIDCPrincipalResolver`, which is expected because it validates signature and claims using JWKS without consulting token state.
+The live Keycloak fixture now verifies the provider-side lifecycle with the same confidential client that issued the token: introspection reports a freshly issued access token active; the revocation endpoint revokes it; subsequent introspection reports it inactive. The same signed token remains accepted by the existing offline `KeycloakOIDCPrincipalResolver`, which is expected because it validates signature and claims using JWKS without consulting token state.
 
 This closes the provider-endpoint evidence gap, not the runtime revocation acceptance gate. Immediate principal/session revocation remains unsupported until a trusted online check is enforced at the authoritative pre-side-effect boundary. That future boundary must define fail-closed behavior, timeout/availability budgets, caching/staleness limits, and concurrency semantics. No production client secret or external identity service is used.

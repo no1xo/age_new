@@ -20,7 +20,7 @@
       "name": "AGE New isolated CI test client",
       "enabled": true,
       "clientAuthenticatorType": "client-secret",
-      "publicClient": true,
+      "publicClient": false,
       "standardFlowEnabled": true,
       "directAccessGrantsEnabled": false,
       "serviceAccountsEnabled": false,
@@ -54,12 +54,12 @@
           }
         },
         {
-          "name": "AGE New introspection client audience",
+          "name": "AGE New token introspection audience",
           "protocol": "openid-connect",
           "protocolMapper": "oidc-audience-mapper",
           "consentRequired": false,
           "config": {
-            "included.client.audience": "age-new-test-introspector",
+            "included.client.audience": "age-new-test-client",
             "id.token.claim": "false",
             "access.token.claim": "true"
           }
@@ -73,20 +73,8 @@
       ],
       "attributes": {
         "pkce.code.challenge.method": "S256"
-      }
-    },
-    {
-      "clientId": "age-new-test-introspector",
-      "name": "AGE New test-only token introspection client",
-      "enabled": true,
-      "clientAuthenticatorType": "client-secret",
-      "secret": "test-only-introspection-secret",
-      "publicClient": false,
-      "standardFlowEnabled": false,
-      "directAccessGrantsEnabled": false,
-      "implicitFlowEnabled": false,
-      "serviceAccountsEnabled": false,
-      "fullScopeAllowed": true
+      },
+      "secret": "test-only-client-secret"
     }
   ],
   "users": [

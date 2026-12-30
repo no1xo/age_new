@@ -120,7 +120,7 @@ def _access_token(*, verifier_override: str | None = None) -> str:
     token_response = _json_request(
         metadata["token_endpoint"],
         data=token_body,
-        headers={"Content-Type": "application/x-www-form-urlencoded"},
+        headers=_oidc_client_auth_headers(),
     )
     access_token = token_response.get("access_token")
     id_token = token_response.get("id_token")
@@ -142,13 +142,12 @@ def _access_token(*, verifier_override: str | None = None) -> str:
 
 
 
-OIDC_INTROSPECTION_CLIENT_ID = "age-new-test-introspector"
-OIDC_INTROSPECTION_CLIENT_SECRET = "test-only-introspection-secret"
+OIDC_CLIENT_SECRET = "test-only-client-secret"
 
 
-def _introspection_headers() -> dict[str, str]:
+def _oidc_client_auth_headers() -> dict[str, str]:
     credentials = base64.b64encode(
-        f"{OIDC_INTROSPECTION_CLIENT_ID}:{OIDC_INTROSPECTION_CLIENT_SECRET}".encode("utf-8")
+        f"{OIDC_CLIENT_ID}:{OIDC_CLIENT_SECRET}".encode("utf-8")
     ).decode("ascii")
     return {
         "Authorization": f"Basic {credentials}",
@@ -167,7 +166,7 @@ def _introspect_access_token(access_token: str) -> dict:
     return _json_request(
         metadata["introspection_endpoint"],
         data=body,
-        headers=_introspection_headers(),
+        headers=_oidc_client_auth_headers(),
     )
 
 
@@ -179,13 +178,17 @@ def _revoke_access_token(access_token: str) -> int:
         "token": access_token,
         "token_type_hint": "access_token",
     }).encode("utf-8")
-    with urlopen(Request(
-        metadata["revocation_endpoint"],
-        data=body,
-        headers=_introspection_headers(),
-    ), timeout=5) as response:
-        response.read()
-        return response.status
+    try:
+        with urlopen(Request(
+            metadata["revocation_endpoint"],
+            data=body,
+            headers=_oidc_client_auth_headers(),
+        ), timeout=5) as response:
+            response.read()
+            return response.status
+    except HTTPError as exc:
+        detail = exc.read().decode("utf-8", errors="replace")
+        raise RuntimeError(f"Keycloak token revocation failed ({exc.code}): {detail}") from exc
 
 
 def _approval_action_digest(request: PolicyActionRequest) -> str:
