@@ -490,10 +490,30 @@ class ToolExecutor:
         def side_effect_guard():
             nonlocal guard_entered
             if resource_record is None:
-                with nullcontext():
+                if context.principal.credential_ref is None:
+                    with nullcontext():
+                        before_side_effect()
+                        guard_entered = True
+                        yield
+                    return
+                try:
+                    guard = self.resource_lease_manager.credential_publication_guard(
+                        context.principal.credential_ref,
+                    )
+                    guard.__enter__()
+                except CredentialRevoked:
+                    raise ToolExecutionNotDispatched("credential_revoked") from None
+                except Exception:
+                    raise ToolExecutionNotDispatched("dispatch_guard_unavailable") from None
+                try:
                     before_side_effect()
                     guard_entered = True
                     yield
+                except Exception:
+                    guard.__exit__(*sys.exc_info())
+                    raise
+                else:
+                    guard.__exit__(None, None, None)
                 return
             guard = self.resource_lease_manager.publication_guard(
                 resource_record.lease.lease_id,
