@@ -355,6 +355,21 @@ class ResourceLeaseManager:
             return tuple(results)
 
     @contextmanager
+    def credential_publication_guard(self, credential_ref: str) -> Iterator[None]:
+        """Serialize a credential-only side effect against strict revocation."""
+        if (
+            not isinstance(credential_ref, str)
+            or len(credential_ref) != 64
+            or any(char not in "0123456789abcdef" for char in credential_ref)
+        ):
+            raise ValueError("credential_ref must be a lowercase SHA-256 digest")
+        with self.database.transaction() as unit_of_work:
+            state = unit_of_work.get_credential_revocation_state(credential_ref)
+            if state in {"pending", "revoked"}:
+                raise CredentialRevoked("credential is not active")
+            yield
+
+    @contextmanager
     def publication_guard(
         self,
         lease_id: ResourceLeaseId,
