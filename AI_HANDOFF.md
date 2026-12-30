@@ -68,3 +68,11 @@ The CI workflow now also runs `scripts/test-keycloak-production-postgres.sh` aga
 ## Keycloak access-token revocation evidence
 
 The disposable Keycloak fixture uses the same confidential client for Authorization Code + PKCE, introspection, and revocation. It verifies the token state transition `active -> revoked -> inactive`. The same JWT remains accepted by the offline production resolver after provider revocation; this is an intentional assertion of the current boundary, not a success criterion for immediate revocation. Do not claim runtime revocation until an online check is enforced before side effects and its outage/cache behavior is qualified. Fixture credentials are disposable CI-only values.
+
+## Keycloak revocation evidence and next step
+
+PR #327 is merged at `296e2171f2ace027147d749859eadf8cac6ad25a`. PR CI run `52756334974` and post-merge main CI run `52756949295` both passed all 18/18 GitHub-hosted jobs. The integration proves Keycloak introspection changes a revoked access token to inactive while the offline resolver continues accepting its signed JWT. This remains an explicit runtime security gap; no immediate revocation claim is permitted.
+
+## Keycloak signing-key rotation next step
+
+The next bounded validation adds a realm-scoped, disposable service account using OAuth 2.0 client credentials to create a higher-priority RSA signing key. The same resolver instance must refresh its cached JWKS on an unknown `kid`, verify the new token, and continue verifying the old token while its key remains passive. No production secret, admin principal, or external identity endpoint is used.

@@ -280,3 +280,11 @@ The CI workflow now also runs `scripts/test-keycloak-production-postgres.sh` aga
 The live Keycloak fixture now verifies the provider-side lifecycle with the same confidential client that issued the token: introspection reports a freshly issued access token active; the revocation endpoint revokes it; subsequent introspection reports it inactive. The same signed token remains accepted by the existing offline `KeycloakOIDCPrincipalResolver`, which is expected because it validates signature and claims using JWKS without consulting token state.
 
 This closes the provider-endpoint evidence gap, not the runtime revocation acceptance gate. Immediate principal/session revocation remains unsupported until a trusted online check is enforced at the authoritative pre-side-effect boundary. That future boundary must define fail-closed behavior, timeout/availability budgets, caching/staleness limits, and concurrency semantics. No production client secret or external identity service is used.
+
+## Keycloak signing-key rotation and JWKS cache refresh
+
+The disposable Keycloak integration now creates a higher-priority RSA signing-key provider through the Admin REST API using a realm-scoped service account authenticated with the OAuth 2.0 client-credentials grant. The test primes the production resolver's JWKS cache with the original key, rotates the active Keycloak signing key, obtains a token carrying the new `kid`, and verifies it with the same resolver instance. It then verifies that a token signed by the old key remains valid while Keycloak publishes that key as passive during graceful rotation.
+
+PR #327, which verifies the provider-side token revocation boundary, is merged as `296e2171f2ace027147d749859eadf8cac6ad25a`; PR CI run `52756334974` and post-merge main CI run `52756949295` both passed all 18/18 GitHub-hosted jobs. The key-rotation test is the next qualification increment.
+
+This qualifies Keycloak 26.3.3 provider rotation and PyJWT's unknown-`kid` JWKS refresh path in the disposable single-instance CI environment. It does not qualify emergency compromised-key removal, HSM/KMS custody, scheduled operational rotation, multi-replica cache propagation, production JWKS availability, or cross-region failover. The realm-admin service account and secret exist only in the isolated imported test realm.

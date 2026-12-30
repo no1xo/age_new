@@ -2,7 +2,7 @@
 from __future__ import annotations
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
-import base64, hashlib, json, os, secrets, sqlite3, unittest
+import base64, hashlib, json, os, secrets, sqlite3, time, unittest
 from html.parser import HTMLParser
 from urllib.parse import urlencode
 from urllib.error import HTTPError
@@ -191,6 +191,75 @@ def _revoke_access_token(access_token: str) -> int:
         raise RuntimeError(f"Keycloak token revocation failed ({exc.code}): {detail}") from exc
 
 
+
+OIDC_ADMIN_CLIENT_ID = "age-new-test-admin"
+OIDC_ADMIN_CLIENT_SECRET = "test-only-admin-secret"
+
+
+def _admin_access_token() -> str:
+    metadata = _json_request(
+        f"{OIDC_BASE_URL}/realms/{OIDC_REALM}/.well-known/openid-configuration"
+    )
+    credentials = base64.b64encode(
+        f"{OIDC_ADMIN_CLIENT_ID}:{OIDC_ADMIN_CLIENT_SECRET}".encode("utf-8")
+    ).decode("ascii")
+    body = urlencode({"grant_type": "client_credentials"}).encode("utf-8")
+    response = _json_request(
+        metadata["token_endpoint"],
+        data=body,
+        headers={
+            "Authorization": f"Basic {credentials}",
+            "Content-Type": "application/x-www-form-urlencoded",
+        },
+    )
+    token = response.get("access_token")
+    if not isinstance(token, str) or not token:
+        raise PolicyDenied("Keycloak test admin client did not receive an access token")
+    return token
+
+
+def _admin_json_request(path: str, *, access_token: str, body: dict | None = None):
+    payload = None if body is None else json.dumps(body).encode("utf-8")
+    headers = {"Authorization": f"Bearer {access_token}"}
+    if payload is not None:
+        headers["Content-Type"] = "application/json"
+    request = Request(
+        f"{OIDC_BASE_URL}{path}",
+        data=payload,
+        headers=headers,
+    )
+    with urlopen(request, timeout=5) as response:
+        content = response.read()
+        return json.loads(content) if content else None
+
+
+def _create_test_signing_key_provider() -> None:
+    admin_token = _admin_access_token()
+    realm = _admin_json_request(
+        f"/admin/realms/{OIDC_REALM}",
+        access_token=admin_token,
+    )
+    if not isinstance(realm, dict) or not isinstance(realm.get("id"), str):
+        raise PolicyDenied("Keycloak test realm metadata is incomplete")
+    component = {
+        "name": "age-new-ci-rsa-rotation",
+        "providerId": "rsa-generated",
+        "providerType": "org.keycloak.keys.KeyProvider",
+        "parentId": realm["id"],
+        "config": {
+            "priority": ["1000"],
+            "enabled": ["true"],
+            "active": ["true"],
+            "keySize": ["2048"],
+        },
+    }
+    _admin_json_request(
+        f"/admin/realms/{OIDC_REALM}/components",
+        access_token=admin_token,
+        body=component,
+    )
+
+
 def _approval_action_digest(request: PolicyActionRequest) -> str:
     value = {
         "principal_id":request.principal_id,"workspace_id":request.workspace_id,
@@ -327,6 +396,42 @@ class KeycloakOIDCPolicyFixtureTests(unittest.TestCase):
             with self.subTest(issuer=config.issuer, audience=config.audience):
                 with self.assertRaises(PolicyDenied):
                     KeycloakOIDCPrincipalResolver(config).resolve(token)
+
+    def test_keycloak_signing_key_rotation_refreshes_cached_jwks(self):
+        import jwt
+
+        old_kid = jwt.get_unverified_header(self.access_token)["kid"]
+        self.resolver.resolve(self.access_token)  # Prime the resolver's JWKS cache.
+        before = _json_request(self.jwks_uri)
+        self.assertIn(old_kid, {key.get("kid") for key in before.get("keys", [])})
+
+        _create_test_signing_key_provider()
+
+        new_token = None
+        new_kid = None
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            candidate = _access_token()
+            candidate_kid = jwt.get_unverified_header(candidate)["kid"]
+            if candidate_kid != old_kid:
+                new_token = candidate
+                new_kid = candidate_kid
+                break
+            time.sleep(0.25)
+        self.assertIsNotNone(new_token, "Keycloak did not start signing with the rotated key")
+
+        # The same resolver instance still has the pre-rotation JWKS cached.
+        # PyJWT must refresh on the previously unknown kid and verify the token.
+        new_principal = self.resolver.resolve(new_token)
+        self.assertEqual(new_principal.principal_id, self.principal.principal_id)
+
+        # Keycloak retains the old key as passive during graceful rotation.
+        old_principal = self.resolver.resolve(self.access_token)
+        self.assertEqual(old_principal.principal_id, self.principal.principal_id)
+        after = _json_request(self.jwks_uri)
+        after_kids = {key.get("kid") for key in after.get("keys", [])}
+        self.assertIn(old_kid, after_kids)
+        self.assertIn(new_kid, after_kids)
 
     def test_keycloak_revocation_requires_online_introspection(self):
         before = _introspect_access_token(self.access_token)

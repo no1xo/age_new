@@ -75,6 +75,23 @@
         "pkce.code.challenge.method": "S256"
       },
       "secret": "test-only-client-secret"
+    },
+    {
+      "clientId": "age-new-test-admin",
+      "name": "AGE New disposable realm key-rotation test admin",
+      "enabled": true,
+      "clientAuthenticatorType": "client-secret",
+      "secret": "test-only-admin-secret",
+      "publicClient": false,
+      "standardFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "implicitFlowEnabled": false,
+      "serviceAccountsEnabled": true,
+      "fullScopeAllowed": true,
+      "defaultClientScopes": [
+        "service_account",
+        "roles"
+      ]
     }
   ],
   "users": [
@@ -102,6 +119,16 @@
         "browser.click",
         "workspace.file.write"
       ]
+    },
+    {
+      "username": "service-account-age-new-test-admin",
+      "enabled": true,
+      "serviceAccountClientId": "age-new-test-admin",
+      "clientRoles": {
+        "realm-management": [
+          "realm-admin"
+        ]
+      }
     }
   ]
 }
