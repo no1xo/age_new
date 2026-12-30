@@ -120,7 +120,7 @@ def _access_token(*, verifier_override: str | None = None) -> str:
     token_response = _json_request(
         metadata["token_endpoint"],
         data=token_body,
-        headers={"Content-Type": "application/x-www-form-urlencoded"},
+        headers=_oidc_client_auth_headers(),
     )
     access_token = token_response.get("access_token")
     id_token = token_response.get("id_token")
@@ -139,6 +139,56 @@ def _access_token(*, verifier_override: str | None = None) -> str:
     if id_claims.get("nonce") != nonce:
         raise PolicyDenied("OIDC nonce validation failed")
     return access_token
+
+
+
+OIDC_CLIENT_SECRET = "test-only-client-secret"
+
+
+def _oidc_client_auth_headers() -> dict[str, str]:
+    credentials = base64.b64encode(
+        f"{OIDC_CLIENT_ID}:{OIDC_CLIENT_SECRET}".encode("utf-8")
+    ).decode("ascii")
+    return {
+        "Authorization": f"Basic {credentials}",
+        "Content-Type": "application/x-www-form-urlencoded",
+    }
+
+
+def _introspect_access_token(access_token: str) -> dict:
+    metadata = _json_request(
+        f"{OIDC_BASE_URL}/realms/{OIDC_REALM}/.well-known/openid-configuration"
+    )
+    body = urlencode({
+        "token": access_token,
+        "token_type_hint": "access_token",
+    }).encode("utf-8")
+    return _json_request(
+        metadata["introspection_endpoint"],
+        data=body,
+        headers=_oidc_client_auth_headers(),
+    )
+
+
+def _revoke_access_token(access_token: str) -> int:
+    metadata = _json_request(
+        f"{OIDC_BASE_URL}/realms/{OIDC_REALM}/.well-known/openid-configuration"
+    )
+    body = urlencode({
+        "token": access_token,
+        "token_type_hint": "access_token",
+    }).encode("utf-8")
+    try:
+        with urlopen(Request(
+            metadata["revocation_endpoint"],
+            data=body,
+            headers=_oidc_client_auth_headers(),
+        ), timeout=5) as response:
+            response.read()
+            return response.status
+    except HTTPError as exc:
+        detail = exc.read().decode("utf-8", errors="replace")
+        raise RuntimeError(f"Keycloak token revocation failed ({exc.code}): {detail}") from exc
 
 
 def _approval_action_digest(request: PolicyActionRequest) -> str:
@@ -277,6 +327,20 @@ class KeycloakOIDCPolicyFixtureTests(unittest.TestCase):
             with self.subTest(issuer=config.issuer, audience=config.audience):
                 with self.assertRaises(PolicyDenied):
                     KeycloakOIDCPrincipalResolver(config).resolve(token)
+
+    def test_keycloak_revocation_requires_online_introspection(self):
+        before = _introspect_access_token(self.access_token)
+        self.assertIs(before.get("active"), True)
+
+        self.assertEqual(_revoke_access_token(self.access_token), 200)
+
+        after = _introspect_access_token(self.access_token)
+        self.assertIs(after.get("active"), False)
+
+        # The production resolver verifies the signed JWT offline. Revocation
+        # at Keycloak does not invalidate an already-issued JWT locally.
+        still_valid_offline = self.resolver.resolve(self.access_token)
+        self.assertEqual(still_valid_offline.principal_id, self.principal.principal_id)
 
     def test_jwks_provider_outage_fails_closed(self):
         with self.assertRaisesRegex(PolicyDenied,"verification failed closed"):

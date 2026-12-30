@@ -20,7 +20,7 @@
       "name": "AGE New isolated CI test client",
       "enabled": true,
       "clientAuthenticatorType": "client-secret",
-      "publicClient": true,
+      "publicClient": false,
       "standardFlowEnabled": true,
       "directAccessGrantsEnabled": false,
       "serviceAccountsEnabled": false,
@@ -52,6 +52,17 @@
             "access.token.claim": "true",
             "userinfo.token.claim": "false"
           }
+        },
+        {
+          "name": "AGE New token introspection audience",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "consentRequired": false,
+          "config": {
+            "included.client.audience": "age-new-test-client",
+            "id.token.claim": "false",
+            "access.token.claim": "true"
+          }
         }
       ],
       "redirectUris": [
@@ -62,7 +73,8 @@
       ],
       "attributes": {
         "pkce.code.challenge.method": "S256"
-      }
+      },
+      "secret": "test-only-client-secret"
     }
   ],
   "users": [
