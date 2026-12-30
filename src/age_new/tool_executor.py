@@ -35,7 +35,7 @@ from age_new.policy_runtime import (
     PolicyPrincipal,
     PolicyRuntime,
 )
-from age_new.resource_lease_manager import ResourceLeaseManager
+from age_new.resource_lease_manager import CredentialRevoked, ResourceLeaseManager
 from age_new.task_leases import TaskLeaseManager
 from age_new.tool_artifacts import ToolResultWithArtifacts
 from age_new.tool_registry import ToolRegistrySnapshot
@@ -494,16 +494,19 @@ class ToolExecutor:
                     guard_entered = True
                     yield
                 return
-            with self.resource_lease_manager.publication_guard(
-                resource_record.lease.lease_id,
-                resource_record.lease.fencing_token,
-                task_lease.lease_id,
-                task_lease.fencing_token,
-                credential_ref=context.principal.credential_ref,
-            ):
-                before_side_effect()
-                guard_entered = True
-                yield
+            try:
+                with self.resource_lease_manager.publication_guard(
+                    resource_record.lease.lease_id,
+                    resource_record.lease.fencing_token,
+                    task_lease.lease_id,
+                    task_lease.fencing_token,
+                    credential_ref=context.principal.credential_ref,
+                ):
+                    before_side_effect()
+                    guard_entered = True
+                    yield
+            except CredentialRevoked:
+                raise ToolExecutionNotDispatched("credential_revoked") from None
 
         try:
             before_side_effect()
