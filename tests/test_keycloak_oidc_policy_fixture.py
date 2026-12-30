@@ -2,17 +2,17 @@
 from __future__ import annotations
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
-import hashlib, json, os, secrets, sqlite3, unittest
+import base64, hashlib, json, os, secrets, sqlite3, unittest
+from html.parser import HTMLParser
 from urllib.parse import urlencode
 from urllib.error import HTTPError
-from urllib.request import Request, urlopen
+from urllib.request import HTTPRedirectHandler, Request, urlopen
 from age_new.keycloak_oidc import KeycloakOIDCConfig, KeycloakOIDCPrincipalResolver
 from age_new.policy_runtime import PolicyActionRequest, PolicyDenied, PolicyRules, PolicyRuntime
 
 OIDC_BASE_URL = os.environ.get("AGE_NEW_TEST_OIDC_URL", "").rstrip("/")
 OIDC_REALM = "age-new-test"
 OIDC_CLIENT_ID = "age-new-test-client"
-OIDC_CLIENT_SECRET = "test-only-client-secret"
 OIDC_USERNAME = "test-operator"
 OIDC_PASSWORD = "test-only-password"
 OIDC_AUDIENCE = "age-new-test-api"
@@ -28,7 +28,7 @@ def _json_request(url: str, *, data: bytes | None = None, headers: dict | None =
         raise RuntimeError(f"HTTP {exc.code} from test identity provider: {detail}") from exc
 
 
-class _LoginFormParser(__import__("html.parser", fromlist=["HTMLParser"]).HTMLParser):
+class _LoginFormParser(HTMLParser):
     def __init__(self):
         super().__init__()
         self.action = None
@@ -44,7 +44,7 @@ class _LoginFormParser(__import__("html.parser", fromlist=["HTMLParser"]).HTMLPa
                 self.fields[name] = values.get("value", "")
 
 
-class _NoRedirect(__import__("urllib.request", fromlist=["HTTPRedirectHandler"]).HTTPRedirectHandler):
+class _NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
 
@@ -53,11 +53,7 @@ def _access_token() -> str:
     """Obtain a real Keycloak user token using Authorization Code + PKCE S256."""
     from http.cookiejar import CookieJar
     from urllib.parse import parse_qs, urljoin, urlsplit
-    from urllib.request import (
-        HTTPCookieProcessor, Request, build_opener,
-    )
-    import base64
-
+    from urllib.request import HTTPCookieProcessor, build_opener
     metadata = _json_request(
         f"{OIDC_BASE_URL}/realms/{OIDC_REALM}/.well-known/openid-configuration"
     )
@@ -143,6 +139,7 @@ def _access_token() -> str:
     if id_claims.get("nonce") != nonce:
         raise PolicyDenied("OIDC nonce validation failed")
     return access_token
+
 
 def _approval_action_digest(request: PolicyActionRequest) -> str:
     value = {
