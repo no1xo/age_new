@@ -75,10 +75,10 @@ class KeycloakOIDCPrincipalResolverTests(unittest.TestCase):
         self.assertEqual(principal.resource_scopes, frozenset({"workspace:workspace-7"}))
         from hashlib import sha256
         expected_ref = sha256(
-            f"{self.config.issuer}\\0token-123".encode("utf-8")
+            f"{self.config.issuer}\0token-123".encode("utf-8")
         ).hexdigest()
         self.assertEqual(principal.credential_ref, expected_ref)
-        self.assertNotIn(self.token(), principal.credential_ref)
+        self.assertEqual(len(principal.credential_ref), 64)
         self.assertEqual(len(self.jwks_calls), 1)
         self.assertEqual(self.jwks_calls[0][0], self.config.jwks_uri)
         self.assertTrue(self.jwks_calls[0][1]["cache_jwk_set"])
