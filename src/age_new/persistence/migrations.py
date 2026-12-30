@@ -1178,8 +1178,6 @@ MIGRATIONS = (
             """,
         ),
     ),
-,
-
     Migration(
         version=20,
         migration_id="020_credential_revocations",
