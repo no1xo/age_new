@@ -71,3 +71,13 @@ The CI workflow now also runs `scripts/test-keycloak-production-postgres.sh` aga
 The disposable Keycloak integration uses the same confidential test client for Authorization Code + PKCE, introspection, and token revocation. The test observes an access token as active, revokes it through Keycloak, and then observes it as inactive through introspection. It also confirms that the existing `KeycloakOIDCPrincipalResolver` still accepts the same token because its JWT verification is offline and does not query revocation state.
 
 This is an explicit security boundary, not a runtime revocation feature. The resolver must not be described as providing immediate account/session disablement. Any deployment requiring immediate revocation must add a trusted, fail-closed online introspection or revocation-state check at the authoritative pre-side-effect boundary, with bounded timeouts, outage behavior, caching semantics, and measured latency. The disposable test client secret is fixture-only and is not a production credential. Provider introspection success alone does not establish that Age New's execution path enforces revocation.
+
+## Keycloak signing-key rotation and JWKS refresh
+
+The resolver explicitly configures PyJWT's unknown-`kid` refresh cooldown to one second by default (`jwks_refresh_cooldown_seconds`), rather than inheriting the 30-second library default. This is a bounded refresh rate, not an unbounded refresh-on-every-unknown-kid policy. Deployments may tune the value according to their JWKS availability and rotation requirements. The OIDC extra requires PyJWT 2.15.1 or newer to expose this control.
+
+The live fixture uses a realm-scoped test service account and the client-credentials grant to create a higher-priority `rsa-generated` key provider. With the production resolver's JWKS cache already populated by the original key, a newly issued token signed with the new `kid` is verified by the same resolver instance, demonstrating unknown-`kid` cache refresh. The previous key remains published as passive and continues to verify its earlier token during graceful rotation.
+
+PR #327 is merged as `296e2171f2ace027147d749859eadf8cac6ad25a`; PR CI `52756334974` and post-merge main CI `52756949295` both passed 18/18 GitHub-hosted jobs. The key-rotation test is the next qualification increment.
+
+This test is limited to the disposable Keycloak 26.3.3 single-instance fixture. It does not establish emergency compromised-key invalidation, HSM/KMS custody, scheduled key rotation, multi-instance cache convergence, or production operational readiness. The test service account is realm-scoped and never imported into a production realm.

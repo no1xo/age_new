@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 import importlib.util
+from dataclasses import replace
 import unittest
 
 from age_new.keycloak_oidc import KeycloakOIDCConfig, KeycloakOIDCPrincipalResolver
@@ -74,6 +75,7 @@ class KeycloakOIDCPrincipalResolverTests(unittest.TestCase):
         self.assertEqual(len(self.jwks_calls), 1)
         self.assertEqual(self.jwks_calls[0][0], self.config.jwks_uri)
         self.assertTrue(self.jwks_calls[0][1]["cache_jwk_set"])
+        self.assertEqual(self.jwks_calls[0][1]["cooldown_duration"], 1.0)
         self.resolver.resolve(self.token())
         self.assertEqual(len(self.jwks_calls), 1)
 
@@ -134,6 +136,12 @@ class KeycloakOIDCPrincipalResolverTests(unittest.TestCase):
             self.resolver.resolve("not-a-jwt")
         with self.assertRaises(PolicyDenied):
             self.resolver.resolve("x" * 65_537)
+
+    def test_configuration_rejects_invalid_jwks_refresh_cooldown(self):
+        for value in (-1, float("inf"), float("nan"), True):
+            with self.subTest(value=value):
+                with self.assertRaises(ValueError):
+                    replace(self.config, jwks_refresh_cooldown_seconds=value)
 
     def test_configuration_requires_https_and_explicit_role_mapping(self):
         with self.assertRaises(ValueError):
