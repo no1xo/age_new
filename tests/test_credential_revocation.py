@@ -110,7 +110,7 @@ class CredentialRevocationTests(unittest.TestCase):
         with self.database.transaction() as unit:
             return unit.get_credential_revocation_state(self.principal.credential_ref)
 
-    def test_remote_failure_keeps_pending_and_blocks_future_dispatch(self):
+    def test_remote_failure_keeps_credential_pending(self):
         class FailingOpener:
             def open(self, request, timeout):
                 raise OSError("sensitive provider response")
@@ -121,7 +121,7 @@ class CredentialRevocationTests(unittest.TestCase):
         self.assertNotIn("sensitive provider response", str(caught.exception))
         self.assertEqual(self.state(), "pending")
 
-    def test_confirmed_remote_success_finalizes_and_blocks_dispatch(self):
+    def test_confirmed_remote_success_finalizes_without_persisting_bearer(self):
         class Response:
             status = 200
             def __enter__(self):
