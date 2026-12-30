@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from types import MappingProxyType
+import threading
 from typing import Callable, Mapping
 from urllib.parse import urlsplit
 
@@ -89,6 +90,8 @@ class KeycloakOIDCPrincipalResolver:
     ) -> None:
         self.config = config
         self._jwks_client_factory = jwks_client_factory
+        self._jwks_client_instance = None
+        self._jwks_client_lock = threading.Lock()
 
     def resolve(self, access_token: str) -> PolicyPrincipal:
         if not isinstance(access_token, str) or not access_token or len(access_token) > 65_536:
@@ -152,16 +155,21 @@ class KeycloakOIDCPrincipalResolver:
             raise PolicyDenied("OIDC access-token verification failed closed") from exc
 
     def _jwks_client(self):
-        factory = self._jwks_client_factory
-        if factory is None:
-            try:
-                from jwt import PyJWKClient
-            except ImportError as exc:
-                raise PolicyDenied("install the optional age-new[oidc] dependency to verify OIDC tokens") from exc
-            factory = PyJWKClient
-        return factory(
-            self.config.jwks_uri,
-            timeout=self.config.jwks_timeout_seconds,
-            cache_jwk_set=True,
-            lifespan=self.config.jwks_cache_seconds,
-        )
+        # Reuse one client so its bounded JWKS cache and key-rotation refresh
+        # semantics apply across token verifications.
+        with self._jwks_client_lock:
+            if self._jwks_client_instance is None:
+                factory = self._jwks_client_factory
+                if factory is None:
+                    try:
+                        from jwt import PyJWKClient
+                    except ImportError as exc:
+                        raise PolicyDenied("install the optional age-new[oidc] dependency to verify OIDC tokens") from exc
+                    factory = PyJWKClient
+                self._jwks_client_instance = factory(
+                    self.config.jwks_uri,
+                    timeout=self.config.jwks_timeout_seconds,
+                    cache_jwk_set=True,
+                    lifespan=self.config.jwks_cache_seconds,
+                )
+            return self._jwks_client_instance
