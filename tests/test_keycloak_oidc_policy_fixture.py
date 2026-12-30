@@ -49,7 +49,7 @@ class _NoRedirect(HTTPRedirectHandler):
         return None
 
 
-def _access_token() -> str:
+def _access_token(*, verifier_override: str | None = None) -> str:
     """Obtain a real Keycloak user token using Authorization Code + PKCE S256."""
     from http.cookiejar import CookieJar
     from urllib.parse import parse_qs, urljoin, urlsplit
@@ -115,7 +115,7 @@ def _access_token() -> str:
         "client_id": OIDC_CLIENT_ID,
         "redirect_uri": redirect_uri,
         "code": code,
-        "code_verifier": verifier,
+        "code_verifier": verifier if verifier_override is None else verifier_override,
     }).encode("utf-8")
     token_response = _json_request(
         metadata["token_endpoint"],
@@ -255,6 +255,10 @@ class KeycloakOIDCPolicyFixtureTests(unittest.TestCase):
         decision=PolicyRuntime(self.rules,approval_verifier=self.approvals.verify).authorize(
             self.principal,request,now=self.now)
         self.assertEqual(decision.policy_version,self.rules.policy_version)
+
+    def test_keycloak_rejects_a_mismatched_pkce_verifier(self):
+        with self.assertRaisesRegex(RuntimeError, "HTTP 400"):
+            _access_token(verifier_override="deliberately-wrong-pkce-verifier")
 
     def test_tampered_signature_is_rejected(self):
         token=_access_token()
