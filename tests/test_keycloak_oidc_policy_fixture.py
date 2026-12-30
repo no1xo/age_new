@@ -409,7 +409,7 @@ class KeycloakOIDCPolicyFixtureTests(unittest.TestCase):
 
         new_token = None
         new_kid = None
-        deadline = time.monotonic() + 15
+        deadline = time.monotonic() + 20
         while time.monotonic() < deadline:
             candidate = _access_token()
             candidate_kid = jwt.get_unverified_header(candidate)["kid"]
@@ -419,6 +419,22 @@ class KeycloakOIDCPolicyFixtureTests(unittest.TestCase):
                 break
             time.sleep(0.25)
         self.assertIsNotNone(new_token, "Keycloak did not start signing with the rotated key")
+
+        # Keycloak's key provider and public JWKS may become visible on
+        # slightly different request boundaries. Wait for the new kid to be
+        # published before exercising the resolver's deliberately stale cache.
+        observed_kids = set()
+        while time.monotonic() < deadline:
+            published = _json_request(self.jwks_uri)
+            observed_kids = {key.get("kid") for key in published.get("keys", [])}
+            if new_kid in observed_kids:
+                break
+            time.sleep(0.25)
+        self.assertIn(
+            new_kid,
+            observed_kids,
+            f"Rotated kid {new_kid!r} was not published by Keycloak JWKS; observed {observed_kids!r}",
+        )
 
         # The same resolver instance still has the pre-rotation JWKS cached.
         # PyJWT must refresh on the previously unknown kid and verify the token.
