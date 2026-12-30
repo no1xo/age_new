@@ -377,11 +377,10 @@ class ResourceLeaseManager:
         if not isinstance(task_lease_id, LeaseId):
             raise TypeError("task_lease_id must be LeaseId")
         if credential_ref is not None:
-            unit_of_work_ref = credential_ref
             if (
-                not isinstance(unit_of_work_ref, str)
-                or len(unit_of_work_ref) != 64
-                or any(char not in "0123456789abcdef" for char in unit_of_work_ref)
+                not isinstance(credential_ref, str)
+                or len(credential_ref) != 64
+                or any(char not in "0123456789abcdef" for char in credential_ref)
             ):
                 raise ValueError("credential_ref must be a lowercase SHA-256 digest")
         with self.database.transaction() as unit_of_work:
