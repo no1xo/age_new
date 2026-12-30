@@ -6,6 +6,7 @@ create approvals, or turn identity claims into policy decisions.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from types import MappingProxyType
 from typing import Callable, Mapping
 from urllib.parse import urlsplit
 
@@ -26,8 +27,8 @@ class KeycloakOIDCConfig:
     max_access_token_lifetime_seconds: int = 900
 
     def __post_init__(self) -> None:
-        self._validate_https_url(self.issuer, "issuer", allow_path=True)
-        self._validate_https_url(self.jwks_uri, "JWKS URI", allow_path=True)
+        self._validate_https_url(self.issuer, "issuer")
+        self._validate_https_url(self.jwks_uri, "JWKS URI")
         for name, value in (
             ("audience", self.audience),
             ("authorized_party", self.authorized_party),
@@ -41,20 +42,22 @@ class KeycloakOIDCConfig:
             raise ValueError("JWKS cache and maximum token lifetime must be positive")
         if self.clock_leeway_seconds < 0:
             raise ValueError("clock leeway cannot be negative")
-        if not self.role_capabilities:
+        if not isinstance(self.role_capabilities, Mapping) or not self.role_capabilities:
             raise ValueError("at least one explicit Keycloak role mapping is required")
         normalized: dict[str, frozenset[str]] = {}
         for role, capabilities in self.role_capabilities.items():
             if not isinstance(role, str) or not role.strip():
                 raise ValueError("role names must be non-empty strings")
+            if isinstance(capabilities, str):
+                raise ValueError("role capability mappings must be collections, not strings")
             grants = frozenset(capabilities)
             if not grants or any(not isinstance(item, str) or not item.strip() for item in grants):
                 raise ValueError("role capability mappings must contain non-empty strings")
             normalized[role] = grants
-        object.__setattr__(self, "role_capabilities", normalized)
+        object.__setattr__(self, "role_capabilities", MappingProxyType(normalized))
 
     @staticmethod
-    def _validate_https_url(value: str, name: str, *, allow_path: bool) -> None:
+    def _validate_https_url(value: str, name: str) -> None:
         if not isinstance(value, str) or not value:
             raise ValueError(f"{name} is required")
         parsed = urlsplit(value)
@@ -65,7 +68,6 @@ class KeycloakOIDCConfig:
             or parsed.password is not None
             or parsed.query
             or parsed.fragment
-            or (not allow_path and parsed.path not in ("", "/"))
         ):
             raise ValueError(f"{name} must be an absolute HTTPS URL without credentials, query or fragment")
 
