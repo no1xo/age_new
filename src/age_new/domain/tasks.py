@@ -154,6 +154,9 @@ class TaskContract:
     resource_budget: Mapping[str, int | float] = field(default_factory=dict)
     required_capabilities: tuple[str, ...] = ()
     priority: TaskPriority = TaskPriority.NORMAL
+    # Immutable identity reference from the trusted authentication boundary.
+    # None is retained only for legacy/system-created records and cannot be admitted.
+    created_by_principal_id: str | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "acceptance_criteria", tuple(self.acceptance_criteria))
@@ -187,6 +190,11 @@ class TaskContract:
             raise ValueError("required_capabilities must be unique")
         if not isinstance(self.priority, TaskPriority):
             raise TypeError("priority must be TaskPriority")
+        if self.created_by_principal_id is not None and (
+            not isinstance(self.created_by_principal_id, str)
+            or not self.created_by_principal_id.strip()
+        ):
+            raise ValueError("created_by_principal_id must be a non-empty string or None")
         if not self.acceptance_criteria:
             raise ValueError("at least one acceptance criterion is required")
         criterion_ids = [item.criterion_id for item in self.acceptance_criteria]
