@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 import base64
 import math
 from typing import Callable
-from urllib.parse import urlencode
+from urllib.parse import quote_plus, urlencode
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from age_new.keycloak_oidc import KeycloakOIDCConfig, KeycloakOIDCPrincipalResolver
@@ -70,8 +70,13 @@ class KeycloakOIDCTokenRevoker:
     def revoke(self, access_token: str) -> None:
         if not isinstance(access_token, str) or not access_token or len(access_token) > 65_536:
             raise CredentialRevocationError("Keycloak token revocation failed")
+        # RFC 6749 §2.3.1 requires form-encoding each client credential
+        # before HTTP Basic construction.
         credentials = base64.b64encode(
-            f"{self.client_id}:{self._client_secret}".encode("utf-8")
+            (
+                f"{quote_plus(self.client_id, safe='')}:"
+                f"{quote_plus(self._client_secret, safe='')}"
+            ).encode("utf-8")
         ).decode("ascii")
         request = Request(
             self.revocation_endpoint,
