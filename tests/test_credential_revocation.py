@@ -33,6 +33,22 @@ def _cross_process_pending_writer(path: str, credential_ref: str, ready, start, 
     done.set()
 
 
+def _cross_process_dispatch_guard(path: str, credential_ref: str, ready, start, entered, release, done):
+    from age_new.resource_lease_manager import ResourceLeaseManager
+
+    database = SQLiteDatabase(path)
+    database.initialize()
+    manager = ResourceLeaseManager(database)
+    ready.set()
+    if not start.wait(10):
+        raise RuntimeError("parent did not release dispatch guard gate")
+    with manager.credential_publication_guard(credential_ref):
+        entered.set()
+        if not release.wait(10):
+            raise RuntimeError("parent did not release dispatch guard")
+    done.set()
+
+
 @unittest.skipUnless(
     importlib.util.find_spec("jwt") and importlib.util.find_spec("cryptography"),
     "OIDC validation dependencies are installed by the OIDC validation extra",
@@ -261,27 +277,71 @@ class CredentialRevocationTests(unittest.TestCase):
             service.revoke("not-a-valid-token")
         self.assertIsNone(self.state())
 
-    def test_sqlite_writer_lock_serializes_separate_processes(self):
+    def test_cross_process_dispatch_and_revocation_are_strictly_serialized(self):
+        from age_new.resource_lease_manager import CredentialRevoked, ResourceLeaseManager
+
         context = multiprocessing.get_context("spawn")
-        ready, start, done = context.Event(), context.Event(), context.Event()
-        process = context.Process(
-            target=_cross_process_pending_writer,
-            args=(str(self.database_path), self.principal.credential_ref, ready, start, done),
+        dispatch_ready, dispatch_start, dispatch_entered = (
+            context.Event(), context.Event(), context.Event(),
         )
-        process.start()
+        dispatch_release, dispatch_done = context.Event(), context.Event()
+        dispatch = context.Process(
+            target=_cross_process_dispatch_guard,
+            args=(
+                str(self.database_path), self.principal.credential_ref,
+                dispatch_ready, dispatch_start, dispatch_entered,
+                dispatch_release, dispatch_done,
+            ),
+        )
+        writer_ready, writer_start, writer_done = (
+            context.Event(), context.Event(), context.Event(),
+        )
+        writer = context.Process(
+            target=_cross_process_pending_writer,
+            args=(
+                str(self.database_path), self.principal.credential_ref,
+                writer_ready, writer_start, writer_done,
+            ),
+        )
+        dispatch.start()
+        writer_started = False
         try:
-            self.assertTrue(ready.wait(10), "child process did not initialize SQLite")
-            with self.database.transaction():
-                start.set()
-                self.assertFalse(done.wait(0.25), "second process bypassed SQLite writer lock")
-            self.assertTrue(done.wait(10), "child process did not commit after lock release")
+            self.assertTrue(dispatch_ready.wait(10), "dispatch process did not initialize SQLite")
+            dispatch_start.set()
+            self.assertTrue(dispatch_entered.wait(10), "dispatch guard did not acquire SQLite writer lock")
+
+            writer.start()
+            writer_started = True
+            self.assertTrue(writer_ready.wait(10), "revocation process did not initialize SQLite")
+            writer_start.set()
+            self.assertFalse(
+                writer_done.wait(0.25),
+                "revocation committed while a provider dispatch held the shared writer lock",
+            )
+
+            dispatch_release.set()
+            self.assertTrue(dispatch_done.wait(10), "provider dispatch did not release its guard")
+            self.assertTrue(writer_done.wait(10), "revocation did not commit after dispatch completed")
         finally:
-            process.join(10)
-            if process.is_alive():
-                process.terminate()
-                process.join(5)
-        self.assertEqual(process.exitcode, 0)
+            dispatch_release.set()
+            dispatch.join(10)
+            if dispatch.is_alive():
+                dispatch.terminate()
+                dispatch.join(5)
+            if writer_started:
+                writer.join(10)
+                if writer.is_alive():
+                    writer.terminate()
+                    writer.join(5)
+
+        self.assertEqual(dispatch.exitcode, 0)
+        self.assertEqual(writer.exitcode, 0)
         self.assertEqual(self.state(), "pending")
+        with self.assertRaises(CredentialRevoked):
+            with ResourceLeaseManager(self.database).credential_publication_guard(
+                self.principal.credential_ref,
+            ):
+                self.fail("a new dispatch entered after revocation committed")
 
 
 if __name__ == "__main__":
