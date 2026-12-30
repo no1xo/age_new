@@ -26,6 +26,8 @@ class PolicyPrincipal:
     workspace_id: str
     capabilities: frozenset[str]
     resource_scopes: frozenset[str]
+    # SHA-256 reference to the verified OIDC issuer + jti; never a bearer token.
+    credential_ref: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
