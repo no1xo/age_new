@@ -6,6 +6,7 @@ create approvals, or turn identity claims into policy decisions.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from hashlib import sha256
 import math
 from types import MappingProxyType
 import threading
@@ -120,23 +121,28 @@ class KeycloakOIDCPrincipalResolver:
                 audience=self.config.audience,
                 issuer=self.config.issuer,
                 leeway=self.config.clock_leeway_seconds,
-                options={"require": ["exp", "iat", "sub"]},
+                options={"require": ["exp", "iat", "sub", "jti"]},
             )
             if claims.get("azp") != self.config.authorized_party:
                 raise PolicyDenied("OIDC authorized-party claim is invalid")
             if claims.get("typ") != "Bearer":
                 raise PolicyDenied("OIDC token is not an access token")
             subject = claims.get("sub")
+            token_id = claims.get("jti")
             workspace_id = claims.get(self.config.workspace_claim)
             realm_access = claims.get("realm_access")
             roles = realm_access.get("roles") if isinstance(realm_access, dict) else None
             if (
                 not isinstance(subject, str) or not subject.strip()
+                or not isinstance(token_id, str) or not token_id.strip() or len(token_id) > 256
                 or not isinstance(workspace_id, str) or not workspace_id.strip()
                 or not isinstance(roles, list)
                 or any(not isinstance(role, str) or not role for role in roles)
             ):
                 raise PolicyDenied("OIDC principal claims are incomplete or malformed")
+            credential_ref = sha256(
+                f"{self.config.issuer}\\0{token_id}".encode("utf-8")
+            ).hexdigest()
             issued_at = claims.get("iat")
             expires_at = claims.get("exp")
             if (
@@ -156,6 +162,7 @@ class KeycloakOIDCPrincipalResolver:
                 workspace_id=workspace_id,
                 capabilities=frozenset(capabilities),
                 resource_scopes=frozenset({f"workspace:{workspace_id}"}),
+                credential_ref=credential_ref,
             )
         except PolicyDenied:
             raise
