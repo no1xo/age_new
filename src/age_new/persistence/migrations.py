@@ -1178,6 +1178,47 @@ MIGRATIONS = (
             """,
         ),
     ),
+,
+
+    Migration(
+        version=20,
+        migration_id="020_credential_revocation_state",
+        statements=(
+            """
+            CREATE TABLE credential_revocation_state (
+                credential_key TEXT PRIMARY KEY CHECK (length(credential_key) = 64),
+                credential_epoch INTEGER NOT NULL CHECK (credential_epoch >= 1),
+                state TEXT NOT NULL CHECK (state IN ('active', 'revocation_pending', 'revoked')),
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                revoked_at TEXT,
+                CHECK (
+                    (state IN ('active', 'revocation_pending') AND revoked_at IS NULL)
+                    OR (state = 'revoked' AND revoked_at IS NOT NULL)
+                )
+            )
+            """,
+            "CREATE INDEX credential_revocation_state_lookup_idx ON credential_revocation_state(state, updated_at)",
+            """
+            CREATE TRIGGER credential_revocation_state_transition
+            BEFORE UPDATE ON credential_revocation_state
+            WHEN OLD.credential_key <> NEW.credential_key
+              OR OLD.created_at <> NEW.created_at
+              OR NOT (
+                  (OLD.state = 'active' AND NEW.state = 'revocation_pending'
+                    AND NEW.credential_epoch = OLD.credential_epoch + 1 AND NEW.revoked_at IS NULL)
+                  OR (OLD.state = 'revocation_pending' AND NEW.state = 'revoked'
+                    AND NEW.credential_epoch = OLD.credential_epoch AND NEW.revoked_at IS NOT NULL)
+              )
+            BEGIN SELECT RAISE(ABORT, 'credential revocation state transition is invalid'); END
+            """,
+            """
+            CREATE TRIGGER credential_revocation_state_no_delete
+            BEFORE DELETE ON credential_revocation_state
+            BEGIN SELECT RAISE(ABORT, 'credential revocation state is retained'); END
+            """,
+        ),
+    ),
 
 
 )
