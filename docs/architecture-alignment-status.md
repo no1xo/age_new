@@ -248,7 +248,7 @@ PR #317 moves renewal-expiry validation until after the durable evidence read tr
 
 PR #319 addresses the subsequent external-call interval: the gate's `renew()` may itself take long enough to consume the requested expiry. The coordinator therefore checks the returned reservation's expiry inside the SQLite write transaction, after writer-lock acquisition and immediately before appending the durable renewal event. Expired results are rejected; compensating cleanup remains restricted to a distinct reservation in the same Task/workspace scope. A deterministic regression proves that no renewal event is appended and the distinct returned reservation is released.
 
-PR #319 GitHub-hosted PR CI run 52639489304 passed 18/18 jobs; squash merge commit cfc683a773e259cd64ccb7709c074bdb20714d7c. Post-merge main CI run 52639978511 currently has 16/18 successful jobs. macOS IOHID and macOS Intel Playwright process termination remain queued with no runner assignment or steps; post-merge validation is pending.
+PR #319 GitHub-hosted PR CI run 52639489304 passed 18/18 jobs; squash merge commit cfc683a773e259cd64ccb7709c074bdb20714d7c. The subsequent documentation-only main push CI run 52640521839 completed successfully with 18/18 GitHub-hosted jobs, including macOS Intel Playwright and macOS IOHID validation. Broad Context Graph stress steps were skipped by workflow conditions.
 
 The changes preserve the frozen architecture and local SQLite serialization model. They do not establish distributed fencing or production admission-gate composition. Trusted identity/approval sources, host-owned execution, remote reconciliation, physical desktop acceptance, and deployment remain open.
 ## Keycloak OIDC runtime adapter
