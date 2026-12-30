@@ -196,6 +196,39 @@ class CredentialRevocationTests(unittest.TestCase):
             )
         self.assertEqual(state, "revoked")
 
+    def test_local_finalization_failure_leaves_pending_marker(self):
+        from contextlib import contextmanager
+
+        class Response:
+            status = 200
+            def __enter__(self):
+                return self
+            def __exit__(self, *args):
+                return False
+
+        class Opener:
+            def open(self, request, timeout):
+                return Response()
+
+        original_transaction = self.database.transaction
+        transaction_count = 0
+
+        @contextmanager
+        def fail_finalization():
+            nonlocal transaction_count
+            transaction_count += 1
+            with original_transaction() as unit:
+                yield unit
+                if transaction_count == 2:
+                    raise RuntimeError("simulated local commit failure")
+
+        service = self.service(Opener())
+        from unittest.mock import patch
+        with patch.object(self.database, "transaction", side_effect=fail_finalization):
+            with self.assertRaisesRegex(RuntimeError, "simulated local commit failure"):
+                service.revoke(self.access_token)
+        self.assertEqual(self.state(), "pending")
+
     def test_revocation_is_idempotent_after_confirmed_success(self):
         class Response:
             status = 200
