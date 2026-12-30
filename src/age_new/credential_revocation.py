@@ -5,7 +5,6 @@ dispatch checks the same marker under SQLite's BEGIN IMMEDIATE writer lock.
 """
 from __future__ import annotations
 
-from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import base64
