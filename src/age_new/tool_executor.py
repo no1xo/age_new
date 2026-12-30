@@ -507,9 +507,15 @@ class ToolExecutor:
                     raise ToolExecutionNotDispatched("dispatch_guard_unavailable") from None
                 try:
                     before_side_effect()
-                    guard_entered = True
-                    yield
                 except Exception:
+                    guard.__exit__(*sys.exc_info())
+                    raise ToolExecutionNotDispatched(
+                        "dispatch_authorization_failed"
+                    ) from None
+                guard_entered = True
+                try:
+                    yield
+                except BaseException:
                     guard.__exit__(*sys.exc_info())
                     raise
                 else:
