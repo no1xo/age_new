@@ -44,6 +44,7 @@ class DurableTaskRepositoryTests(unittest.TestCase):
             resource_budget={"runtime_seconds": 60},
             required_capabilities=("browser.read", "browser.click"),
             priority=TaskPriority.CRITICAL,
+            created_by_principal_id="repository-test-principal",
         )
         return Task(contract=contract)
 
@@ -93,6 +94,7 @@ class DurableTaskRepositoryTests(unittest.TestCase):
             payload = json.loads(row["contract_json"])
             payload.pop("required_capabilities")
             payload.pop("priority")
+            payload.pop("created_by_principal_id")
             unit_of_work.connection.execute(
                 "UPDATE tasks SET contract_json = ? WHERE task_id = ?",
                 (json.dumps(payload), str(task.contract.task_id)),
@@ -100,6 +102,7 @@ class DurableTaskRepositoryTests(unittest.TestCase):
         restored = self.read_task(task.contract.task_id).task.contract
         self.assertEqual(restored.required_capabilities, ())
         self.assertEqual(restored.priority, TaskPriority.NORMAL)
+        self.assertIsNone(restored.created_by_principal_id)
 
 
     def test_task_update_event_and_outbox_share_one_transaction(self):
@@ -210,6 +213,25 @@ class DurableTaskRepositoryTests(unittest.TestCase):
                     invalid, self.make_event(invalid, "task.running", 2), expected_version=1
                 )
         self.assertEqual(self.read_task(task.contract.task_id).task.state, TaskState.CREATED)
+
+    def test_task_creator_principal_round_trips_and_is_immutable(self):
+        task = self.make_task()
+        with self.database.transaction() as unit_of_work:
+            unit_of_work.create_task(task, self.make_event(task, "task.created"))
+        restored = self.read_task(task.contract.task_id).task
+        self.assertEqual(
+            restored.contract.created_by_principal_id,
+            "repository-test-principal",
+        )
+        changed = replace(
+            task,
+            contract=replace(task.contract, created_by_principal_id="other-principal"),
+        )
+        with self.assertRaisesRegex(ValueError, "contract"):
+            with self.database.transaction() as unit_of_work:
+                unit_of_work.update_task(
+                    changed, self.make_event(changed, "task.changed"), expected_version=1,
+                )
 
     def test_task_contract_cannot_be_rewritten_after_creation(self):
         task = self.make_task()
