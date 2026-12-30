@@ -23,6 +23,7 @@ class KeycloakOIDCConfig:
     authorized_party: str
     jwks_uri: str
     role_capabilities: Mapping[str, frozenset[str]]
+    revocation_endpoint: str | None = None
     workspace_claim: str = "workspace_id"
     jwks_timeout_seconds: float = 5.0
     jwks_cache_seconds: int = 300
@@ -33,6 +34,8 @@ class KeycloakOIDCConfig:
     def __post_init__(self) -> None:
         self._validate_https_url(self.issuer, "issuer")
         self._validate_https_url(self.jwks_uri, "JWKS URI")
+        if self.revocation_endpoint is not None:
+            self._validate_https_url(self.revocation_endpoint, "revocation endpoint")
         for name, value in (
             ("audience", self.audience),
             ("authorized_party", self.authorized_party),
