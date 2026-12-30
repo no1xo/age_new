@@ -499,6 +499,7 @@ class ToolExecutor:
                 resource_record.lease.fencing_token,
                 task_lease.lease_id,
                 task_lease.fencing_token,
+                credential_ref=context.principal.credential_ref,
             ):
                 before_side_effect()
                 guard_entered = True
