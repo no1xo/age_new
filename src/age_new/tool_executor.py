@@ -11,6 +11,7 @@ from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 import io
 import json
+import sys
 from types import MappingProxyType
 from typing import Callable, Mapping
 
@@ -35,7 +36,7 @@ from age_new.policy_runtime import (
     PolicyPrincipal,
     PolicyRuntime,
 )
-from age_new.resource_lease_manager import ResourceLeaseManager
+from age_new.resource_lease_manager import CredentialRevoked, ResourceLeaseManager
 from age_new.task_leases import TaskLeaseManager
 from age_new.tool_artifacts import ToolResultWithArtifacts
 from age_new.tool_registry import ToolRegistrySnapshot
@@ -489,20 +490,65 @@ class ToolExecutor:
         def side_effect_guard():
             nonlocal guard_entered
             if resource_record is None:
-                with nullcontext():
+                if context.principal.credential_ref is None:
+                    with nullcontext():
+                        before_side_effect()
+                        guard_entered = True
+                        yield
+                    return
+                try:
+                    guard = self.resource_lease_manager.credential_publication_guard(
+                        context.principal.credential_ref,
+                    )
+                    guard.__enter__()
+                except CredentialRevoked:
+                    raise ToolExecutionNotDispatched("credential_revoked") from None
+                except Exception:
+                    raise ToolExecutionNotDispatched("dispatch_guard_unavailable") from None
+                try:
                     before_side_effect()
-                    guard_entered = True
+                except Exception:
+                    guard.__exit__(*sys.exc_info())
+                    raise ToolExecutionNotDispatched(
+                        "dispatch_authorization_failed"
+                    ) from None
+                guard_entered = True
+                try:
                     yield
+                except BaseException:
+                    guard.__exit__(*sys.exc_info())
+                    raise
+                else:
+                    guard.__exit__(None, None, None)
                 return
-            with self.resource_lease_manager.publication_guard(
+            guard = self.resource_lease_manager.publication_guard(
                 resource_record.lease.lease_id,
                 resource_record.lease.fencing_token,
                 task_lease.lease_id,
                 task_lease.fencing_token,
-            ):
-                before_side_effect()
+                credential_ref=context.principal.credential_ref,
+            )
+            try:
+                guard.__enter__()
+            except CredentialRevoked:
+                raise ToolExecutionNotDispatched("credential_revoked") from None
+            except Exception:
+                raise ToolExecutionNotDispatched("dispatch_guard_unavailable") from None
+            try:
+                try:
+                    before_side_effect()
+                except Exception:
+                    guard.__exit__(*sys.exc_info())
+                    raise ToolExecutionNotDispatched(
+                        "dispatch_authorization_failed"
+                    ) from None
                 guard_entered = True
                 yield
+            except BaseException:
+                guard.__exit__(*sys.exc_info())
+                raise
+            else:
+                guard.__exit__(None, None, None)
 
         try:
             before_side_effect()

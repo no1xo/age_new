@@ -17,7 +17,7 @@ from age_new.domain.resource_leases import CHROMIUM_BROWSER_RESOURCE_ID
 from age_new.persistence import SQLiteDatabase
 from age_new.local_file_adapter import LocalWorkspaceFileAdapter
 from age_new.resource_lease_manager import (
-    ResourceLeaseConflict, ResourceLeaseManager, ResourceLeaseRequest,
+    CredentialRevoked, ResourceLeaseConflict, ResourceLeaseManager, ResourceLeaseRequest,
     StaleResourceLease,
 )
 from age_new.task_assignment import TaskAssignmentService
@@ -148,6 +148,43 @@ class ResourceLeaseManagerTests(unittest.TestCase):
         self.acquire(age_work_task, shared_request)
         with self.assertRaises(ResourceLeaseConflict):
             self.acquire(cua_task, shared_request)
+
+    def test_publication_guard_rejects_pending_or_revoked_credential(self):
+        assignment = self.assigned_task("credential-revocation-fence")
+        resource = self.acquire(
+            assignment,
+            self.request("credential-revocation-target", ResourceAccessMode.EXCLUSIVE),
+        )
+        task_lease = assignment.lease.lease
+        credential_ref = "b" * 64
+        with self.database.transaction() as unit_of_work:
+            unit_of_work.set_credential_revocation_state(
+                credential_ref, "pending", at=self.now,
+            )
+
+        with self.assertRaises(CredentialRevoked):
+            with self.manager.publication_guard(
+                resource.lease.lease_id,
+                resource.lease.fencing_token,
+                task_lease.lease_id,
+                task_lease.fencing_token,
+                credential_ref=credential_ref,
+            ):
+                self.fail("revoked credential entered the provider side-effect boundary")
+
+        with self.database.transaction() as unit_of_work:
+            unit_of_work.set_credential_revocation_state(
+                credential_ref, "revoked", at=self.now + timedelta(seconds=1),
+            )
+        with self.assertRaises(CredentialRevoked):
+            with self.manager.publication_guard(
+                resource.lease.lease_id,
+                resource.lease.fencing_token,
+                task_lease.lease_id,
+                task_lease.fencing_token,
+                credential_ref=credential_ref,
+            ):
+                self.fail("revoked credential entered the provider side-effect boundary")
 
     def test_publication_guard_orders_file_publish_before_concurrent_lease_release(self):
         assignment = self.assigned_task("publication-fence")

@@ -1178,6 +1178,23 @@ MIGRATIONS = (
             """,
         ),
     ),
+    Migration(
+        version=20,
+        migration_id="020_credential_revocations",
+        statements=(
+            """
+            CREATE TABLE credential_revocations (
+                credential_ref TEXT PRIMARY KEY CHECK (
+                    length(credential_ref) = 64
+                    AND credential_ref NOT GLOB '*[^0-9a-f]*'
+                ),
+                state TEXT NOT NULL CHECK (state IN ('pending', 'revoked')),
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+            """,
+        ),
+    ),
 
 
 )

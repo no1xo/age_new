@@ -331,6 +331,7 @@ class KeycloakOIDCPolicyFixtureTests(unittest.TestCase):
             audience=OIDC_AUDIENCE,
             authorized_party=OIDC_CLIENT_ID,
             jwks_uri=cls.jwks_uri,
+            revocation_endpoint=cls.metadata["revocation_endpoint"],
             role_capabilities={
                 "browser.click": frozenset({"browser.click"}),
                 "workspace.file.write": frozenset({"workspace.file.write"}),

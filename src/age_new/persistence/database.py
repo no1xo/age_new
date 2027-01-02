@@ -247,6 +247,48 @@ class SQLiteUnitOfWork:
     def get_resource_lease(self, lease_id):
         return self._resource_leases.get(self.connection, lease_id)
 
+    @staticmethod
+    def _validate_credential_ref(credential_ref: str) -> None:
+        if (
+            not isinstance(credential_ref, str)
+            or len(credential_ref) != 64
+            or any(char not in "0123456789abcdef" for char in credential_ref)
+        ):
+            raise ValueError("credential_ref must be a lowercase SHA-256 digest")
+
+    def get_credential_revocation_state(self, credential_ref: str) -> str | None:
+        self._validate_credential_ref(credential_ref)
+        row = self.connection.execute(
+            "SELECT state FROM credential_revocations WHERE credential_ref = ?",
+            (credential_ref,),
+        ).fetchone()
+        return row["state"] if row is not None else None
+
+    def set_credential_revocation_state(
+        self, credential_ref: str, state: str, *, at: datetime,
+    ) -> str:
+        self._validate_credential_ref(credential_ref)
+        if state not in {"pending", "revoked"}:
+            raise ValueError("credential revocation state must be pending or revoked")
+        if not isinstance(at, datetime) or at.tzinfo is None or at.utcoffset() is None:
+            raise ValueError("credential revocation timestamp must be timezone-aware")
+        timestamp = at.astimezone(timezone.utc).isoformat()
+        self.connection.execute(
+            """
+            INSERT INTO credential_revocations
+                (credential_ref, state, created_at, updated_at)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT (credential_ref) DO UPDATE SET
+                state = CASE
+                    WHEN credential_revocations.state = 'revoked' THEN 'revoked'
+                    ELSE excluded.state
+                END,
+                updated_at = excluded.updated_at
+            """,
+            (credential_ref, state, timestamp, timestamp),
+        )
+        return self.get_credential_revocation_state(credential_ref)
+
     def resource_kind_for(self, workspace_id, resource_id):
         return self._resource_leases.resource_kind_for(
             self.connection, workspace_id, resource_id,

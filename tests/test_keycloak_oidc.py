@@ -27,6 +27,7 @@ class KeycloakOIDCPrincipalResolverTests(unittest.TestCase):
             audience="age-new-api",
             authorized_party="age-new-client",
             jwks_uri="https://identity.example.test/realms/age/protocol/openid-connect/certs",
+            revocation_endpoint="https://identity.example.test/realms/age/protocol/openid-connect/revoke",
             role_capabilities={
                 "age-browser-operator": frozenset({"browser.click", "browser.inspect"}),
                 "age-file-writer": frozenset({"workspace.file.write"}),
@@ -58,6 +59,7 @@ class KeycloakOIDCPrincipalResolverTests(unittest.TestCase):
             "azp": self.config.authorized_party,
             "typ": "Bearer",
             "sub": "user-42",
+            "jti": "token-123",
             "workspace_id": "workspace-7",
             "realm_access": {"roles": ["age-browser-operator", "unrelated-role"]},
             "iat": self.now,
@@ -72,6 +74,12 @@ class KeycloakOIDCPrincipalResolverTests(unittest.TestCase):
         self.assertEqual(principal.workspace_id, "workspace-7")
         self.assertEqual(principal.capabilities, frozenset({"browser.click", "browser.inspect"}))
         self.assertEqual(principal.resource_scopes, frozenset({"workspace:workspace-7"}))
+        from hashlib import sha256
+        expected_ref = sha256(
+            f"{self.config.issuer}\0token-123".encode("utf-8")
+        ).hexdigest()
+        self.assertEqual(principal.credential_ref, expected_ref)
+        self.assertEqual(len(principal.credential_ref), 64)
         self.assertEqual(len(self.jwks_calls), 1)
         self.assertEqual(self.jwks_calls[0][0], self.config.jwks_uri)
         self.assertTrue(self.jwks_calls[0][1]["cache_jwk_set"])
@@ -106,7 +114,7 @@ class KeycloakOIDCPrincipalResolverTests(unittest.TestCase):
             {
                 "iss": self.config.issuer, "aud": self.config.audience,
                 "azp": self.config.authorized_party, "typ": "Bearer",
-                "sub": "user-42", "workspace_id": "workspace-7",
+                "sub": "user-42", "jti": "token-123", "workspace_id": "workspace-7",
                 "realm_access": {"roles": ["age-browser-operator"]},
                 "iat": self.now, "exp": self.now + 300,
             },
@@ -117,6 +125,12 @@ class KeycloakOIDCPrincipalResolverTests(unittest.TestCase):
         hs_token = self.jwt.encode({"sub": "user-42"}, "not-a-real-key", algorithm="HS256")
         with self.assertRaisesRegex(PolicyDenied, "signing header"):
             self.resolver.resolve(hs_token)
+
+    def test_missing_or_malformed_jti_is_denied(self):
+        for value in (None, "", "x" * 257):
+            with self.subTest(jti=value):
+                with self.assertRaises(PolicyDenied):
+                    self.resolver.resolve(self.token(jti=value))
 
     def test_missing_workspace_or_unmapped_roles_are_denied(self):
         with self.assertRaises(PolicyDenied):
